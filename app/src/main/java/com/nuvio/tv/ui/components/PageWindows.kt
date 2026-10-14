@@ -44,7 +44,12 @@ fun PageDialog(
     val page = LocalDensity.current
     val scaled = followsScale && LocalV2Appearance.current != null
     Dialog(onDismissRequest, properties) {
-        CompositionLocalProvider(LocalDensity provides if (scaled) page else LocalDensity.current, content = content)
+        CompositionLocalProvider(
+            LocalDensity provides if (scaled) page else LocalDensity.current,
+            // The pre-blurred artwork is placed in the page's window, not in this one.
+            com.nuvio.tv.ui.v2.components.LocalPreblurredGlass provides null,
+            content = content
+        )
     }
 }
 
@@ -70,20 +75,23 @@ fun PageDropdownMenu(
     val scale = page.density / Density(LocalContext.current).density
     val shape = RoundedCornerShape(14.dp * scale)
     val lookDrawsIt = arcLook() != ArcLook.STANDARD
-    DropdownMenu(
-        expanded = expanded,
-        onDismissRequest = onDismissRequest,
-        offset = offset,
-        modifier = Modifier
-            .width(width * scale)
-            .then(if (maxHeight == Dp.Unspecified) Modifier else Modifier.heightIn(max = maxHeight * scale))
-            .then(if (lookDrawsIt) Modifier.arcSurface(SurfaceKind.PANEL, shape, NuvioTheme.colors.BackgroundCard) else Modifier),
-        shape = shape,
-        containerColor = if (lookDrawsIt) Color.Transparent else NuvioTheme.colors.BackgroundCard,
-        tonalElevation = 0.dp,
-        shadowElevation = NuvioTheme.spacing.sm,
-        border = if (lookDrawsIt) null else BorderStroke(NuvioTheme.spacing.hairline, NuvioTheme.colors.Border)
-    ) {
-        CompositionLocalProvider(LocalDensity provides page) { content() }
+    // Its panel is drawn in a window of its own, where the page's pre-blurred artwork would sit at the wrong offset.
+    CompositionLocalProvider(com.nuvio.tv.ui.v2.components.LocalPreblurredGlass provides null) {
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = onDismissRequest,
+            offset = offset,
+            modifier = Modifier
+                .width(width * scale)
+                .then(if (maxHeight == Dp.Unspecified) Modifier else Modifier.heightIn(max = maxHeight * scale))
+                .then(if (lookDrawsIt) Modifier.arcSurface(SurfaceKind.PANEL, shape, NuvioTheme.colors.BackgroundCard) else Modifier),
+            shape = shape,
+            containerColor = if (lookDrawsIt) Color.Transparent else NuvioTheme.colors.BackgroundCard,
+            tonalElevation = 0.dp,
+            shadowElevation = NuvioTheme.spacing.sm,
+            border = if (lookDrawsIt) null else BorderStroke(NuvioTheme.spacing.hairline, NuvioTheme.colors.Border)
+        ) {
+            CompositionLocalProvider(LocalDensity provides page) { content() }
+        }
     }
 }

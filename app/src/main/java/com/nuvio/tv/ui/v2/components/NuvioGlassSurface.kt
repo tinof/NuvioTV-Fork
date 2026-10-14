@@ -42,6 +42,15 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import android.graphics.BitmapShader
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import com.nuvio.tv.ui.v2.quality.LocalVisualQuality
 import com.nuvio.tv.domain.model.GlassTintMode
 import com.nuvio.tv.domain.model.VisualStyle
 import com.nuvio.tv.ui.theme.NuvioTheme
@@ -184,9 +193,20 @@ fun Modifier.nuvioGlass(
         (frosted || (familyOn && !tokens.liveBlur)) && smoke == null && (role == GlassRole.PANEL || role == GlassRole.CONTROL) &&
             (liquid || cinematic) && !playback && !inPlayer && !trailingEdgeOnly
     }
+    // Without live blur, the page's artwork comes pre-blurred instead (Android 11 boxes).
+    val preblur = LocalPreblurredGlass.current
+    val quality = LocalVisualQuality.current
+    val preblurAllowed = preblur != null && preblurredGlassAllowed(
+        wanted = preblurredGlassWanted(quality.tier, quality.supportsLiveBlur, playback, cinematic),
+        role = role, dark = dark, neutralBackdrop = neutralBackdrop, smoked = smoked
+    )
+    val preblurReady by remember(preblur) { derivedStateOf { preblur?.picture != null } }
+    // The page still is the same picture, already soft: with both, it wins.
+    val preblurShown = preblurAllowed && preblurReady && pageStill == null
+    val frostedOrPreblurred = frosted || preblurShown
     // Without live blur a pop-up looks through the soft page the way it does over the live blur, minus the bending.
     val familyModal = role == GlassRole.MODAL && familyOn && !tokens.liveBlur && popupBackdrop != null
-    val glassBody = frosted || pageStill != null || familyModal
+    val glassBody = frostedOrPreblurred || pageStill != null || familyModal
     val neutralBody = neutralBackdrop && !familyModal
     val liquidBevel = liquid && role == GlassRole.PANEL && stillPage != null && (familyOn || tokens.liveBlur) && !trailingEdgeOnly
     // Without live blur and without the family a pop-up keeps its near-solid body, whatever is behind it.
@@ -263,7 +283,7 @@ fun Modifier.nuvioGlass(
     val smokeFillAlpha = if (smoke != null) smokedGlassFillAlpha(bodyAlpha, transparency) else 0f
     // Without blur and with content kept inside, only the rim needs the outline; clipping the whole card costs a lot at 4K.
     // Before Android 9 a path clip on the rim is stepped and uses the stencil buffer, so those boxes keep the card clip.
-    val clipCard = clipContent || frosted || android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.P
+    val clipCard = clipContent || frostedOrPreblurred || android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.P
     val light = if (obsidianEdge && !playback && !inPlayer) ObsidianGlass.rememberLight() else null
     val lensOn = liquid && !inPlayer && LiquidLens.on(android.os.Build.VERSION.SDK_INT, tokens.liveBlur, qualityTier, role, playback)
     if (liquid && role == GlassRole.MODAL) LaunchedEffect(lensOn) {
@@ -286,7 +306,11 @@ fun Modifier.nuvioGlass(
     val lensed = if (lens != null) stoned.then(lens.tracking) else stoned
     val tracked = if (densityPane != null) lensed.then(densityPane.tracking) else lensed
     val placed = if (live != null) tracked.then(live.tracking) else tracked
+    val surfaceOrigin = remember { mutableStateOf(Offset.Zero) }
+    val rootSize = remember { mutableStateOf(IntSize.Zero) }
     return (if (clipCard) placed.clip(shape) else placed)
+            .then(if (preblurShown && preblur != null) Modifier.preblurredGlass(preblur, surfaceOrigin, rootSize, clearGlass)
+                else Modifier)
             .let {
                 if (pageStill != null) it.backdropStill(pageStill, shape, if (GlassDensity.on) bodyAlpha else Float.NaN)
                 else if (pauseFrost != null) it.backdropStill(pauseFrost.still, shape, shown = pauseFrost.amount)
@@ -356,7 +380,7 @@ fun Modifier.nuvioGlass(
                     val frostScale = if (pauseFrost != null) 1f + (frostOver - 1f) * pauseFrost.amount.value else 1f
                     if (plan[1] > 0f && standIn == null) drawOutline(outline, GlassDensity.Underlay, alpha = plan[1])
                     if (standIn != null) {
-                        with(LiquidLens) { drawStandIn(outline, liquidTint, solid = frosted) }
+                        with(LiquidLens) { drawStandIn(outline, liquidTint, solid = frostedOrPreblurred) }
                     } else if (oneFill != null) {
                         drawOutline(outline, oneFill, alpha = plan[0] * frostScale)
                     } else {
@@ -540,5 +564,45 @@ internal class DensityPane {
         val wanted = GlassDensity.bodyFor(samples)
         shown.snapTo(drawn)
         shown.animateTo(wanted, androidx.compose.animation.core.tween(GlassDensity.EASE_MS))
+    }
+}
+
+/**
+ * Paints the page's pre-blurred artwork under the glass body, lined up with the page: window-sized,
+ * offset by where this surface sits. Position and picture are read in drawing only, so a moved surface
+ * redraws without recomposition.
+ */
+private fun Modifier.preblurredGlass(
+    holder: PreblurredGlassBackdrop,
+    surfaceOrigin: MutableState<Offset>,
+    rootSize: MutableState<IntSize>,
+    clearGlass: Boolean
+): Modifier = onGloballyPositioned {
+    surfaceOrigin.value = it.positionInRoot()
+    rootSize.value = it.findRootCoordinates().size
+}.drawWithCache {
+    val picture = holder.picture
+    val root = rootSize.value
+    val origin = surfaceOrigin.value
+    val placement = picture?.let {
+        preblurredGlassPlacement(it.image.width, it.image.height, root.width.toFloat(), root.height.toFloat(), origin.x, origin.y)
+    }
+    // The page base and shade from V2Atmosphere, in window coordinates.
+    val shadeColor = if (clearGlass) Color.Black else Color(0xFF040B13)
+    val shade = Brush.horizontalGradient(
+        listOf(shadeColor.copy(alpha = .93f), shadeColor.copy(alpha = .25f), shadeColor.copy(alpha = .44f)),
+        startX = -origin.x, endX = root.width - origin.x
+    )
+    onDrawBehind {
+        if (picture == null || placement == null) return@onDrawBehind
+        drawRect(shadeColor)
+        drawImage(
+            picture.image,
+            dstOffset = IntOffset(placement.left, placement.top),
+            dstSize = IntSize(placement.width, placement.height),
+            alpha = .82f,
+            filterQuality = FilterQuality.Low
+        )
+        drawRect(shade)
     }
 }

@@ -95,6 +95,10 @@ fun V2Atmosphere(
     val bake = PageScrimBake.on()
     val wall = background == SettingsBackground.POSTERS
     val wallBase = com.nuvio.tv.ui.v2.components.arcPageColor(com.nuvio.tv.ui.v2.profile.WallNavy)
+    // Published once this page's own image has loaded: the pre-blur reads only the disk cache, which
+    // the load below fills, and it does not try a URL again.
+    var loadedArtworkUrl by remember(artwork) { mutableStateOf<String?>(null) }
+    com.nuvio.tv.ui.v2.components.PublishPreblurredGlassArtwork(loadedArtworkUrl.takeIf { request != null })
     // The poster wall paints its own opaque base over the whole page, so the page's base under it is never seen.
     Box(modifier.fillMaxSize().then(if (bake && wall) Modifier else Modifier.background(base)).v2GlassSource().v2StaticBackdrop()
         .then(glassStill?.tracking ?: Modifier)) {
@@ -108,7 +112,11 @@ fun V2Atmosphere(
             val accentState = LocalArtworkAccent.current
             key(artwork) {
                 AsyncImage(request, contentDescription = null, contentScale = ContentScale.Crop,
-                    alpha = .82f, modifier = Modifier.fillMaxSize(), onSuccess = { accentState?.imageLoaded(url) })
+                    alpha = .82f, modifier = Modifier.fillMaxSize(),
+                    onSuccess = {
+                        accentState?.imageLoaded(url)
+                        loadedArtworkUrl = url
+                    })
             }
         }
         val ambienceColour = accent.copy(alpha = if (rich) .15f else .045f)

@@ -93,6 +93,9 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.layout.onPlaced
 import com.nuvio.tv.ui.components.AutoScrollingText
 
+/** Hero picture and trailer fades; shorter than the shared overlay token so focus feels direct. */
+private const val HERO_FADE_MS = 280
+
 private data class ModernHeroSecondaryMeta(
     val highlightText: String?,
     val ageRating: String?,
@@ -117,12 +120,14 @@ internal fun ModernHeroScene(
     // on sidebar entry; other glass controls retain their existing capture/quality policy.
     val sidebarSource = com.nuvio.tv.ui.v2.components.LocalSidebarBackdropSource.current
     val videoPlane = remember { mutableStateOf(TrailerVideoPlane.TEXTURE) }
-    Box(modifier.then(if (sidebarSource != null) Modifier.hazeSource(sidebarSource) else Modifier)
+    // The offscreen buffer only gives the sidebar capture one flattened layer; without
+    // a capture it is a full-screen buffer for nothing.
+    Box(modifier.then(if (sidebarSource != null) Modifier.hazeSource(sidebarSource)
         .graphicsLayer {
             // An offscreen layer would cover the trailer's video plane instead of letting it show through.
             compositingStrategy = if (videoPlane.value == TrailerVideoPlane.SURFACE) CompositingStrategy.Auto
             else CompositingStrategy.Offscreen
-        }) {
+        } else Modifier)) {
         ModernHeroMediaLayer(
             artwork = state().artwork,
             preparedImage = state().preparedImage,
@@ -181,7 +186,7 @@ internal fun ModernHeroMediaLayer(
     val trailerRendered by rememberFollowedFlag(heroTrailerFirstFrameRendered)
     val transitionProgressState = animateFloatAsState(
         targetValue = if (shouldPlay && trailerRendered) 1f else 0f,
-        animationSpec = tween(durationMillis = 480),
+        animationSpec = tween(durationMillis = HERO_FADE_MS),
         label = "heroBackdropTrailerCrossfadeProgress"
     )
     // A video plane cannot be filtered, so Noir's trailer stays in the interface, where it is made black and white.
@@ -203,6 +208,8 @@ internal fun ModernHeroMediaLayer(
             if (menuBackdrop?.artworkUrl == publishedMenuUrl[0]) menuBackdrop?.artworkUrl = null
         }
     }
+    // The full-screen picture that glass without live blur shows pre-blurred.
+    var glassArtworkUrl by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(artwork.ownerKey, displayedUrl, preparedImage, fullScreenBackdrop) {
         val page = HeroBackdropState.selectPageArtwork(artwork.ownerKey, displayedUrl)
         if (preparedImage != null && displayedUrl != null) {
@@ -214,6 +221,17 @@ internal fun ModernHeroMediaLayer(
         else if (menuBackdrop?.artworkUrl == publishedMenuUrl[0]) menuBackdrop?.artworkUrl = null
         publishedMenuUrl[0] = if (fullScreenBackdrop) displayedUrl else null
     }
+    // Only a decoded picture is in the disk cache, which is all the pre-blur reads. While the old picture
+    // stays on screen for a late one, its glass stays too.
+    LaunchedEffect(displayedUrl, preparedImage, fullScreenBackdrop, keepPreviousArt) {
+        if (!fullScreenBackdrop) glassArtworkUrl = null
+        else if (preparedImage != null) glassArtworkUrl = displayedUrl
+        else if (!keepPreviousArt) glassArtworkUrl = null
+    }
+    // A full-screen trailer covers the picture, so the still blur would not match what is behind the glass.
+    com.nuvio.tv.ui.v2.components.PublishPreblurredGlassArtwork(
+        glassArtworkUrl.takeIf { featheredTrailer || !(shouldPlay && trailerRendered) }
+    )
     val cinematic = com.nuvio.tv.ui.v2.appearance.LocalV2Appearance.current?.visualStyle?.blursPage == true
     val liveTrailerGlass = !onVideoPlane && cinematic && com.nuvio.tv.ui.v2.quality.LocalGlassTokens.current.liveBlur &&
         com.nuvio.tv.ui.v2.quality.LocalVisualQuality.current.tier == com.nuvio.tv.ui.v2.quality.VisualQualityTier.MAXIMUM
@@ -1023,7 +1041,7 @@ private fun HeroBackdropImages(image: coil3.Image?, keepPrevious: Boolean, modif
             outgoing = current
             current = image
             alpha.snapTo(0f)
-            alpha.animateTo(1f, tween(350))
+            alpha.animateTo(1f, tween(HERO_FADE_MS))
             outgoing = null
         }
     }

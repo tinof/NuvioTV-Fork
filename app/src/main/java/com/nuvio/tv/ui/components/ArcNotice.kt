@@ -111,7 +111,9 @@ fun ArcNoticeHost() {
     Popup(alignment = Alignment.BottomCenter, properties = PopupProperties(focusable = false)) {
         CompositionLocalProvider(
             LocalDensity provides density,
-            com.nuvio.tv.ui.v2.components.LocalGlassBackdrop provides null
+            com.nuvio.tv.ui.v2.components.LocalGlassBackdrop provides null,
+            // The pre-blurred page artwork is placed against the page's window, not this one.
+            com.nuvio.tv.ui.v2.components.LocalPreblurredGlass provides null
         ) {
             NuvioNoticePill(
                 text = text,
