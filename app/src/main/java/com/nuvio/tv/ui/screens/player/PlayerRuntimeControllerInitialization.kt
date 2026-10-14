@@ -769,6 +769,8 @@ internal fun PlayerRuntimeController.initializePlayer(
             }
             val autoLikeDv7Mode = playerSettings.dv7HandlingMode == Dv7HandlingMode.AUTO ||
                 (playerSettings.dv7HandlingMode == Dv7HandlingMode.NATIVE_FEL && !nativeFelActive)
+            // Read once so the DV7_AUTO log and the conversion mode below agree.
+            val dv7ManualSwitch = DebugSwitches.flag("debug.nuvio.dv7_manual")
             when {
                 nativeFelActive -> {
                     dv7AutoResult = null
@@ -785,6 +787,11 @@ internal fun PlayerRuntimeController.initializePlayer(
                         DolbyVisionBaseLayerPolicy.Decision.CONVERT_TO_DV81 -> Dv7HandlingMode.DV81_LIBDOVI
                         else -> Dv7HandlingMode.HDR10_BASE_LAYER
                     }
+                    val autoManualConversion = DolbyVisionBaseLayerPolicy.autoUsesManualConversion(
+                        result,
+                        dv7ManualSwitch,
+                        Build.MANUFACTURER
+                    )
                     Log.i(
                         PlayerRuntimeController.TAG,
                         "DV7_AUTO: decision=${result.decision} " +
@@ -795,7 +802,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                                 "displayHdr10Plus=${result.displayHdr10Plus} " +
                                 "codecDvheDtb=${result.codecSupportsDvheDtb} " +
                                 "codecDvheSt=${result.codecSupportsDvheSt} " +
-                                "manualConversion=${result.usesManualConversion} " +
+                                "manualConversion=$autoManualConversion " +
                                 "bridgeReady=${result.bridgeReady} " +
                                 "api=${result.apiLevel} " +
                                 "host=${url.safeHost()}"
@@ -1177,6 +1184,10 @@ internal fun PlayerRuntimeController.initializePlayer(
             requestedLibassRenderMode = playerSettings.effectiveLibassRenderMode
             // ── Track Selector Setup ──
             // Read once per build: the selector runs on the playback thread for every reselection.
+            val dvTunnelDropped = dropsDolbyVisionTunneling(
+                DebugSwitches.flag("debug.nuvio.dv_no_tunnel"),
+                Build.MANUFACTURER
+            )
             // Set below once the codec selector exists; selection runs only after the player is built.
             var tunnelPredictionCodecSelector: MediaCodecSelector? = null
             val adaptiveTrackSelectionFactory = AdaptiveTrackSelection.Factory(
@@ -1384,7 +1395,9 @@ internal fun PlayerRuntimeController.initializePlayer(
             // HDR10 fallback).
             val dv7Mode1Forced = dv7Mode1ForcedStreamUrls.contains(url)
             val manualDv81Selected = playerSettings.dv7HandlingMode == Dv7HandlingMode.DV81_LIBDOVI
-            val autoDv81Mode2 = autoLikeDv7Mode && dv7AutoResult?.usesManualConversion == true
+            val autoDv81Mode2 = autoLikeDv7Mode && dv7AutoResult?.let {
+                DolbyVisionBaseLayerPolicy.autoUsesManualConversion(it, dv7ManualSwitch, Build.MANUFACTURER)
+            } == true
             isManualDv81Mode2ActiveForCurrentPlayback =
                 (manualDv81Selected || autoDv81Mode2) &&
                 effectiveDv7Mode == Dv7HandlingMode.DV81_LIBDOVI &&
@@ -1412,7 +1425,10 @@ internal fun PlayerRuntimeController.initializePlayer(
                         effectiveDv7Mode == Dv7HandlingMode.STRIP_DV
             }
             com.nuvio.tv.core.player.dvmkv.DolbyVisionCompatibility.setHdr10BaseLayerModeActive(isHdr10BaseLayerModeActive)
+            // Same answer as the DV7 policy: a codec list that could not be read means no DV decoder,
+            // so DV5 goes to the HEVC remap.
             com.nuvio.tv.core.player.dvmkv.DolbyVisionCompatibility.setDolbyVisionDecoderPresent(
+                DolbyVisionBaseLayerPolicy.dolbyVisionDecoderPresent()
             )
             isMapDv7ToHevcActiveForCurrentPlayback = mapDv7ToHevcEnabled
             // Key this off the effective mode, not the AUTO policy
@@ -1427,6 +1443,14 @@ internal fun PlayerRuntimeController.initializePlayer(
                 convertToDv81Active = convertToDv81Active
             )
             tunnelPredictionCodecSelector = codecSelector
+            DolbyVisionCodecFallback.preferDvDecoders = DolbyVisionCodecFallback.prefersDvDecoders(
+                switch = DebugSwitches.flag("debug.nuvio.dv_decoder_first"),
+                displayDv = capsForDiagnostics.displayDv,
+                manufacturer = Build.MANUFACTURER
+            )
+            if (DolbyVisionCodecFallback.preferDvDecoders) {
+                Log.i(PlayerRuntimeController.TAG, "DV_DECODER_FIRST: hardware DV decoders ahead of HEVC")
+            }
             scope.launch(kotlinx.coroutines.Dispatchers.Default) { softwareOnlyDecoderNames }
             val preferFfmpegAudioActive = preferFfmpegAudioStreamUrls.contains(url)
             // Bluetooth media sink (A2DP / LE Audio): Media3 only advertises PCM. Do not attempt
@@ -4554,42 +4578,6 @@ private fun friendlyVideoCodecName(mimeType: String?, codecs: String?): String? 
     }
 }
 
-/**
- * Human-friendly HDR/output type for the diagnostics card — reflects what is
- * actually output, not just the source track mime. When DV7 is stripped to the
- * HDR10 base layer the output is HDR10/SDR even though the track mime is DV.
- */
-private fun friendlyVideoHdrType(
-    mimeType: String?,
-    colorTransfer: Int?,
-    effectiveModeName: String?,
-    dvConversionOccurred: Boolean
-): String? {
-    val isDolbyVisionMime = mimeType?.lowercase() == MimeTypes.VIDEO_DOLBY_VISION
-    val baseLayerDefault = "HDR10".takeIf {
-        isDolbyVisionMime || mimeType?.lowercase() == MimeTypes.VIDEO_H265
-    }
-    fun fromTransfer(): String? = when (colorTransfer) {
-        C.COLOR_TRANSFER_ST2084 -> "HDR10"
-        C.COLOR_TRANSFER_HLG -> "HLG"
-        C.COLOR_TRANSFER_SDR -> "SDR"
-        else -> null
-    }
-    return when {
-        // Ignore DV data: output is HDR10/SDR, never Dolby Vision.
-        effectiveModeName == "HDR10_BASE_LAYER" -> fromTransfer() ?: baseLayerDefault
-        // DV RPU stripped: output is HDR10 base layer, never Dolby Vision.
-        effectiveModeName == "STRIP_DV" -> fromTransfer() ?: baseLayerDefault
-        // DV8.1 conversion, but only label it DV if a conversion actually ran. AUTO arms
-        // this mode for every file on a DV display, so plain SDR/HDR10 lands here too.
-        effectiveModeName == "DV81_LIBDOVI" && dvConversionOccurred -> "Dolby Vision"
-        effectiveModeName == "DV81_LIBDOVI" -> fromTransfer()
-        // Native DV passthrough.
-        isDolbyVisionMime -> "Dolby Vision"
-        else -> fromTransfer()
-    }
-}
-
 private fun createDolbyVisionFallbackCodecSelector(
     convertToDv81Active: Boolean = false
 ): MediaCodecSelector {
@@ -4629,7 +4617,10 @@ private fun createDolbyVisionFallbackCodecSelector(
             }
         }
         if (convertToDv81Active && mimeType == MimeTypes.VIDEO_DOLBY_VISION) {
-            return@MediaCodecSelector DolbyVisionCodecFallback.findDvDecodersIgnoringProfile()
+            return@MediaCodecSelector DolbyVisionCodecFallback.findDvDecodersIgnoringProfile(
+                requiresSecure = requiresSecureDecoder,
+                requiresTunneling = requiresTunnelingDecoder
+            )
         }
         defaults
     }
@@ -4744,8 +4735,16 @@ private fun demoteAudioTunnelingWhereItCannotBeClocked(
 }
 
 /**
+ * Whether Dolby Vision tracks are kept untunnelled: by default on Nvidia,
+ * debug.nuvio.dv_no_tunnel=1/0 forces it either way.
+ */
+internal fun dropsDolbyVisionTunneling(switch: Boolean?, manufacturer: String? = Build.MANUFACTURER): Boolean =
+    switch ?: DeviceProfile.isNvidia(manufacturer)
+
+/**
  * Why a video track must not be tunnelled, or null. Decode-order streams need
  * [DecodeOrderPtsVideoRenderer] to fix output times, and a tunnelled decoder never hands
+ * its output buffers to the app. Dolby Vision is kept untunnelled when [dropsDolbyVisionTunneling].
  */
 internal fun videoTunnelDemotionReason(
     sampleMimeType: String?,
@@ -5117,7 +5116,10 @@ private fun PlayerRuntimeController.recordFirstFrameDiagnostics(
             currentVideoTrackMimeType,
             currentVideoTrackColorTransfer,
             currentDiagnostics.dv7ModeEffective,
-            dvConversionOccurred
+            dvConversionOccurred,
+            DolbyVisionBaseLayerPolicy.isDolbyVisionDecoder(
+                playbackAnalyticsDiagnostics.hudSample().videoDecoderName
+            )
         ),
         audioPath = currentAudioPathDescription
             ?: if (playbackSpeedAwareAudioSink?.isIecHbrActive() == true) {
