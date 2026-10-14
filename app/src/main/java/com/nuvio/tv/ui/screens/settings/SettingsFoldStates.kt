@@ -11,12 +11,13 @@ import com.nuvio.tv.data.local.PlayerSettings
 import com.nuvio.tv.data.local.StreamAutoPlayMode
 import com.nuvio.tv.data.local.StreamAutoPlaySource
 import com.nuvio.tv.data.local.SubtitleStyleSettings
+import com.nuvio.tv.data.local.defaultInjectHdr10MetadataOnStrip
 import com.nuvio.tv.ui.screens.player.nightModeLabelRes
 import com.nuvio.tv.domain.model.DetailImdbRatingsVisibility
 import com.nuvio.tv.domain.model.WatchedTitlesMode
 
 /** Settings as Arc comes; what differs from it is called changed. */
-private val asItComes = PlayerSettings()
+private val asItComes = PlayerSettings(injectHdr10MetadataOnStrip = defaultInjectHdr10MetadataOnStrip())
 private val pagesAsTheyCome = LayoutSettingsUiState()
 
 private fun <T> differs(from: T, now: T, vararg parts: (T) -> Any?): Boolean = parts.any { it(from) != it(now) }
