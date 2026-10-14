@@ -1,7 +1,5 @@
 package com.nuvio.tv.ui.screens.home
 
-import com.nuvio.tv.ui.theme.NuvioMotion
-
 import com.nuvio.tv.ui.theme.NuvioTheme
 import com.nuvio.tv.ui.v2.components.v2GlassSource
 import dev.chrisbanes.haze.hazeSource
@@ -83,6 +81,9 @@ import com.nuvio.tv.ui.components.ImdbRatingSourceLabel
 import com.nuvio.tv.ui.components.TrailerPlayer
 import com.nuvio.tv.ui.components.AutoScrollingText
 
+/** Hero picture and trailer fades; shorter than the shared overlay token so focus feels direct. */
+private const val HERO_FADE_MS = 280
+
 private data class ModernHeroSecondaryMeta(
     val highlightText: String?,
     val ageRating: String?,
@@ -106,8 +107,10 @@ internal fun ModernHeroScene(
     // This source attaches only while the glass sidebar is visible. Home stops trailers
     // on sidebar entry; other glass controls retain their existing capture/quality policy.
     val sidebarSource = com.nuvio.tv.ui.v2.components.LocalSidebarBackdropSource.current
-    Box(modifier.then(if (sidebarSource != null) Modifier.hazeSource(sidebarSource) else Modifier)
-        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
+    // The offscreen buffer only gives the sidebar capture one flattened layer; without
+    // a capture it is a full-screen buffer for nothing.
+    Box(modifier.then(if (sidebarSource != null) Modifier.hazeSource(sidebarSource)
+        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen } else Modifier)) {
         ModernHeroMediaLayer(
             artwork = state().artwork,
             preparedImage = state().preparedImage,
@@ -164,7 +167,7 @@ internal fun ModernHeroMediaLayer(
     val trailerRendered by remember { derivedStateOf { latestTrailerRendered.value() } }
     val transitionProgressState = animateFloatAsState(
         targetValue = if (shouldPlay && trailerRendered) 1f else 0f,
-        animationSpec = tween(durationMillis = 480),
+        animationSpec = tween(durationMillis = HERO_FADE_MS),
         label = "heroBackdropTrailerCrossfadeProgress"
     )
     val localContext = LocalContext.current
@@ -178,6 +181,8 @@ internal fun ModernHeroMediaLayer(
             if (menuBackdrop?.artworkUrl == publishedMenuUrl[0]) menuBackdrop?.artworkUrl = null
         }
     }
+    // The full-screen picture that glass without live blur shows pre-blurred.
+    var glassArtworkUrl by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(artwork.ownerKey, displayedUrl, preparedImage, fullScreenBackdrop) {
         val page = HeroBackdropState.selectPageArtwork(artwork.ownerKey, displayedUrl)
         if (preparedImage != null && displayedUrl != null) {
@@ -185,10 +190,16 @@ internal fun ModernHeroMediaLayer(
             HeroBackdropState.recordDisplayedArtwork(page, displayedUrl)
             artworkAccent?.imageLoaded(displayedUrl)
         }
+        // Only a decoded picture is in the disk cache, which is all the pre-blur reads.
+        glassArtworkUrl = displayedUrl.takeIf { fullScreenBackdrop && preparedImage != null }
         if (fullScreenBackdrop) menuBackdrop?.artworkUrl = displayedUrl
         else if (menuBackdrop?.artworkUrl == publishedMenuUrl[0]) menuBackdrop?.artworkUrl = null
         publishedMenuUrl[0] = if (fullScreenBackdrop) displayedUrl else null
     }
+    // A full-screen trailer covers the picture, so the still blur would not match what is behind the glass.
+    com.nuvio.tv.ui.v2.components.PublishPreblurredGlassArtwork(
+        glassArtworkUrl.takeIf { featheredTrailer || !(shouldPlay && trailerRendered) }
+    )
     val cinematic = com.nuvio.tv.ui.v2.appearance.LocalV2Appearance.current?.visualStyle ==
         com.nuvio.tv.domain.model.VisualStyle.CINEMATIC_GLASS
     val liveTrailerGlass = cinematic && com.nuvio.tv.ui.v2.quality.LocalGlassTokens.current.liveBlur &&
@@ -933,7 +944,7 @@ private fun HeroBackdropImages(image: coil3.Image?, modifier: Modifier) {
             outgoing = current
             current = image
             alpha.snapTo(0f)
-            alpha.animateTo(1f, tween(350))
+            alpha.animateTo(1f, tween(HERO_FADE_MS))
             outgoing = null
         }
     }
