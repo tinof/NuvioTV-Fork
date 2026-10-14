@@ -5371,11 +5371,7 @@ private fun PlayerView.videoBoundsFraction(aspectRatio: Float): RectF? {
 }
 
 /** Reads an Android system property (debug.* switches settable with adb, no root); null if unavailable. */
-internal fun am9SystemProperty(name: String): String? = runCatching {
-    Class.forName("android.os.SystemProperties")
-        .getMethod("get", String::class.java)
-        .invoke(null, name) as? String
-}.getOrNull()
+internal fun am9SystemProperty(name: String): String? = com.nuvio.tv.core.util.DebugSwitches.property(name)
 
 /**
  * Writes the Audio Path row from what the app owns (renderer input format vs the format the sink was configured
