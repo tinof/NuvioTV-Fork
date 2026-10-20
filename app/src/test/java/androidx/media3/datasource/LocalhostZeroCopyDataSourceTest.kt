@@ -221,9 +221,7 @@ class LocalhostZeroCopyDataSourceTest {
             .setUri(mockUri)
             .build()
         
-        // Known failure: open() catches its own InvalidResponseCodeException and rethrows it wrapped
-        // in a plain HttpDataSourceException, and it reports every status other than 200, 206 and
-        // 416 as 400. Callers that act on 404 or 410 never see them.
+        // open() reports the server's own status unwrapped; the player acts on 404 and 410.
         try {
             val error = assertThrows(HttpDataSource.InvalidResponseCodeException::class.java) {
                 dataSource.open(dataSpec)
