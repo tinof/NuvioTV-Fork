@@ -234,6 +234,7 @@ internal data class ExoConstructionFingerprint(
     val audioOutputChannels: com.nuvio.tv.data.local.AudioOutputChannels,
     val maintainOriginalAudioOnDownmix: Boolean,
     val forceOpticalPassthroughActive: Boolean,
+    val transcodeAacToDtsActive: Boolean = false,
     val useSystemPassthrough: Boolean,
     val dtsHdTvPassthrough: Boolean = false,
     val dtsHdCoreOnDtsOutput: Boolean = false,
@@ -1572,6 +1573,11 @@ internal fun PlayerRuntimeController.initializePlayer(
             val dtsHdTvPassthroughActive = playerSettings.dtsHdTvPassthrough &&
                 !isBluetoothAudioOutput &&
                 TvArcAudioOutput.isActive(context)
+            // AAC to DTS needs the FFmpeg renderer in the list. Bluetooth, speed and the
+            // passthrough policy are checked live by the sink, so they are not part of this flag.
+            val isTranscodeAacToDtsActive = playerSettings.transcodeAacToDts &&
+                playerSettings.decoderPriority != 0 &&
+                url !in aacToDtsOffStreamUrls
             // Force-AC3 does not escalate the *global* extension mode to
             // PREFER (that would put software AV1 video decode ahead of
             // MediaCodec). The FFmpeg audio renderer is instead reordered
@@ -1742,6 +1748,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                 audioOutputChannels = surroundAudioOutputChannels,
                 downmixNormalizationEnabled = !playerSettings.maintainOriginalAudioOnDownmix,
                 forceOpticalPassthrough = isForcePassthroughActive,
+                transcodeAacToDts = isTranscodeAacToDtsActive,
                 useSystemPassthrough = playerSettings.useSystemPassthrough,
                 dtsHdTvPassthrough = dtsHdTvPassthroughActive,
                 dtsHdCoreOnDtsOutput = dtsHdCoreOnDtsOutput,
@@ -1783,6 +1790,9 @@ internal fun PlayerRuntimeController.initializePlayer(
                             }
                         }
                     }
+                    sink.onCapabilitiesNotified = {
+                        Handler(Looper.getMainLooper()).post { recreateDtsTranscodeDecoderIfNeeded() }
+                    }
                 },
                 onAudioDiagnosticEvent = { line ->
                     queuePlaybackRawEventLine(line)
@@ -1802,7 +1812,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                         audioOutputChannels = surroundAudioOutputChannels,
                         downmixNormalizationEnabled = !playerSettings.maintainOriginalAudioOnDownmix,
                         forceOpticalPassthrough = isForcePassthroughActive,
-                        deniedTranscodeMimes = deniedTranscodeMimes
+                        deniedTranscodeMimes = deniedTranscodeMimes,
                     )
                     applyCenterMixLevel(_uiState.value.centerMixLevelDb)
                     updateAudioControlAvailability()
@@ -1931,6 +1941,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                 audioOutputChannels = surroundAudioOutputChannels,
                 maintainOriginalAudioOnDownmix = playerSettings.maintainOriginalAudioOnDownmix,
                 forceOpticalPassthroughActive = isForcePassthroughActive,
+                transcodeAacToDtsActive = isTranscodeAacToDtsActive,
                 useSystemPassthrough = playerSettings.useSystemPassthrough,
                 dtsHdTvPassthrough = dtsHdTvPassthroughActive,
                 dtsHdCoreOnDtsOutput = dtsHdCoreOnDtsOutput,
@@ -3655,6 +3666,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                         decoderReuseEvaluation: DecoderReuseEvaluation?
                     ) {
                         if (_exoPlayer === this@apply) com.nuvio.tv.core.player.PlaybackMemoryFacts.onAudioFormat(format.sampleMimeType)
+                        lastAudioInputMime = this@apply to format.sampleMimeType
                         playbackAnalyticsDiagnostics.onAudioInputFormatChanged(
                             eventTime = eventTime,
                             format = format,
@@ -4189,6 +4201,7 @@ private class SubtitleOffsetRenderersFactory(
     private val audioOutputChannels: com.nuvio.tv.data.local.AudioOutputChannels,
     private val downmixNormalizationEnabled: Boolean,
     private val forceOpticalPassthrough: Boolean,
+    private val transcodeAacToDts: Boolean = false,
     private val useSystemPassthrough: Boolean,
     private val dtsHdTvPassthrough: Boolean = false,
     private val dtsHdCoreOnDtsOutput: Boolean = false,
@@ -4464,6 +4477,7 @@ private class SubtitleOffsetRenderersFactory(
             passthroughPolicy = audioPassthroughPolicy,
             onDiagnosticEvent = onAudioDiagnosticEvent,
             forceAc3Support = forceOpticalPassthrough || deniedTranscodeMimes.isNotEmpty(),
+            transcodeAacToDts = transcodeAacToDts,
             faultInjectRejectMime = faultInjectRejectMime,
             reducedStartThresholdFrames = reducedStartThresholdFrames,
             platformSink = baseAudioSink,
@@ -4498,6 +4512,18 @@ private class SubtitleOffsetRenderersFactory(
             eventListener,
             out
         )
+        // The FFmpeg renderer gets a sink that counts the AC-3/DTS frames in each transcode
+        // buffer. It is rebuilt before the MediaCodec renderer below because each renderer sets
+        // itself as the shared sink's listener and the last one built keeps it.
+        for (index in startIndex until out.size) {
+            if (out[index] is FfmpegAudioRenderer) {
+                out[index] = FfmpegAudioRenderer(
+                    eventHandler,
+                    eventListener,
+                    EncodedFrameCountingAudioSink(audioSink)
+                )
+            }
+        }
         if (playbackAwareSink != null && out.size > startIndex) {
             val mediaCodecAudioRendererIndex = (startIndex until out.size)
                 .firstOrNull { index -> out[index] is MediaCodecAudioRenderer }
@@ -4564,7 +4590,7 @@ private class SubtitleOffsetRenderersFactory(
                 audioOutputChannels = audioOutputChannels,
                 downmixNormalizationEnabled = downmixNormalizationEnabled,
                 forceOpticalPassthrough = forceOpticalPassthrough,
-                deniedTranscodeMimes = deniedTranscodeMimes
+                deniedTranscodeMimes = deniedTranscodeMimes,
             )
         }
         onFfmpegAudioRendererChanged(ffmpegRenderers.firstOrNull())
@@ -4575,10 +4601,11 @@ internal fun FfmpegAudioRenderer.applyDownmixSettings(
     audioOutputChannels: com.nuvio.tv.data.local.AudioOutputChannels,
     downmixNormalizationEnabled: Boolean,
     forceOpticalPassthrough: Boolean,
-    deniedTranscodeMimes: Set<String>
+    deniedTranscodeMimes: Set<String>,
 ) {
     setForceOpticalPassthrough(forceOpticalPassthrough)
     setDeniedTranscodeMimes(deniedTranscodeMimes)
+    setTranscodeAacToDts(transcodeAacToDts)
     if (downmixEnabled) {
         setAudioOutputChannels(
             audioOutputChannels.ffmpegLayoutName,
@@ -4779,6 +4806,14 @@ internal fun PlayerRuntimeController.noteAudioTrackRejection(error: PlaybackExce
     if (!error.isAudioTrackFailure()) return
     val mime = failedAudioTrackInputFormat(error)?.sampleMimeType
     val routeKey = currentAudioOutputRoute?.key
+    // analytics listener saw for this player is used.
+    val sourceMime = lastAudioInputMime?.takeIf { it.first === _exoPlayer }?.second
+    if (isDtsTranscode(sourceMime, mime)) {
+        Log.w(
+            PlayerRuntimeController.TAG,
+        )
+        return
+    }
     AudioTrackRejectionLog.labelForMime(mime)?.let { label ->
         AudioTrackRejectionLog.record(label, routeKey, System.currentTimeMillis())
         Log.w(PlayerRuntimeController.TAG, "AUDIO_TRACK_REJECTION encoding=$label route=$routeKey retry=$retryScheduled")
