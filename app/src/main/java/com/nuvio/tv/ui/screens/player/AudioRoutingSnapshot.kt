@@ -9,6 +9,7 @@ internal enum class AudioRoutingMode {
     PASSTHROUGH_IEC,
     PASSTHROUGH_DIRECT,
     TRANSCODE_AC3,
+    TRANSCODE_DTS,
     PCM
 }
 
@@ -46,7 +47,8 @@ internal fun resolveAudioRoutingSnapshot(
     iecPayload: HbrPayload? = null,
     dtsHdCarrierChannels: Int? = null,
     dtsCoreOnlyBursts: Long = 0L,
-    sinkPcmEncoding: Int = Format.NO_VALUE
+    sinkPcmEncoding: Int = Format.NO_VALUE,
+    isTranscodingDts: Boolean = false
 ): AudioRoutingSnapshot? {
     if (sourceMime == null) return null
     val isSourceSurroundOrHbr = isSurroundOrHbrMime(sourceMime, sourceChannelCount)
@@ -144,6 +146,7 @@ internal fun PlayerRuntimeController.getAudioRoutingSnapshot(isTunnelled: Boolea
 
     val isTranscodingAc3 = ffmpeg?.isTranscodingToAc3() == true ||
         (sourceMime != MimeTypes.AUDIO_AC3 && sinkFormat?.sampleMimeType == MimeTypes.AUDIO_AC3)
+    val isTranscodingDts = isDtsTranscode(sourceMime, sinkFormat?.sampleMimeType)
 
     return resolveAudioRoutingSnapshot(
         sourceMime = sourceMime,
@@ -157,6 +160,9 @@ internal fun PlayerRuntimeController.getAudioRoutingSnapshot(isTunnelled: Boolea
         iecPayload = sink?.iecHbrPayload(),
         dtsHdCarrierChannels = sink?.dtsHdCarrierChannels(),
         dtsCoreOnlyBursts = sink?.dtsHdOverflowBurstCount() ?: 0L,
-        sinkPcmEncoding = sinkFormat?.takeIf { it.sampleMimeType == MimeTypes.AUDIO_RAW }?.pcmEncoding ?: Format.NO_VALUE
+        sinkPcmEncoding = sinkFormat?.takeIf { it.sampleMimeType == MimeTypes.AUDIO_RAW }?.pcmEncoding ?: Format.NO_VALUE,
+        isTranscodingDts = isTranscodingDts
     )
 }
+
+internal fun isDtsTranscode(sourceMime: String?, sinkMime: String?): Boolean =

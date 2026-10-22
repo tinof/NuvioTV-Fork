@@ -1021,6 +1021,7 @@ internal fun PlayerRuntimeController.submitPlaybackIssueReport(choices: Playback
                     "tvArcSoundbar=${currentPlayerSettingsForReport.surroundTvArcSoundbar} " +
                     "iecActive=${playbackSpeedAwareAudioSink?.isIecHbrActive()} " +
                     "forceOptical=${currentPlayerSettingsForReport.forceOpticalPassthrough} " +
+                    "aacToDts=${currentPlayerSettingsForReport.transcodeAacToDts} " +
                     "tunnelingEffective=${actualTunnelling(state.tunnelingEnabled)} tunnelingAsked=${state.tunnelingEnabled}"
             ) + listOfNotNull(runCatching { com.nuvio.tv.core.player.thumbnail.SeekThumbnails.stateLine() }.getOrNull())
         )

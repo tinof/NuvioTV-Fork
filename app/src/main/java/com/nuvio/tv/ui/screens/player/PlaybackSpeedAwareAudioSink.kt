@@ -12,6 +12,7 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import androidx.media3.extractor.Ac3Util
+import com.nuvio.tv.core.player.AacToDtsRouting
 import com.nuvio.tv.core.player.AudioPassthroughPolicy
 import com.nuvio.tv.core.player.DeniedTranscodePlanner
 import com.nuvio.tv.core.player.dvmkv.DtsStreamType
@@ -36,6 +37,7 @@ internal class PlaybackSpeedAwareAudioSink(
     // Claims AC-3 up to 5.1 whatever the platform reports, for Force AC-3 and for
     // denied formats that are transcoded.
     private val forceAc3Support: Boolean = false,
+    // "Transcode AAC to DTS": mono and stereo AAC go to the FFmpeg renderer while DTS can play.
     // Test harness: refuses the first passthrough buffer of this MIME as a failed open.
     private val faultInjectRejectMime: String? = null,
     reducedStartThresholdFrames: Int = 0,
@@ -71,6 +73,10 @@ internal class PlaybackSpeedAwareAudioSink(
 
     @Volatile
     private var listener: AudioSink.Listener? = null
+
+    /** Called, on the thread that changed it, after this sink tells Media3 its formats changed. */
+    @Volatile
+    var onCapabilitiesNotified: (() -> Unit)? = null
 
     private val passthroughPacer = PassthroughWaterLevelPacer(onDiagnosticEvent)
     private val ac3AccessUnits = Ac3AccessUnits()
@@ -319,11 +325,13 @@ internal class PlaybackSpeedAwareAudioSink(
         super.setPlaybackParameters(playbackParameters)
         if (shouldNotify) {
             listener?.onAudioCapabilitiesChanged()
+            onCapabilitiesNotified?.invoke()
         }
     }
 
     fun notifyAudioProcessingRequirementChanged() {
         listener?.onAudioCapabilitiesChanged()
+        onCapabilitiesNotified?.invoke()
     }
 
     override fun getFormatSupport(format: Format): Int {
@@ -371,6 +379,11 @@ internal class PlaybackSpeedAwareAudioSink(
         return passthroughPolicy.deniesPassthrough(format.sampleMimeType) ||
             (passthroughPolicy.softwareDecodersAvailable && DtsStreamType.of(format) == DtsStreamType.EXPRESS)
     }
+
+    /**
+     * [getFormatSupport], so Bluetooth, speed != 1x, the session PCM latch and the passthrough
+     */
+            getFormatSupport(AacToDtsRouting.DTS_OUTPUT_FORMAT) == AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY
 
     private fun markPcmFallbackIfNeeded(format: Format?, speed: Float): Boolean {
         if (format == null || !isEncodedPassthroughCandidate(format)) {

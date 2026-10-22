@@ -1131,6 +1131,10 @@ class PlayerRuntimeController(
     internal val pcmFallbackStreamUrls: MutableSet<String> = mutableSetOf()
     internal var iecFailureReturnJob: Job? = null
     internal var playerNoticeJob: Job? = null
+    /** Streams whose AAC-to-DTS AudioTrack was refused; they play the AAC as PCM. */
+    internal val aacToDtsOffStreamUrls: MutableSet<String> = mutableSetOf()
+    /** The player and the MIME type of its latest audio input format. */
+    internal var lastAudioInputMime: Pair<ExoPlayer, String?>? = null
     internal val audioDisabledForcedStreamUrls: MutableSet<String> = mutableSetOf()
     internal val audioPlayedStreamUrls: MutableSet<String> = mutableSetOf()
     internal val positionStallRecovery = PositionStallRecovery()
