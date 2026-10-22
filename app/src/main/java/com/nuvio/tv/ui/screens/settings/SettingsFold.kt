@@ -98,6 +98,7 @@ internal enum class SettingsFold(
     )),
     MORE_AUDIO(R.string.settings_fold_more, R.string.settings_fold_more_sub, PlaybackSection.AUDIO, setOf(
         R.string.audio_skip_silence, R.string.audio_decoder_priority, R.string.audio_force_optical_passthrough,
+        R.string.audio_transcode_aac_to_dts,
         R.string.settings_fold_fewer_speakers, R.string.audio_enable_downmix_title, R.string.audio_number_of_channels,
         R.string.audio_maintain_original_audio_on_downmix_title, R.string.settings_fold_formats,
         R.string.audio_surround_format_mode, R.string.audio_surround_allow_ac3, R.string.audio_surround_allow_eac3,

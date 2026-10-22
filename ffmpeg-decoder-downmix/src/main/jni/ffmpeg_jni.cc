@@ -40,6 +40,7 @@ extern "C" {
 #include <libavutil/downmix_info.h>
 #include <libavutil/error.h>
 #include <libavutil/opt.h>
+#include <libavutil/samplefmt.h>
 #include <libswresample/swresample.h>
 #include <libavutil/audio_fifo.h>
 }
@@ -49,6 +50,8 @@ extern "C" {
   ((void)__android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__))
 #define LOGD(...) \
   ((void)__android_log_print(ANDROID_LOG_DEBUG, LOG_TAG, __VA_ARGS__))
+#define LOGI(...) \
+  ((void)__android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__))
 
 #define LIBRARY_FUNC(RETURN_TYPE, NAME, ...)                               \
   extern "C" {                                                             \
@@ -91,7 +94,26 @@ static const float LIMITER_RELEASE_SECONDS = 0.1f;
 // LINT.IfChange
 static const int AUDIO_DECODER_ERROR_INVALID_DATA = -1;
 static const int AUDIO_DECODER_ERROR_OTHER = -2;
+static const int TRANSCODE_TARGET_NONE = 0;
+static const int TRANSCODE_TARGET_AC3 = 1;
+static const int TRANSCODE_TARGET_DTS = 2;
 // LINT.ThenChange(../java/androidx/media3/decoder/ffmpeg/FfmpegAudioDecoder.java)
+
+static const int64_t AC3_BIT_RATE = 640000;
+// DTS core as the owner's offline converter writes it: 1509 kbit/s at 48 kHz
+// gives 2012-byte frames, inside the 2040-byte payload of an IEC 61937 DTS
+// type I burst.
+static const int64_t DTS_BIT_RATE = 1509000;
+static const int DTS_SAMPLE_RATE = 48000;
+// Resampler for the DTS path, measured against soxr precision 28 on the
+// n7.0.2 libswresample: images below -130 dB and ripple under 0.004 dB to
+// 20 kHz for 44.1/88.2/96 kHz input, at about 4x the CPU of the default
+// filter (which leaves images at -7.5 dB near 22 kHz). The -6 dB edge sits at
+// cutoff x 24 kHz = 21 kHz; below 44.1 kHz input the cutoff scales with the
+// input rate so the edge stays under its Nyquist frequency.
+static const int DTS_RESAMPLER_FILTER_SIZE = 144;
+static const double DTS_RESAMPLER_CUTOFF = 0.875;
+static const double DTS_RESAMPLER_KAISER_BETA = 13.0;
 
 struct AudioLimiter {
   float attenuation;
@@ -120,8 +142,23 @@ struct DecoderContext {
   bool downmix_active;
   AudioLimiter limiter;
 
-  // AC3 Encoder fields
-  bool transcode_to_ac3;
+  // Transcode encoder fields (AC-3 or DTS core)
+  int transcode_target;
+  // DTS keeps the channel count of the first decoded frame (1 or 2) for the
+  // life of the decoder, so a later layout change never reopens the encoder
+  // with a different count. 0 until the first frame.
+  int dts_channels;
+  // Decoded samples still to drop at the start of the stream (AAC priming).
+  int start_trim_samples;
+  // Samples sent out by the encoder since the last reset.
+  int64_t encoded_samples;
+  // DTS: dcaenc packets received and frames sent since the encoder opened.
+  // dcaenc's output lags its input by one frame (512 samples) and it has no
+  // delay capability, so packet p carries the audio of frame p - 1: packet 0
+  // (pre-roll only) is dropped, and one zero frame at the end of stream
+  // brings out the last real frame.
+  int64_t dts_packets_seen;
+  int64_t dts_frames_sent;
   AVCodecContext* encoder_context;
   AVAudioFifo* fifo;
   AVFrame* encoder_frame;
@@ -145,7 +182,7 @@ DecoderContext* createContext(JNIEnv* env, const AVCodec* codec,
                               jint outputChannelCount,
                               jstring requestedOutputLayoutName,
                               jboolean outputFloat,
-                              jboolean transcodeToAc3);
+                              jint transcodeTarget);
 
 struct GrowOutputBufferCallback {
   uint8_t* operator()(int requiredSize) const;
@@ -191,6 +228,12 @@ void logError(const char* functionName, int errorNumber);
 void releaseContext(DecoderContext* decoderContext);
 
 void clearResampler(DecoderContext* decoderContext);
+
+void clearEncoder(DecoderContext* decoderContext);
+
+bool trimFrameStart(DecoderContext* decoderContext, AVFrame* frame);
+
+int flushResamplerToFifo(DecoderContext* decoderContext);
 
 // AC-3 encoding only accepts 32/44.1/48 kHz. Map arbitrary input rates to the
 // nearest legal target, preferring an integer resample ratio: 88.2/176.4 kHz
@@ -276,7 +319,7 @@ AUDIO_DECODER_FUNC(jlong, ffmpegInitialize, jstring codecName,
                    jint outputChannelCount,
                    jstring requestedOutputLayoutName,
                    jboolean outputFloat,
-                   jboolean transcodeToAc3) {
+                   jint transcodeTarget) {
   const AVCodec* codec = getCodecByName(env, codecName);
   if (!codec) {
     LOGE("Codec not found.");
@@ -285,7 +328,7 @@ AUDIO_DECODER_FUNC(jlong, ffmpegInitialize, jstring codecName,
   return (jlong)createContext(env, codec, extraData, rawSampleRate,
                               rawChannelCount, outputChannelCount,
                               requestedOutputLayoutName, outputFloat,
-                              transcodeToAc3);
+                              transcodeTarget);
 }
 
 AUDIO_DECODER_FUNC(jint, ffmpegDecode, jlong context, jobject inputData,
@@ -361,11 +404,28 @@ AUDIO_DECODER_FUNC(jint, ffmpegGetSampleRate, jlong context) {
     return -1;
   }
   DecoderContext* decoderContext = (DecoderContext*)context;
-  if (decoderContext->transcode_to_ac3 && decoderContext->encoder_context &&
+  if (decoderContext->transcode_target != TRANSCODE_TARGET_NONE &&
+      decoderContext->encoder_context &&
       decoderContext->encoder_context->sample_rate > 0) {
     return decoderContext->encoder_context->sample_rate;
   }
   return decoderContext->codec_context->sample_rate;
+}
+
+AUDIO_DECODER_FUNC(void, ffmpegSetStartTrim, jlong context, jint samples) {
+  if (!context) {
+    LOGE("Context must be non-NULL.");
+    return;
+  }
+  ((DecoderContext*)context)->start_trim_samples = samples > 0 ? samples : 0;
+}
+
+AUDIO_DECODER_FUNC(jlong, ffmpegGetEncodedSamples, jlong context) {
+  if (!context) {
+    LOGE("Context must be non-NULL.");
+    return 0;
+  }
+  return (jlong)((DecoderContext*)context)->encoded_samples;
 }
 
 AUDIO_DECODER_FUNC(jlong, ffmpegReset, jlong jContext, jbyteArray extraData) {
@@ -381,7 +441,7 @@ AUDIO_DECODER_FUNC(jlong, ffmpegReset, jlong jContext, jbyteArray extraData) {
     jint outputChannelCount = decoderContext->requested_output_channel_count;
     jboolean outputFloat =
         decoderContext->output_sample_format == OUTPUT_FORMAT_PCM_FLOAT;
-    jboolean transcodeToAc3 = decoderContext->transcode_to_ac3;
+    jint transcodeTarget = decoderContext->transcode_target;
     jstring requestedOutputLayoutName = NULL;
     if (decoderContext->requested_output_layout_name) {
       requestedOutputLayoutName =
@@ -399,7 +459,7 @@ AUDIO_DECODER_FUNC(jlong, ffmpegReset, jlong jContext, jbyteArray extraData) {
                                          outputChannelCount,
                                          requestedOutputLayoutName,
                                          outputFloat,
-                                         transcodeToAc3);
+                                         transcodeTarget);
     if (requestedOutputLayoutName) {
       env->DeleteLocalRef(requestedOutputLayoutName);
     }
@@ -408,6 +468,8 @@ AUDIO_DECODER_FUNC(jlong, ffmpegReset, jlong jContext, jbyteArray extraData) {
 
   avcodec_flush_buffers(codecContext);
   clearResampler(decoderContext);
+  clearEncoder(decoderContext);
+  decoderContext->start_trim_samples = 0;
   resetLimiter(&decoderContext->limiter);
   return (jlong)decoderContext;
 }
@@ -434,14 +496,14 @@ DecoderContext* createContext(JNIEnv* env, const AVCodec* codec,
                               jint outputChannelCount,
                               jstring requestedOutputLayoutName,
                               jboolean outputFloat,
-                              jboolean transcodeToAc3) {
+                              jint transcodeTarget) {
   DecoderContext* decoderContext =
       static_cast<DecoderContext*>(calloc(1, sizeof(DecoderContext)));
   if (!decoderContext) {
     LOGE("Failed to allocate decoder context.");
     return NULL;
   }
-  decoderContext->transcode_to_ac3 = transcodeToAc3;
+  decoderContext->transcode_target = transcodeTarget;
   resetLimiter(&decoderContext->limiter);
 
   AVCodecContext* codecContext = avcodec_alloc_context3(codec);
@@ -490,6 +552,9 @@ DecoderContext* createContext(JNIEnv* env, const AVCodec* codec,
   return decoderContext;
 }
 
+static bool isDtsTarget(const DecoderContext* decoderContext) {
+}
+
 int ac3TrailingSilenceSamples(int queuedSamples, int frameSize) {
   if (frameSize <= 0 || queuedSamples <= 0) {
     return 0;
@@ -515,6 +580,9 @@ int receiveEncoderPackets(DecoderContext* decoderContext, uint8_t** outputBuffer
       return AUDIO_DECODER_ERROR_OTHER;
     }
     int packetSize = decoderContext->encoder_packet->size;
+      av_packet_unref(decoderContext->encoder_packet);
+      continue;
+    }
     if (*outSize + packetSize > *outputSize) {
       *outputSize = *outSize + packetSize;
       uint8_t* newBase = growBuffer(*outputSize);
@@ -528,11 +596,27 @@ int receiveEncoderPackets(DecoderContext* decoderContext, uint8_t** outputBuffer
     memcpy(*outputBuffer, decoderContext->encoder_packet->data, packetSize);
     *outputBuffer += packetSize;
     *outSize += packetSize;
+    decoderContext->encoded_samples += decoderContext->encoder_context->frame_size;
     av_packet_unref(decoderContext->encoder_packet);
   }
 }
 
-int encodeFullAc3Frames(DecoderContext* decoderContext, uint8_t** outputBuffer,
+static int sendEncoderFrame(DecoderContext* decoderContext, uint8_t** outputBuffer,
+                            int* outSize, int* outputSize,
+  int ret = avcodec_send_frame(decoderContext->encoder_context,
+                               decoderContext->encoder_frame);
+  if (ret < 0) {
+    logError("avcodec_send_frame", ret);
+    return AUDIO_DECODER_ERROR_OTHER;
+  }
+  if (isDtsTarget(decoderContext)) {
+    decoderContext->dts_frames_sent++;
+  }
+  return receiveEncoderPackets(decoderContext, outputBuffer, outSize, outputSize,
+                               growBuffer);
+}
+
+int encodeFullFrames(DecoderContext* decoderContext, uint8_t** outputBuffer,
                         int* outSize, int* outputSize,
                         GrowOutputBufferCallback growBuffer) {
   int frameSize = decoderContext->encoder_context->frame_size;
@@ -543,14 +627,7 @@ int encodeFullAc3Frames(DecoderContext* decoderContext, uint8_t** outputBuffer,
     av_audio_fifo_read(decoderContext->fifo,
                        (void**)decoderContext->encoder_frame->data, frameSize);
     decoderContext->encoder_frame->nb_samples = frameSize;
-    int ret = avcodec_send_frame(decoderContext->encoder_context,
-                                 decoderContext->encoder_frame);
-    if (ret < 0) {
-      logError("avcodec_send_frame", ret);
-      return AUDIO_DECODER_ERROR_OTHER;
-    }
-    ret = receiveEncoderPackets(decoderContext, outputBuffer, outSize, outputSize,
-                                growBuffer);
+    int ret = sendEncoderFrame(decoderContext, outputBuffer, outSize, outputSize,
     if (ret < 0) {
       return ret;
     }
@@ -575,41 +652,25 @@ int flushResamplerToFifo(DecoderContext* decoderContext) {
   if (outCapacity == 0) {
     return 0;
   }
-  uint8_t** convertedData = (uint8_t**)calloc(nbChannels, sizeof(uint8_t*));
-  if (!convertedData) {
+  uint8_t** convertedData = NULL;
     return AUDIO_DECODER_ERROR_OTHER;
-  }
-  for (int i = 0; i < nbChannels; i++) {
-    convertedData[i] = (uint8_t*)malloc(outCapacity * sizeof(float));
-    if (!convertedData[i]) {
-      for (int j = 0; j < i; j++) {
-        free(convertedData[j]);
-      }
-      free(convertedData);
-      return AUDIO_DECODER_ERROR_OTHER;
-    }
   }
   int converted = swr_convert(decoderContext->resample_context, convertedData,
                               outCapacity, NULL, 0);
-  if (converted < 0) {
-    logError("swr_convert", converted);
-    for (int i = 0; i < nbChannels; i++) {
-      free(convertedData[i]);
-    }
-    free(convertedData);
-    return AUDIO_DECODER_ERROR_INVALID_DATA;
   }
   if (converted > 0) {
     av_audio_fifo_write(decoderContext->fifo, (void**)convertedData, converted);
   }
-  for (int i = 0; i < nbChannels; i++) {
-    free(convertedData[i]);
+  av_freep(&convertedData[0]);
+  av_freep(&convertedData);
+  if (converted < 0) {
+    logError("swr_convert", converted);
+    return AUDIO_DECODER_ERROR_INVALID_DATA;
   }
-  free(convertedData);
   return 0;
 }
 
-int flushAc3Encoder(DecoderContext* decoderContext, uint8_t** outputBuffer,
+int flushEncoder(DecoderContext* decoderContext, uint8_t** outputBuffer,
                     int* outSize, int* outputSize,
                     GrowOutputBufferCallback growBuffer) {
   if (!decoderContext->encoder_initialized || !decoderContext->fifo ||
@@ -620,7 +681,7 @@ int flushAc3Encoder(DecoderContext* decoderContext, uint8_t** outputBuffer,
   if (flushed < 0) {
     return flushed;
   }
-  flushed = encodeFullAc3Frames(decoderContext, outputBuffer, outSize, outputSize,
+  flushed = encodeFullFrames(decoderContext, outputBuffer, outSize, outputSize,
                                 growBuffer);
   if (flushed < 0) {
     return flushed;
@@ -631,22 +692,23 @@ int flushAc3Encoder(DecoderContext* decoderContext, uint8_t** outputBuffer,
   if (queued > 0 && silence > 0) {
     av_audio_fifo_read(decoderContext->fifo,
                        (void**)decoderContext->encoder_frame->data, queued);
-    int channels = decoderContext->encoder_frame->ch_layout.nb_channels;
-    int bytesPerSample =
-        av_get_bytes_per_sample((AVSampleFormat)decoderContext->encoder_frame->format);
-    for (int channel = 0; channel < channels; channel++) {
-      memset(decoderContext->encoder_frame->data[channel] + queued * bytesPerSample, 0,
-             silence * bytesPerSample);
-    }
+    av_samples_set_silence(decoderContext->encoder_frame->data, queued, silence,
+                           decoderContext->encoder_frame->ch_layout.nb_channels,
+                           (AVSampleFormat)decoderContext->encoder_frame->format);
     decoderContext->encoder_frame->nb_samples = frameSize;
-    int ret = avcodec_send_frame(decoderContext->encoder_context,
-                                 decoderContext->encoder_frame);
+    int ret = sendEncoderFrame(decoderContext, outputBuffer, outSize, outputSize,
     if (ret < 0) {
-      logError("avcodec_send_frame", ret);
-      return AUDIO_DECODER_ERROR_OTHER;
+      return ret;
     }
-    ret = receiveEncoderPackets(decoderContext, outputBuffer, outSize, outputSize,
-                                growBuffer);
+  }
+  // DTS: the packet of one more frame, of silence, carries the last real
+  // frame. The silent frame itself is never sent out.
+  if (isDtsTarget(decoderContext) && decoderContext->dts_frames_sent > 0) {
+    av_samples_set_silence(decoderContext->encoder_frame->data, 0, frameSize,
+                           decoderContext->encoder_frame->ch_layout.nb_channels,
+                           (AVSampleFormat)decoderContext->encoder_frame->format);
+    decoderContext->encoder_frame->nb_samples = frameSize;
+    int ret = sendEncoderFrame(decoderContext, outputBuffer, outSize, outputSize,
     if (ret < 0) {
       return ret;
     }
@@ -688,7 +750,8 @@ int decodePacket(DecoderContext* decoderContext, AVPacket* packet,
     if (result) {
       av_frame_free(&frame);
       if (result == AVERROR(EAGAIN) || result == AVERROR_EOF) {
-        if (endOfStream && decoderContext->transcode_to_ac3 && !decoderDrained) {
+        if (endOfStream && decoderContext->transcode_target != TRANSCODE_TARGET_NONE &&
+            !decoderDrained) {
           decoderDrained = true;
           int flushSend = avcodec_send_packet(codecContext, NULL);
           if (flushSend == 0 || flushSend == AVERROR(EAGAIN)) {
@@ -704,6 +767,14 @@ int decodePacket(DecoderContext* decoderContext, AVPacket* packet,
       return transformError(result);
     }
 
+    if (decoderContext->transcode_target != TRANSCODE_TARGET_NONE &&
+        decoderContext->start_trim_samples > 0) {
+      if (!trimFrameStart(decoderContext, frame)) {
+        av_frame_free(&frame);
+        continue;
+      }
+    }
+
     result =
         configureResampler(decoderContext, frame, userCenterMixLevelDb,
                            downmixNormalizationEnabled);
@@ -714,12 +785,16 @@ int decodePacket(DecoderContext* decoderContext, AVPacket* packet,
 
     int sampleRate =
         frame->sample_rate > 0 ? frame->sample_rate : codecContext->sample_rate;
-    if (decoderContext->transcode_to_ac3) {
+    if (decoderContext->transcode_target != TRANSCODE_TARGET_NONE) {
       int outSamples = swr_get_out_samples(decoderContext->resample_context, frame->nb_samples);
       int nb_channels = decoderContext->output_layout.nb_channels;
-      uint8_t** converted_data = (uint8_t**)calloc(nb_channels, sizeof(uint8_t*));
-      for (int i = 0; i < nb_channels; i++) {
-        converted_data[i] = (uint8_t*)malloc(outSamples * sizeof(float));
+      uint8_t** converted_data = NULL;
+      if (outSamples < 0 ||
+                                             outSamples > 0 ? outSamples : 1,
+                                             decoderContext->output_sample_format, 0) < 0) {
+        LOGE("Failed to allocate transcode buffer.");
+        av_frame_free(&frame);
+        return AUDIO_DECODER_ERROR_OTHER;
       }
 
       int convertedSamples =
@@ -729,14 +804,15 @@ int decodePacket(DecoderContext* decoderContext, AVPacket* packet,
 
       if (convertedSamples < 0) {
         logError("swr_convert", convertedSamples);
-        for (int i = 0; i < nb_channels; i++) {
-          free(converted_data[i]);
-        }
-        free(converted_data);
+        av_freep(&converted_data[0]);
+        av_freep(&converted_data);
         return AUDIO_DECODER_ERROR_INVALID_DATA;
       }
 
-      if (decoderContext->downmix_active) {
+      // The limiter works on planar float; the DTS path (packed S32) never
+      // downmixes.
+      if (decoderContext->downmix_active &&
+          decoderContext->output_sample_format == AV_SAMPLE_FMT_FLTP) {
         limitPlanarFloat(&decoderContext->limiter, converted_data,
                          convertedSamples, nb_channels,
                          decoderContext->encoder_context->sample_rate);
@@ -744,12 +820,10 @@ int decodePacket(DecoderContext* decoderContext, AVPacket* packet,
 
       av_audio_fifo_write(decoderContext->fifo, (void**)converted_data, convertedSamples);
 
-      for (int i = 0; i < nb_channels; i++) {
-        free(converted_data[i]);
-      }
-      free(converted_data);
+      av_freep(&converted_data[0]);
+      av_freep(&converted_data);
 
-      int encoded = encodeFullAc3Frames(decoderContext, &outputBuffer, &outSize, &outputSize,
+      int encoded = encodeFullFrames(decoderContext, &outputBuffer, &outSize, &outputSize,
                                        growBuffer);
       if (encoded < 0) {
         return encoded;
@@ -801,8 +875,8 @@ int decodePacket(DecoderContext* decoderContext, AVPacket* packet,
       codecContext->sample_rate = sampleRate;
     }
   }
-  if (endOfStream && decoderContext->transcode_to_ac3) {
-    int flushed = flushAc3Encoder(decoderContext, &outputBuffer, &outSize, &outputSize,
+  if (endOfStream && decoderContext->transcode_target != TRANSCODE_TARGET_NONE) {
+    int flushed = flushEncoder(decoderContext, &outputBuffer, &outSize, &outputSize,
                                   growBuffer);
     if (flushed < 0) {
       return flushed;
@@ -822,9 +896,15 @@ int configureResampler(DecoderContext* decoderContext, AVFrame* frame,
   }
 
   AVChannelLayout outputLayout = {};
-  if (decoderContext->transcode_to_ac3) {
+  if (decoderContext->transcode_target == TRANSCODE_TARGET_AC3) {
     av_channel_layout_default(&outputLayout, 6);
     decoderContext->output_sample_format = AV_SAMPLE_FMT_FLTP;
+  } else if (decoderContext->transcode_target == TRANSCODE_TARGET_DTS) {
+    if (decoderContext->dts_channels == 0) {
+      decoderContext->dts_channels = inputLayout.nb_channels >= 2 ? 2 : 1;
+    }
+    av_channel_layout_default(&outputLayout, decoderContext->dts_channels);
+    decoderContext->output_sample_format = AV_SAMPLE_FMT_S32;
   } else {
     if (!getOutputChannelLayout(decoderContext, &inputLayout, &outputLayout)) {
       av_channel_layout_uninit(&inputLayout);
@@ -839,10 +919,13 @@ int configureResampler(DecoderContext* decoderContext, AVFrame* frame,
   // the encoder is open its rate is fixed, so later input-rate changes must
   // keep feeding the encoder's rate rather than re-deriving one.
   int outputSampleRate = inputSampleRate;
-  if (decoderContext->transcode_to_ac3) {
-    outputSampleRate = decoderContext->encoder_initialized
-        ? decoderContext->encoder_context->sample_rate
-        : ac3TargetSampleRate(inputSampleRate);
+  if (decoderContext->transcode_target != TRANSCODE_TARGET_NONE) {
+    if (decoderContext->encoder_initialized) {
+      outputSampleRate = decoderContext->encoder_context->sample_rate;
+      outputSampleRate = DTS_SAMPLE_RATE;
+    } else {
+      outputSampleRate = ac3TargetSampleRate(inputSampleRate);
+    }
   }
   AVSampleFormat inputSampleFormat = (AVSampleFormat)frame->format;
   bool isDownmixActive = outputLayout.nb_channels < inputLayout.nb_channels;
@@ -870,6 +953,16 @@ int configureResampler(DecoderContext* decoderContext, AVFrame* frame,
     return 0;
   }
 
+  // The encoder stays open across a resampler change, so samples the old
+  // resampler still holds go to the FIFO first.
+  if (decoderContext->encoder_initialized) {
+    int flushed = flushResamplerToFifo(decoderContext);
+    if (flushed < 0) {
+      av_channel_layout_uninit(&inputLayout);
+      av_channel_layout_uninit(&outputLayout);
+      return flushed;
+    }
+  }
   clearResampler(decoderContext);
 
   SwrContext* resampleContext = NULL;
@@ -882,6 +975,16 @@ int configureResampler(DecoderContext* decoderContext, AVFrame* frame,
     av_channel_layout_uninit(&inputLayout);
     av_channel_layout_uninit(&outputLayout);
     return result;
+  }
+
+      inputSampleRate > 0 && inputSampleRate != outputSampleRate) {
+    double cutoff = DTS_RESAMPLER_CUTOFF;
+    if (inputSampleRate < 44100) {
+      cutoff *= inputSampleRate / 44100.0;
+    }
+    av_opt_set_int(resampleContext, "filter_size", DTS_RESAMPLER_FILTER_SIZE, 0);
+    av_opt_set_double(resampleContext, "cutoff", cutoff, 0);
+    av_opt_set_double(resampleContext, "kaiser_beta", DTS_RESAMPLER_KAISER_BETA, 0);
   }
 
   if (isDownmixActive) {
@@ -925,10 +1028,11 @@ int configureResampler(DecoderContext* decoderContext, AVFrame* frame,
       inputSampleRate > 0 ? static_cast<float>(inputSampleRate)
                           : LIMITER_DEFAULT_SAMPLE_RATE;
 
-  if (decoderContext->transcode_to_ac3 && !decoderContext->encoder_initialized) {
-    const AVCodec* encoder = avcodec_find_encoder(AV_CODEC_ID_AC3);
+  if (decoderContext->transcode_target != TRANSCODE_TARGET_NONE &&
+      !decoderContext->encoder_initialized) {
+    const AVCodec* encoder = avcodec_find_encoder(dts ? AV_CODEC_ID_DTS : AV_CODEC_ID_AC3);
     if (!encoder) {
-      LOGE("AC3 encoder not found. Check FFmpeg build options.");
+      LOGE("%s encoder not found. Check FFmpeg build options.", dts ? "DTS" : "AC3");
       av_channel_layout_uninit(&inputLayout);
       av_channel_layout_uninit(&outputLayout);
       return AUDIO_DECODER_ERROR_OTHER;
@@ -940,11 +1044,16 @@ int configureResampler(DecoderContext* decoderContext, AVFrame* frame,
       av_channel_layout_uninit(&outputLayout);
       return AUDIO_DECODER_ERROR_OTHER;
     }
-    enc_ctx->sample_fmt = AV_SAMPLE_FMT_FLTP;
+    enc_ctx->sample_fmt = decoderContext->output_sample_format;
     enc_ctx->sample_rate = outputSampleRate;
     av_channel_layout_copy(&enc_ctx->ch_layout, &outputLayout);
-    enc_ctx->bit_rate = 640000;
-    
+    enc_ctx->bit_rate = dts ? DTS_BIT_RATE : AC3_BIT_RATE;
+    if (dts) {
+      // FFmpeg flags its DTS encoder experimental; avcodec_open2 refuses it
+      // without this ("-strict -2").
+      enc_ctx->strict_std_compliance = FF_COMPLIANCE_EXPERIMENTAL;
+    }
+
     int ret = avcodec_open2(enc_ctx, encoder, NULL);
     if (ret < 0) {
       logError("avcodec_open2 (encoder)", ret);
@@ -958,7 +1067,7 @@ int configureResampler(DecoderContext* decoderContext, AVFrame* frame,
     decoderContext->fifo = av_audio_fifo_alloc(enc_ctx->sample_fmt, enc_ctx->ch_layout.nb_channels, 1);
     if (!decoderContext->fifo) {
       LOGE("Failed to allocate AVAudioFifo.");
-      avcodec_free_context(&enc_ctx);
+      clearEncoder(decoderContext);
       av_channel_layout_uninit(&inputLayout);
       av_channel_layout_uninit(&outputLayout);
       return AUDIO_DECODER_ERROR_OTHER;
@@ -967,8 +1076,7 @@ int configureResampler(DecoderContext* decoderContext, AVFrame* frame,
     decoderContext->encoder_frame = av_frame_alloc();
     if (!decoderContext->encoder_frame) {
       LOGE("Failed to allocate encoder frame.");
-      av_audio_fifo_free(decoderContext->fifo);
-      avcodec_free_context(&enc_ctx);
+      clearEncoder(decoderContext);
       av_channel_layout_uninit(&inputLayout);
       av_channel_layout_uninit(&outputLayout);
       return AUDIO_DECODER_ERROR_OTHER;
@@ -979,9 +1087,7 @@ int configureResampler(DecoderContext* decoderContext, AVFrame* frame,
     ret = av_frame_get_buffer(decoderContext->encoder_frame, 0);
     if (ret < 0) {
       logError("av_frame_get_buffer (encoder)", ret);
-      av_frame_free(&decoderContext->encoder_frame);
-      av_audio_fifo_free(decoderContext->fifo);
-      avcodec_free_context(&enc_ctx);
+      clearEncoder(decoderContext);
       av_channel_layout_uninit(&inputLayout);
       av_channel_layout_uninit(&outputLayout);
       return AUDIO_DECODER_ERROR_OTHER;
@@ -990,14 +1096,17 @@ int configureResampler(DecoderContext* decoderContext, AVFrame* frame,
     decoderContext->encoder_packet = av_packet_alloc();
     if (!decoderContext->encoder_packet) {
       LOGE("Failed to allocate encoder packet.");
-      av_frame_free(&decoderContext->encoder_frame);
-      av_audio_fifo_free(decoderContext->fifo);
-      avcodec_free_context(&enc_ctx);
+      clearEncoder(decoderContext);
       av_channel_layout_uninit(&inputLayout);
       av_channel_layout_uninit(&outputLayout);
       return AUDIO_DECODER_ERROR_OTHER;
     }
     decoderContext->encoder_initialized = true;
+      LOGI("DTS transcode: %d Hz %d ch -> %d Hz %d ch, %lld bit/s, frame %d samples, aligned",
+           inputSampleRate, inputLayout.nb_channels, enc_ctx->sample_rate,
+           enc_ctx->ch_layout.nb_channels, (long long)enc_ctx->bit_rate,
+           enc_ctx->frame_size);
+    }
   }
 
   av_channel_layout_uninit(&inputLayout);
@@ -1036,8 +1145,14 @@ void clearResampler(DecoderContext* decoderContext) {
   decoderContext->downmix_normalization_enabled = false;
   decoderContext->has_center_mix_level = false;
   decoderContext->downmix_active = false;
+}
 
-  // Free encoder resources on reset to allow reconfiguration with correct parameters
+// Frees the transcode encoder and its FIFO. A reset (seek) or release calls
+// this; a resampler change keeps the encoder so queued samples survive.
+void clearEncoder(DecoderContext* decoderContext) {
+  if (!decoderContext) {
+    return;
+  }
   if (decoderContext->encoder_context) {
     avcodec_free_context(&decoderContext->encoder_context);
     decoderContext->encoder_context = nullptr;
@@ -1055,6 +1170,33 @@ void clearResampler(DecoderContext* decoderContext) {
     decoderContext->encoder_packet = nullptr;
   }
   decoderContext->encoder_initialized = false;
+  decoderContext->encoded_samples = 0;
+  decoderContext->dts_packets_seen = 0;
+  decoderContext->dts_frames_sent = 0;
+}
+
+// Drops decoded samples from the start of the frame while start_trim_samples
+// is positive. Returns false when the whole frame is dropped.
+bool trimFrameStart(DecoderContext* decoderContext, AVFrame* frame) {
+  int trim = decoderContext->start_trim_samples;
+  if (trim >= frame->nb_samples) {
+    decoderContext->start_trim_samples -= frame->nb_samples;
+    return false;
+  }
+  AVSampleFormat format = (AVSampleFormat)frame->format;
+  int channels = frame->ch_layout.nb_channels;
+  bool planar = av_sample_fmt_is_planar(format);
+  int planes = planar ? channels : 1;
+  int step = trim * av_get_bytes_per_sample(format) * (planar ? 1 : channels);
+  for (int plane = 0; plane < planes; plane++) {
+    frame->extended_data[plane] += step;
+    if (frame->extended_data != frame->data && plane < AV_NUM_DATA_POINTERS) {
+      frame->data[plane] += step;
+    }
+  }
+  frame->nb_samples -= trim;
+  decoderContext->start_trim_samples = 0;
+  return true;
 }
 
 void resetLimiter(AudioLimiter* limiter) {
@@ -1149,21 +1291,10 @@ void releaseContext(DecoderContext* decoderContext) {
     return;
   }
   clearResampler(decoderContext);
+  clearEncoder(decoderContext);
   if (decoderContext->requested_output_layout_name) {
     free(decoderContext->requested_output_layout_name);
     decoderContext->requested_output_layout_name = NULL;
-  }
-  if (decoderContext->encoder_context) {
-    avcodec_free_context(&decoderContext->encoder_context);
-  }
-  if (decoderContext->fifo) {
-    av_audio_fifo_free(decoderContext->fifo);
-  }
-  if (decoderContext->encoder_frame) {
-    av_frame_free(&decoderContext->encoder_frame);
-  }
-  if (decoderContext->encoder_packet) {
-    av_packet_free(&decoderContext->encoder_packet);
   }
   if (decoderContext->codec_context) {
     avcodec_free_context(&decoderContext->codec_context);

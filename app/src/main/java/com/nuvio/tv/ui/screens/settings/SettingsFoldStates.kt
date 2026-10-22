@@ -86,7 +86,7 @@ internal fun fewerSpeakersLabel(settings: PlayerSettings): String =
 
 internal fun audioExtrasChanged(now: PlayerSettings) = differs(
     asItComes, now, { it.skipSilence }, { it.decoderPriority }, { it.effectiveDownmixEnabled }, { it.surroundFormatMode },
-    { it.surroundChannelTarget }, { it.forceOpticalPassthrough }
+    { it.surroundChannelTarget }, { it.forceOpticalPassthrough }, { it.transcodeAacToDts }
 )
 
 /** Lines such as [door creaks]: two switches of old, one of which always gave way to the other. */
