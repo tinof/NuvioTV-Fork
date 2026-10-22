@@ -5410,11 +5410,22 @@ internal fun PlayerRuntimeController.refreshAudioPathRow(player: ExoPlayer) {
         val sinkFormat = playbackSpeedAwareAudioSink?.activeInputFormat
         if (source?.sampleMimeType == null || sinkFormat?.sampleMimeType == null) return
         val src = bitstreamAudioLabel(source) ?: describeAudioMime(source.sampleMimeType)
+        // A transcode is named before the IEC check: the own IEC
+        // engine carries a DTS-HD MA transcode too.
+        val transcode = transcodeSinkPathLabelForMime(
+            sinkFormat.sampleMimeType,
+            source.sampleMimeType,
+            iecActive
+        )
         var viaIec = false
+        // A transcode on the own IEC route is an IEC row too (logAudioStart, no rewrite on every play event).
+        if (transcode != null) viaIec = iecActive
         val detail = buildString {
             when {
                 sinkFormat.sampleMimeType == MimeTypes.AUDIO_RAW -> append("PCM decode")
-                iecActive -> {
+                transcode != null -> append(transcode)
+                iecActive ->
+                {
                     viaIec = true
                     append("Passthrough, ")
                         .append(com.nuvio.tv.ui.screens.player.iec.iecPathName(playbackSpeedAwareAudioSink?.iecHbrPayload()))
