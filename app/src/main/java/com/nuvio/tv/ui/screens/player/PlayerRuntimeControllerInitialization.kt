@@ -253,6 +253,9 @@ internal data class ExoConstructionFingerprint(
     val tunnelingEnabled: Boolean,
     val nativeFelActive: Boolean = false,
     // DV2.3: the extractor's conversion gate is fixed when the player is built.
+    val dvConversionArmed: Boolean = false,
+    // DV2.8: the RPU dump lives in the video renderer, which a reused player keeps.
+    val rpuDumpAus: Int = 0
 )
 
 /**
@@ -1265,6 +1268,8 @@ internal fun PlayerRuntimeController.initializePlayer(
                 )
             }
             requestedLibassRenderMode = playerSettings.effectiveLibassRenderMode
+            // RPU debug dump (DV2.8): N AUs per generation at the video renderer, 0 = off. Read once per playback.
+            val rpuDumpAus = DebugSwitches.int(com.nuvio.tv.core.player.RpuDumpRecorder.PROPERTY)?.coerceAtLeast(0) ?: 0
             // ── Track Selector Setup ──
             // Read once per build: the selector runs on the playback thread for every reselection.
             val hbrTunnelOn = hbrTunnelAllowed(DebugSwitches.flag("debug.nuvio.hbr_tunnel"))
@@ -1793,6 +1798,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                 playbackSpeedProvider = { _uiState.value.playbackSpeed },
                 initialForcePcm = hasTriedAudioPcmFallback || isBluetoothAudioOutput,
                 vendorUnstablePts = am9SystemProperty("debug.nuvio.aml_unstable_pts") == "1",
+                rpuDumpAus = rpuDumpAus,
                 forceSoftwareAv1 = am9SystemProperty("debug.nuvio.sw_av1") == "1",
                 videoCodecQueueing = videoQueueing,
                 mapDv7ToHevc = mapDv7ToHevcEnabled,
@@ -1962,6 +1968,8 @@ internal fun PlayerRuntimeController.initializePlayer(
                 // prefer-app decoder): construction uses it, so reuse must too.
                 tunnelingEnabled = tunnelingActive,
                 nativeFelActive = nativeFelActive,
+                dvConversionArmed = isDvConversionArmedForCurrentPlayback,
+                rpuDumpAus = rpuDumpAus
             )
             val reuseCandidatePlayer = _exoPlayer
             // Native renderers bind stats and decoder ownership to one playback session.
@@ -4228,6 +4236,8 @@ private class SubtitleOffsetRenderersFactory(
     private val onNativeSelectionChanged: (Boolean) -> Unit = {},
     private val nativeMelEnabled: Boolean = true,
     private val vendorUnstablePts: Boolean = false,
+    /** DV2.8: the RPU dump's N, 0 = off ([com.nuvio.tv.core.player.RpuDumpRecorder]). */
+    private val rpuDumpAus: Int = 0,
     private val forceSoftwareAv1: Boolean = false,
     private val videoCodecQueueing: VideoCodecQueueing = VideoCodecQueueing.DEFAULT,
     private val mapDv7ToHevc: Boolean = false,
@@ -4263,7 +4273,12 @@ private class SubtitleOffsetRenderersFactory(
         val videoExtensionMode = videoExtensionRendererMode(extensionRendererMode)
         if (nativeFelActive) {
             // Ahead of MediaCodec so it wins the DV profile 7 track (equal support -> first renderer).
-            out.add(com.nuvio.tv.core.player.amlfel.AmlDvFelVideoRenderer(eventHandler, eventListener, playbackSpeedProvider, nativeMelEnabled, onNativeSelectionChanged))
+            out.add(
+                com.nuvio.tv.core.player.amlfel.AmlDvFelVideoRenderer(
+                    eventHandler, eventListener, playbackSpeedProvider, nativeMelEnabled, onNativeSelectionChanged,
+                    com.nuvio.tv.core.player.RpuDumpRecorder.create(rpuDumpAus)
+                )
+            )
         }
         val vc1RestampTmp = ArrayList<Renderer>()
         super.buildVideoRenderers(
@@ -4322,8 +4337,10 @@ private class SubtitleOffsetRenderersFactory(
                         vc1RestampBuilder,
                         vendorUnstablePts,
                         { softwareAv1Index != null && dav1dLoaded() },
-                        videoCodecClose,
-                        isInBackgroundProvider
+                        close = videoCodecClose,
+                        isInBackgroundProvider = isInBackgroundProvider,
+                        rpuDump =
+                            com.nuvio.tv.core.player.RpuDumpRecorder.create(rpuDumpAus)
                     )
                 )
             } else {

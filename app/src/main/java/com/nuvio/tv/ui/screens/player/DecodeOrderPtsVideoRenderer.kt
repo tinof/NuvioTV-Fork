@@ -15,6 +15,7 @@ import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
 import com.nuvio.tv.core.player.DecodeOrderTimestamps
 import com.nuvio.tv.core.player.DolbyVisionCodecFallback
 import com.nuvio.tv.core.player.H264LevelLabel
+import com.nuvio.tv.core.player.RpuDumpRecorder
 import com.nuvio.tv.core.util.DebugSwitches
 import java.nio.ByteBuffer
 import java.util.Locale
@@ -47,6 +48,8 @@ internal class DecodeOrderPtsVideoRenderer(
     private val dav1dLoaded: () -> Boolean = { false },
     private val close: com.nuvio.tv.core.player.VideoCodecClose? = null,
     private val isInBackgroundProvider: () -> Boolean = { false },
+    /** DV2.8: the RPU debug dump, null when `debug.nuvio.rpu_dump` is off. */
+    private val rpuDump: RpuDumpRecorder? = null,
 ) : MediaCodecVideoRenderer(builder) {
 
     private val startupGate = HardwareVideoStartupGate(
@@ -149,7 +152,14 @@ internal class DecodeOrderPtsVideoRenderer(
             loggedEngage = false
         }
         inputFormat = format
+        rpuDump?.onFormat(format)
         return evaluation
+    }
+
+    override fun onPositionReset(positionUs: Long, joining: Boolean) {
+        super.onPositionReset(positionUs, joining)
+        // Renderer time carries Media3's stream offset; the dump logs media time.
+        rpuDump?.onPositionReset(positionUs - streamOffsetUs)
     }
 
     override fun onQueueInputBuffer(buffer: DecoderInputBuffer) {
@@ -160,6 +170,7 @@ internal class DecodeOrderPtsVideoRenderer(
         if (relabel != null && data != null && !buffer.isEncrypted) {
             H264LevelLabel.relabelParameterSets(data, data.position(), data.limit(), relabel)
         }
+        rpuDump?.onQueueInputBuffer(buffer.data, buffer.timeUs - streamOffsetUs, buffer.isEncrypted)
     }
 
     override fun processOutputBuffer(
