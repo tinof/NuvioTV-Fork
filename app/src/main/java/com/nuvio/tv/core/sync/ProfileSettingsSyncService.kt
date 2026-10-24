@@ -188,7 +188,8 @@ internal val localOnlyPlayerProfileSettingsKeys = setOf(
     "migration_back_buffer_budget_done",
     "inject_hdr10_metadata_on_strip",
     "migration_profile_new_here",
-    "migration_new_viewer_audio_seeded"
+    "migration_new_viewer_audio_seeded",
+    "convert_hdr_to_dolby_vision"
 )
 
 // 4K trailers depend on the device's RAM, so a choice made on one device must not reach another.
