@@ -63,6 +63,8 @@ import com.google.common.collect.ImmutableList;
 import com.nuvio.tv.core.player.ContainerColour;
 import com.nuvio.tv.core.player.HevcInitNals;
 import com.nuvio.tv.core.player.HevcVuiColour;
+import com.nuvio.tv.core.player.DvSignalling;
+import com.nuvio.tv.core.player.DvSignallingDecision;
 import com.nuvio.tv.core.player.HlgContract;
 import com.nuvio.tv.core.player.HlgDecision;
 import com.nuvio.tv.core.player.DolbyVisionBaseLayerColor;
@@ -247,6 +249,17 @@ public class MatroskaExtractor implements Extractor {
         @Nullable String codecs, @Nullable byte[] dolbyVisionConfigBytes) {
       return null;
     }
+
+    /**
+     * Fork (DV2.3): whether an HEVC track that carries no Dolby Vision may be signalled as Dolby
+     * Vision when the signalling decision table says so. Read once per track at track init.
+     */
+    default boolean isDolbyVisionConversionEnabled() {
+      return false;
+    }
+
+    /** Fork (DV2.3): called at track init when a track is signalled as converted. */
+    default void onDolbyVisionConversionSignalled(int trackId, DvSignallingDecision.Convert decision) {}
   }
 
   /**
@@ -636,6 +649,8 @@ public class MatroskaExtractor implements Extractor {
   private final byte[] resyncBlock = new byte[RESYNC_BLOCK_BYTES];
   private int resyncBudget = MAX_RESYNC_ATTEMPTS;
   private long ebmlFailurePosition = C.POSITION_UNSET;
+  // Fork (Q1.1): the bytes a resync skipped and the time of the Cluster it landed on.
+  private final MatroskaResyncLog resyncLog = new MatroskaResyncLog(TAG);
   private final ParsableByteArray vorbisNumPageSamples;
   private final ParsableByteArray seekEntryIdBytes;
   private final ParsableByteArray sampleStrippedBytes;
@@ -873,6 +888,8 @@ public class MatroskaExtractor implements Extractor {
   @CallSuper
   @Override
   public void seek(long position, long timeUs) {
+    // Fork (Q1.1): a seek drops a resync's pending Cluster time.
+    resyncLog.onSeek();
     resetParsingState();
   }
 
@@ -1044,6 +1061,8 @@ public class MatroskaExtractor implements Extractor {
                 + " to next cluster (budget left "
                 + resyncBudget
                 + ")");
+        // Fork (Q1.1): the bytes skipped; the landing Cluster's time follows at its Timestamp.
+        resyncLog.onSkipped(failPosition, input.getPosition());
         continueReading = true;
         continue;
       }
@@ -1836,6 +1855,8 @@ public class MatroskaExtractor implements Extractor {
         break;
       case ID_TIME_CODE:
         clusterTimecodeUs = scaleTimecodeToUs(value);
+        // Fork (Q1.1): the first Cluster time after a resync, logged once.
+        resyncLog.onClusterTime(clusterTimecodeUs);
         break;
       case ID_BLOCK_DURATION:
         blockDurationUs = scaleTimecodeToUs(value);
@@ -3748,6 +3769,9 @@ public class MatroskaExtractor implements Extractor {
     @Nullable public Integer hevcPreferredTransfer;
     // Fork (DV2.4): the HLG contract's decision for an HEVC track without Dolby Vision.
     @Nullable private HlgDecision hlgDecision;
+    // Fork (DV2.3): the signalling decision for an HEVC track without Dolby Vision, null while
+    // conversion is off.
+    @Nullable private DvSignallingDecision dvSignalling;
     // Fork (DV2.4): the first sample is still to be read for an alternative-transfer SEI.
     public boolean hlgSampleSeiPending;
     private int hlgTrackId;
@@ -4054,8 +4078,14 @@ public class MatroskaExtractor implements Extractor {
                 mimeType = MimeTypes.VIDEO_H265;
               }
             }
+            // Only profiles 7 and 8 carry an HDR10-compatible base layer. Profile 5 decoded as
+            // plain HEVC loses its reshaping (wrong colours), so it keeps the DV decoder unless
+            // the box has none.
             if (MimeTypes.VIDEO_DOLBY_VISION.equals(mimeType) && hevcCodecsString != null) {
-              if (DolbyVisionCompatibility.isHdr10BaseLayerModeActive()) {
+              if (DolbyVisionCompatibility.isHdr10BaseLayerModeActive()
+                  && DolbyVisionCompatibility.remapsToHevcBaseLayer(
+                      dolbyVisionConfig.profile,
+                      DolbyVisionCompatibility.isDolbyVisionDecoderPresent())) {
                 mimeType = MimeTypes.VIDEO_H265;
                 codecs = hevcCodecsString;
                 dolbyVisionBaseLayerTransfer =
@@ -4103,6 +4133,37 @@ public class MatroskaExtractor implements Extractor {
         String lowerCodecs = codecs.toLowerCase(Locale.ROOT);
         if (lowerCodecs.startsWith("dav1.")) {
           initializationData = null;
+        }
+      }
+
+      isHevc = CODEC_ID_H265.equals(codecId);
+      // Fork (DV2.4, DV2.3): the HLG contract and then the signalling decision table, for HEVC tracks
+      // that carry no Dolby Vision, before the Format is built: a converted track is published as
+      @Nullable ColorInfo convertedColorInfo = null;
+      if (isHevc && dolbyVisionConfigBytes == null && MimeTypes.VIDEO_H265.equals(mimeType)) {
+        ContainerColour containerColour =
+            new ContainerColour(
+                containerColourPrimaries,
+                containerColourTransfer,
+                containerColourMatrix,
+                containerColourRange,
+                getHdrStaticInfo());
+        @Nullable
+        HevcVuiColour vui = hevcFirstSps == null ? null : HevcVuiColour.parse(hevcFirstSps);
+        // android.util.Log, like the chapters line: Media3's Log throws in JVM unit tests, where
+        // the stubbed Log.getStackTraceString returns null.
+        android.util.Log.i(TAG, HlgContract.logLine(trackId, hlgDecision, hevcPreferredTransfer));
+        hlgTrackId = trackId;
+        hlgSampleSeiPending =
+            hevcPreferredTransfer == null
+                && !hasContentEncryption
+                && contentCompressionAlgorithm != CONTENT_COMPRESSION_HEADER_STRIP;
+        if (dolbyVisionSampleTransformer != null
+            && dolbyVisionSampleTransformer.isDolbyVisionConversionEnabled()) {
+            mimeType = MimeTypes.VIDEO_DOLBY_VISION;
+            codecs = convert.getCodecs();
+            convertedColorInfo = convert.getColorInfo();
+          }
         }
       }
 
@@ -4180,7 +4241,8 @@ public class MatroskaExtractor implements Extractor {
             .setRotationDegrees(rotationDegrees)
             .setProjectionData(projectionData)
             .setStereoMode(stereoMode)
-            .setColorInfo(colorInfo);
+            // Fork (DV2.3): a converted track takes the contract's base-layer colour.
+            .setColorInfo(convertedColorInfo != null ? convertedColorInfo : colorInfo);
       } else if (MimeTypes.APPLICATION_SUBRIP.equals(mimeType)
           || MimeTypes.TEXT_SSA.equals(mimeType)
           || MimeTypes.TEXT_VTT.equals(mimeType)
@@ -4216,8 +4278,6 @@ public class MatroskaExtractor implements Extractor {
               .build();
       requiresDolbyVisionTransform =
           dolbyVisionSampleTransformer != null && !hasContentEncryption
-              && dolbyVisionSampleTransformer.shouldTransform(codecs, dolbyVisionConfigBytes);
-      isHevc = CODEC_ID_H265.equals(codecId);
       probeFirstSample =
           isHevc && dolbyVisionSampleTransformer != null && !hasContentEncryption
               && dolbyVisionSampleTransformer.probesFirstSample(codecs, dolbyVisionConfigBytes);
@@ -4241,6 +4301,16 @@ public class MatroskaExtractor implements Extractor {
     @Nullable
     public HlgDecision getHlgDecision() {
       return hlgDecision;
+    /**
+     * Fork (DV2.3): the signalling decision, set at track init for an HEVC track without Dolby
+     * Vision while conversion is enabled, otherwise null. A {@link DvSignallingDecision.Convert}
+     * track is published as Dolby Vision and needs an RPU in every AU (DV2.7).
+     */
+    @Nullable
+    public DvSignallingDecision getDolbyVisionSignalling() {
+      return dvSignalling;
+    }
+
     /** Forces any pending sample metadata to be flushed to the output. */
     @RequiresNonNull("output")
     public void outputPendingSampleMetadata() {
