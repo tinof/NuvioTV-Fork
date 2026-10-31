@@ -3,9 +3,12 @@ package com.nuvio.tv.core.player.thumbnail
 import android.app.ActivityManager
 import android.content.ComponentCallbacks2
 import android.content.Context
+import android.os.Build
 import android.os.Process
 import android.util.Log
+import com.nuvio.tv.core.performance.DeviceProfile
 import com.nuvio.tv.core.player.MemoryPressure
+import com.nuvio.tv.core.util.DebugSwitches
 import java.io.File
 
 /** Decode cost classes: resident memory and address space one software decode takes. */
@@ -110,6 +113,8 @@ internal object MemoryGovernor {
      */
     private const val STRONG_MIN_AVAIL_MB = 600L
     private const val STRONG_MIN_SWAP_FREE_MB = 2 * SWAP_FLOOR_MB
+    /** With the swap rule off (debug.nuvio.thumb_swap_rule=false), full swap still refuses below this MemAvailable. */
+    private const val STRONG_SWAP_RELAXED_MIN_AVAIL_MB = 900L
 
     @Volatile private var lowRam = true
     @Volatile private var is64Bit = false
@@ -135,6 +140,8 @@ internal object MemoryGovernor {
     /** Total RAM in MB, 0 when not known. */
     val totalMemMb: Long get() = totalMemBytes / MB
     @Volatile private var strongHardware = false
+    /** Whether free memory may outweigh full swap at all ([swapRoomOn]); [roomBesideSwap] gets it beside [strongHardware]. */
+    @Volatile private var swapRoomHardware = false
     @Volatile private var registered = false
 
     /** A 2 GB class box (or a 32-bit app or a small Java heap): 4K films load after the generating screen. */
@@ -157,6 +164,7 @@ internal object MemoryGovernor {
         totalMemBytes = info.totalMem
         activityManager = am
         strongHardware = strongHardware(is64Bit, totalMemBytes, Runtime.getRuntime().maxMemory())
+        swapRoomHardware = swapRoomOn(DebugSwitches.flag("debug.nuvio.thumb_swap_room"))
         strongBox = decideStrongBox(info).allowed
         MemoryPressure.register(app)
         // RUNNING_LOW and above while visible, or anything once in the background.
@@ -165,7 +173,7 @@ internal object MemoryGovernor {
             trimListeners.forEach { runCatching { it(level) } }
         }
         registered = true
-        Log.i(TAG, "init lowRam=$lowRam process64=$is64Bit strongBox=$isStrongBox strongHardware=$strongHardware totalMb=${totalMemBytes / (1024 * 1024)}")
+        Log.i(TAG, "init lowRam=$lowRam process64=$is64Bit strongBox=$isStrongBox strongHardware=$strongHardware swapRoom=$swapRoomHardware totalMb=${totalMemBytes / (1024 * 1024)}")
     }
 
     /**
@@ -194,9 +202,32 @@ internal object MemoryGovernor {
                 availMb = if (info.totalMem > 0) info.availMem / MB else -1L,
                 swapTotalMb = mem?.swapTotalMb ?: 0L,
                 swapFreeMb = mem?.swapFreeMb ?: 0L,
+                swapRule = swapRuleOn(DebugSwitches.flag("debug.nuvio.thumb_swap_rule")),
             )
         }
     }
+
+    /**
+     * Whether full swap refuses the strong path at any MemAvailable. On by default on every box, the Shield TV Pro 2019
+     * too: there swap was full before playback, 14 cached apps were killed when 4K started and 667 MB was left at stop.
+     * [switch] (debug.nuvio.thumb_swap_rule): false relaxes it, full swap then refuses only below 900 MB available.
+     */
+    internal fun swapRuleOn(switch: Boolean?): Boolean = switch ?: true
+
+    /**
+     * Whether a strong box's MemAvailable may outweigh full swap for a single decode ([roomBesideSwap]). Off on the
+     * Shield TV Pro 2019, for the same device data as [swapRuleOn]. [switch] (debug.nuvio.thumb_swap_room): true
+     * allows it there, false turns it off on every box.
+     *
+     * The result reaches the four rule functions ([pressureReason], [roomBesideSwap], [decodeVerdict], [swapVerdict])
+     * through [pressure], [allow] and [swapAllows]. [afterHardwareClose] is the fifth place: it lifts a swap refusal
+     * without those rules, so it checks the field itself.
+     */
+    internal fun swapRoomOn(
+        switch: Boolean?,
+        manufacturer: String? = Build.MANUFACTURER,
+        device: String? = Build.DEVICE,
+    ): Boolean = switch ?: !DeviceProfile.isShieldPro2019(manufacturer, device)
 
     /**
      * The heap in use counts garbage not collected yet: when the free-heap rule is the only one that fails, [collect]
@@ -215,10 +246,13 @@ internal object MemoryGovernor {
     internal fun strongHardware(is64Bit: Boolean, totalMemBytes: Long, heapMaxBytes: Long): Boolean =
         is64Bit && totalMemBytes >= STRONG_BOX_TOTAL_BYTES && heapMaxBytes >= STRONG_MIN_HEAP_BYTES
 
-    /** [availMb] < 0: not known. Swap is only checked where the box has some. */
+    /**
+     * [availMb] < 0: not known. Swap is only checked where the box has some. Without [swapRule], full swap refuses
+     * only while MemAvailable is under [STRONG_SWAP_RELAXED_MIN_AVAIL_MB] or not known (negative).
+     */
     internal fun strongBoxVerdict(
         is64Bit: Boolean, totalMemBytes: Long, heapMaxBytes: Long, heapUsedBytes: Long, lowMemory: Boolean,
-        availMb: Long, swapTotalMb: Long, swapFreeMb: Long,
+        availMb: Long, swapTotalMb: Long, swapFreeMb: Long, swapRule: Boolean = true,
     ): GovernorVerdict = when {
         !is64Bit -> GovernorVerdict(false, "32-bit process")
         totalMemBytes < STRONG_BOX_TOTAL_BYTES -> GovernorVerdict(false, "RAM ${totalMemBytes / MB} MB")
@@ -229,7 +263,8 @@ internal object MemoryGovernor {
                 "${STRONG_MIN_HEAP_FREE_BYTES / MB}")
         lowMemory -> GovernorVerdict(false, "system low on memory")
         availMb in 0 until STRONG_MIN_AVAIL_MB -> GovernorVerdict(false, "available $availMb MB < $STRONG_MIN_AVAIL_MB")
-        swapTotalMb > 0 && swapFreeMb < STRONG_MIN_SWAP_FREE_MB ->
+        swapTotalMb > 0 && swapFreeMb < STRONG_MIN_SWAP_FREE_MB &&
+            (swapRule || availMb < STRONG_SWAP_RELAXED_MIN_AVAIL_MB) ->
             GovernorVerdict(false, "SwapFree $swapFreeMb MB < $STRONG_MIN_SWAP_FREE_MB")
         else -> GovernorVerdict(true, "RAM ${totalMemBytes / MB} MB, heap ${heapUsedBytes / MB}/${heapMaxBytes / MB} MB, " +
             "available ${if (availMb >= 0) "$availMb MB" else "unknown"}, " +
@@ -243,25 +278,28 @@ internal object MemoryGovernor {
         am?.getMemoryInfo(info)
         val mem = readMeminfo()
         return pressureReason(am != null && info.lowMemory, mem?.availableMb ?: -1L, mem?.swapTotalMb ?: 0L,
-            mem?.swapFreeMb ?: 0L, if (lowRam) FLOOR_LOW_RAM_MB else FLOOR_DEFAULT_MB, strongHardware)
+            mem?.swapFreeMb ?: 0L, if (lowRam) FLOOR_LOW_RAM_MB else FLOOR_DEFAULT_MB, strongHardware, swapRoomHardware)
     }
 
     internal fun pressureReason(
         lowMemory: Boolean, availMb: Long, swapTotalMb: Long, swapFreeMb: Long, floorMb: Long,
-        strongHardware: Boolean = false,
+        strongHardware: Boolean = false, swapRoom: Boolean,
     ): String? =
         when {
             lowMemory -> "system low on memory"
             availMb in 0 until floorMb -> "MemAvailable $availMb MB < $floorMb"
-            swapTotalMb > 0 && swapFreeMb < SWAP_FLOOR_MB && !roomBesideSwap(availMb, floorMb, strongHardware, swapFreeMb) ->
+            swapTotalMb > 0 && swapFreeMb < SWAP_FLOOR_MB && !roomBesideSwap(availMb, floorMb, strongHardware, swapFreeMb, swapRoom) ->
                 "SwapFree $swapFreeMb MB < $SWAP_FLOOR_MB"
             else -> null
         }
 
     /** A box with MemAvailable well above [floorMb] (after the decode's charge) is not held back by swap. */
-    internal fun roomBesideSwap(availAfterMb: Long, floorMb: Long, strongHardware: Boolean, swapFreeMb: Long = Long.MAX_VALUE): Boolean =
+    internal fun roomBesideSwap(
+        availAfterMb: Long, floorMb: Long, strongHardware: Boolean, swapFreeMb: Long = Long.MAX_VALUE, swapRoom: Boolean,
+    ): Boolean = swapRoom && (
         if (strongHardware) availAfterMb >= floorMb + STRONG_SWAP_ROOM_MB
         else swapFreeMb >= SMALL_SWAP_ROOM_MIN_SWAP_MB && availAfterMb >= floorMb + SMALL_SWAP_ROOM_MB
+    )
 
     private const val PRELOAD_STRONG_BYTES = 32L * 1024 * 1024
     private const val PRELOAD_SMALL_BYTES = 6L * 1024 * 1024
@@ -315,7 +353,7 @@ internal object MemoryGovernor {
             }
         }
         val mem = readMeminfo() ?: return GovernorVerdict(true, "meminfo unavailable")
-        return decodeVerdict(mem, if (decoderWarm) 0L else tier.rssMb.toLong(), funded, lowRam, strongHardware)
+        return decodeVerdict(mem, if (decoderWarm) 0L else tier.rssMb.toLong(), funded, lowRam, strongHardware, swapRoomHardware)
     }
 
     /**
@@ -335,12 +373,12 @@ internal object MemoryGovernor {
 
     /** Swap is only checked where the box has some. */
     internal fun decodeVerdict(
-        mem: Meminfo, chargeMb: Long, funded: Boolean, lowRam: Boolean, strongHardware: Boolean = false,
+        mem: Meminfo, chargeMb: Long, funded: Boolean, lowRam: Boolean, strongHardware: Boolean = false, swapRoom: Boolean,
     ): GovernorVerdict {
         val floor = decodeFloorMb(funded, lowRam)
         val availAfter = mem.availableMb - chargeMb
         if (availAfter < floor) return GovernorVerdict(false, "MemAvailable ${mem.availableMb} MB - $chargeMb < floor $floor")
-        swapVerdict(mem, funded, lowRam, strongHardware, chargeMb)?.let { return it }
+        swapVerdict(mem, funded, lowRam, strongHardware, chargeMb, swapRoom)?.let { return it }
         return GovernorVerdict(true, "ok avail=${mem.availableMb} swapFree=${mem.swapFreeMb}${if (funded) " funded" else ""}")
     }
 
@@ -363,10 +401,11 @@ internal object MemoryGovernor {
     /** The swap part of [decodeVerdict] alone: a refusal, or null. */
     internal fun swapVerdict(
         mem: Meminfo, funded: Boolean, lowRam: Boolean = true, strongHardware: Boolean = false, chargeMb: Long = 0L,
+        swapRoom: Boolean,
     ): GovernorVerdict? {
         val swapFloor = if (funded) FUNDED_SWAP_FLOOR_MB else SWAP_FLOOR_MB
         if (mem.swapTotalMb > 0 && mem.swapFreeMb < swapFloor &&
-            !roomBesideSwap(mem.availableMb - chargeMb, decodeFloorMb(funded, lowRam), strongHardware, mem.swapFreeMb)
+            !roomBesideSwap(mem.availableMb - chargeMb, decodeFloorMb(funded, lowRam), strongHardware, mem.swapFreeMb, swapRoom)
         ) {
             return GovernorVerdict(false, "SwapFree ${mem.swapFreeMb} MB < $swapFloor", mem.swapFreeMb)
         }
@@ -376,7 +415,8 @@ internal object MemoryGovernor {
     /** SwapFree read again just before a decode starts, after its keyframe was fetched. */
     fun swapAllows(funded: Boolean): GovernorVerdict {
         val mem = readMeminfo() ?: return GovernorVerdict(true, "meminfo unavailable")
-        return swapVerdict(mem, funded, lowRam, strongHardware) ?: GovernorVerdict(true, "ok swapFree=${mem.swapFreeMb}")
+        return swapVerdict(mem, funded, lowRam, strongHardware, swapRoom = swapRoomHardware)
+            ?: GovernorVerdict(true, "ok swapFree=${mem.swapFreeMb}")
     }
 
     /** Below this SwapFree a smaller box closes its decoders rather than trimming them. */
@@ -392,6 +432,7 @@ internal object MemoryGovernor {
     /** A swap refusal after the 4K hardware decoder closed is lifted while the box has [AFTER_HARDWARE_CLOSE_ROOM_MB] of room. */
     fun afterHardwareClose(verdict: GovernorVerdict, tier: DecodeTier): GovernorVerdict {
         if (!verdict.swapLow) return verdict
+        if (!swapRoomHardware) return verdict
         val mem = readMeminfo() ?: return verdict
         return afterHardwareClose(verdict, mem, tier, lowRam)
     }
