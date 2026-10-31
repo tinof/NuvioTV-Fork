@@ -40,6 +40,7 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.nuvio.tv.R
+import com.nuvio.tv.core.performance.DeviceProfile
 import com.nuvio.tv.core.player.DisplayCapabilities
 import com.nuvio.tv.core.player.amlfel.AmlDvOutput
 import com.nuvio.tv.core.player.amlfel.AmlFelSupport
@@ -104,6 +105,17 @@ internal fun PlaybackVideoSection(
                 value = stringResource(if (settings.dvOutputBoxHdr10) R.string.dv_output_box else R.string.dv_output_tv_short),
                 enabled = enabled,
                 onClick = { onOpenDialog(PlaybackDialog.DV_OUTPUT) }
+            )
+        }
+        if (DeviceProfile.isNvidia()) {
+            val stripMode = settings.dv7HandlingMode == Dv7HandlingMode.STRIP_DV ||
+                settings.dv7HandlingMode == Dv7HandlingMode.HDR10_BASE_LAYER
+            SettingsToggleRow(
+                title = stringResource(R.string.playback_convert_hdr_to_dv_title),
+                subtitle = stringResource(R.string.playback_convert_hdr_to_dv_sub),
+                checked = settings.convertHdrToDolbyVision,
+                onToggle = { onUpdate { setConvertHdrToDolbyVision(!settings.convertHdrToDolbyVision) } },
+                enabled = enabled && !stripMode
             )
         }
     }
