@@ -260,6 +260,32 @@ public class MatroskaExtractor implements Extractor {
 
     /** Fork (DV2.3): called at track init when a track is signalled as converted. */
     default void onDolbyVisionConversionSignalled(int trackId, DvSignallingDecision.Convert decision) {}
+
+    /**
+     * Fork (DV2.7): called at track init, before the Format is built, when the decision table says
+     * {@code decision}; {@code nalUnitLengthFieldLength} is the hvcC's NAL length field size. Returns {@code decision} when every AU of the track will carry an RPU through
+     * {@link #injectDolbyVisionRpu}, otherwise a {@link DvSignallingDecision.Native} decision: a Dolby
+     * Vision Format without RPUs must never reach the decoder.
+     */
+    default DvSignallingDecision prepareDolbyVisionConversion(
+      return new DvSignallingDecision.Native("no RPU injector");
+    }
+
+    /**
+     * Fork (DV2.7): rewrites an AU of a converted track with its RPU, in place of {@link
+     * #transformHevcSample}; the result follows the same rules. {@code streamStart} is true for the
+     */
+    @Nullable
+    default byte[] injectDolbyVisionRpu(
+        int trackId,
+        byte[] sampleLengthDelimitedData,
+        int sampleLength,
+        int nalUnitLengthFieldLength,
+      return null;
+    }
+
+    /** Fork (DV2.7): the extractor starts reading at a new position, after a seek or a resync. */
+    default void onReset() {}
   }
 
   /**
@@ -714,6 +740,12 @@ public class MatroskaExtractor implements Extractor {
   private int primarySeekTrackNumber = C.INDEX_UNSET;
   private boolean seekForCues;
   private long cuesContentPosition = C.INDEX_UNSET;
+  // Fork (DV2.7): whether the extractor reads linearly from the start of the file (so a track's
+  // first AU it reads is its frame 0), the content position of the Cluster being read, and a serial
+  // per Cluster read, so a converted track tells its first AU in a Cluster.
+  private boolean readingFromStart = true;
+  private long currentClusterContentPosition = C.INDEX_UNSET;
+  private long clusterSerial;
   private long pendingSeekHeadPosition = C.INDEX_UNSET;
   private boolean seekForSeekHead;
   private int followedSeekHeadCount;
@@ -758,6 +790,9 @@ public class MatroskaExtractor implements Extractor {
   private int sampleBytesWritten;
   private int sampleCurrentNalBytesRemaining;
   private boolean sampleEncodingHandled;
+  // Fork: the DV path writes the supplemental-data size prefix after the transform. A field, not a
+  // local, so a sample re-entered after a retryable read error still writes it.
+  private boolean deferSupplementalMainSampleSizePrefix;
   private boolean sampleSignalByteRead;
   private boolean samplePartitionCountRead;
   private int samplePartitionCount;
@@ -888,6 +923,9 @@ public class MatroskaExtractor implements Extractor {
   @CallSuper
   @Override
   public void seek(long position, long timeUs) {
+    // Fork (DV2.7): Media3 opens every load with seek(0, 0), the start of the file; any other
+    // position is a seek into the file.
+    readingFromStart = position == 0;
     // Fork (Q1.1): a seek drops a resync's pending Cluster time.
     resyncLog.onSeek();
     resetParsingState();
@@ -917,6 +955,11 @@ public class MatroskaExtractor implements Extractor {
     }
     for (int i = 0; i < tracks.size(); i++) {
       tracks.valueAt(i).reset();
+    }
+    // Fork (DV2.7): the first AU after a seek or a resync starts a new generation.
+    currentClusterContentPosition = C.INDEX_UNSET;
+    if (dolbyVisionSampleTransformer != null) {
+      dolbyVisionSampleTransformer.onReset();
     }
   }
 
@@ -1050,6 +1093,8 @@ public class MatroskaExtractor implements Extractor {
         }
         long failPosition = input.getPosition();
         resyncBudget--;
+        // Fork (DV2.7): a resync skips data, so what follows is no longer read from the start.
+        readingFromStart = false;
         resetParsingState();
         if (!resyncToNextCluster(input)) {
           throw malformed;
@@ -1318,6 +1363,9 @@ public class MatroskaExtractor implements Extractor {
           returnFromTracks = true;
           break;
         }
+        // Fork (DV2.7): see Track.dvFirstAuClusterPosition.
+        clusterSerial++;
+        currentClusterContentPosition = contentPosition;
         if (shouldSeekForTracksBeforeCluster(
             tracks.size(), tracksContentPosition, contentPosition, seekedForTracks)) {
           // Tracks come after the Clusters. Read them first, or the Cues step below would end
@@ -2448,7 +2496,6 @@ public class MatroskaExtractor implements Extractor {
       }
     }
 
-    boolean deferSupplementalMainSampleSizePrefix = false;
     if (CODEC_ID_SUBRIP.equals(track.codecId)) {
       writeSubtitleSampleData(input, SUBRIP_PREFIX, size);
       return finishWriteSampleData();
@@ -2709,13 +2756,34 @@ public class MatroskaExtractor implements Extractor {
       if (track.requiresDolbyVisionTransform) {
         try {
           dolbyVisionSampleTransformer.onSampleTimeUs(blockTimeUs);
-          byte[] transformedPayload =
-              dolbyVisionSampleTransformer.transformHevcSample(
-                  sampleLengthDelimitedData,
-                  remainingSampleBytes,
-                  track.nalUnitLengthFieldLength,
-                  track.pendingDolbyVisionBlockAdditionalData,
-                  track.dolbyVisionConfigBytes);
+          byte[] transformedPayload;
+          if (track.isDolbyVisionConverted()) {
+            // Fork (DV2.7): frame 0 is the track's first AU in the Cluster that held it when the
+            // extractor read from the start of the file, at a start or a seek back to that Cluster.
+            boolean firstInCluster = track.dvLastClusterSerial != clusterSerial;
+            track.dvLastClusterSerial = clusterSerial;
+            if (track.dvFirstAuClusterPosition == C.INDEX_UNSET && readingFromStart) {
+              track.dvFirstAuClusterPosition = currentClusterContentPosition;
+            }
+            boolean streamStart =
+                firstInCluster
+                    && currentClusterContentPosition != C.INDEX_UNSET
+                    && currentClusterContentPosition == track.dvFirstAuClusterPosition;
+            transformedPayload =
+                dolbyVisionSampleTransformer.injectDolbyVisionRpu(
+                    track.number,
+                    sampleLengthDelimitedData,
+                    remainingSampleBytes,
+                    track.nalUnitLengthFieldLength,
+          } else {
+            transformedPayload =
+                dolbyVisionSampleTransformer.transformHevcSample(
+                    sampleLengthDelimitedData,
+                    remainingSampleBytes,
+                    track.nalUnitLengthFieldLength,
+                    track.pendingDolbyVisionBlockAdditionalData,
+                    track.dolbyVisionConfigBytes);
+          }
           if (transformedPayload != null) {
             payloadToWrite = transformedPayload;
             payloadLength = dolbyVisionSampleTransformer.lastTransformedSampleLength();
@@ -2982,6 +3050,7 @@ public class MatroskaExtractor implements Extractor {
     sampleBytesWritten = 0;
     sampleCurrentNalBytesRemaining = 0;
     sampleEncodingHandled = false;
+    deferSupplementalMainSampleSizePrefix = false;
     sampleSignalByteRead = false;
     samplePartitionCountRead = false;
     samplePartitionCount = 0;
@@ -3772,6 +3841,11 @@ public class MatroskaExtractor implements Extractor {
     // Fork (DV2.3): the signalling decision for an HEVC track without Dolby Vision, null while
     // conversion is off.
     @Nullable private DvSignallingDecision dvSignalling;
+    // Fork (DV2.7): the clusterSerial of the last converted AU written, -1 before the first; and the
+    // content position of the Cluster that holds the track's frame 0 (its first AU read while the
+    // extractor read from the start of the file), unset until then.
+    private long dvLastClusterSerial = -1;
+    private long dvFirstAuClusterPosition = C.INDEX_UNSET;
     // Fork (DV2.4): the first sample is still to be read for an alternative-transfer SEI.
     public boolean hlgSampleSeiPending;
     private int hlgTrackId;
@@ -4276,8 +4350,15 @@ public class MatroskaExtractor implements Extractor {
               .setCodecs(codecs)
               .setDrmInitData(drmInitData)
               .build();
+      // Fork (DV2.3, DV2.7): a converted track always takes the transform path, where its AUs get
+      // their RPUs; it is asked with its HEVC codecs so the strip and HDR10+ modes see the HEVC
+      // track it is.
       requiresDolbyVisionTransform =
           dolbyVisionSampleTransformer != null && !hasContentEncryption
+              && (isDolbyVisionConverted()
+                  || dolbyVisionSampleTransformer.shouldTransform(
+                      isDolbyVisionConverted() ? hevcCodecsString : codecs,
+                      dolbyVisionConfigBytes));
       probeFirstSample =
           isHevc && dolbyVisionSampleTransformer != null && !hasContentEncryption
               && dolbyVisionSampleTransformer.probesFirstSample(codecs, dolbyVisionConfigBytes);
@@ -4309,6 +4390,11 @@ public class MatroskaExtractor implements Extractor {
     @Nullable
     public DvSignallingDecision getDolbyVisionSignalling() {
       return dvSignalling;
+    }
+
+    /** Fork (DV2.7): whether the track is published as Dolby Vision and its AUs get RPUs. */
+    public boolean isDolbyVisionConverted() {
+      return dvSignalling instanceof DvSignallingDecision.Convert;
     }
 
     /** Forces any pending sample metadata to be flushed to the output. */
