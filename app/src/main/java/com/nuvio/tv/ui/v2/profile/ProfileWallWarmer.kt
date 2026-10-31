@@ -159,7 +159,7 @@ private fun warmPlan(context: Context, profileIds: List<Int>, focusedId: Int, wi
     val walls = ProfileWallWarm.walls(posterCache, width, tight, openFiles)
     if (walls == 0) Log.i(ProfileWallWarm.TAG,
         "nothing warmed: tight=$tight openFiles=$openFiles cacheMb=${posterCache shr 20} width=$width")
-    return ProfileWallWarm.order(profileIds, focusedId, MemoryBudget.isLowRamTier, walls)
+    return ProfileWallWarm.order(profileIds, focusedId, MemoryBudget.lowHeap, walls)
 }
 
 private suspend fun warmWall(context: Context, posters: List<String>, width: Int): Int {
