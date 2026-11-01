@@ -4,6 +4,7 @@
 conversion (ROADMAP Appendix A, step DV2.2; design in `docs/dv-conversion/DESIGN.md`). It writes
 complete Profile 8.1 and 8.4 RPU NALs, byte-identical to `dovi_tool generate` 2.3.4: static 8.4
 (composer preset, bt2100 or the canary), 8.1 from given params, shot L1 → both scene-refresh
+variants of an RPU, HDR10+ payload → L1, and (DV3.1) HDR10+ payload → L1 plus its scene key and
 
 - `src/ffi.rs`: the `Java_com_nuvio_tv_core_player_DoviRpuBuilder_native*` exports, each inside
   `catch_unwind`.
@@ -57,6 +58,8 @@ JAVA_HOME="$(/usr/libexec/java_home -v 17)" cargo test --features jvm-tests
 
 They start one JVM with `-Xcheck:jni` in the test process and call every `Java_*` export with a real
 `JNIEnv` and Java arrays: static 8.4 (bt2100, canary) and an 8.1 case equal the fixtures through
+JNI, `nativeHdr10PlusL1` fills its out array, `nativeHdr10PlusFrame` gives one key per HDR10+ scene and
+`nativeSourceRange81` the fixtures' 7..3079, wrong-length and null arrays are code 20, a released
 `JAVA_HOME` (without it, macOS's default `/usr/libexec/java_home`, or the `java` on `PATH` on Linux)
 and loads `$JAVA_HOME/lib/server/libjvm.dylib` by its full path, so macOS needs no
 `DYLD_LIBRARY_PATH`. `cargo clippy --all-targets --features jvm-tests` checks the test code.
@@ -88,6 +91,16 @@ Every call returns one of these (Kotlin: `DoviRpuBuilder.Code`). A code is never
 | - | `UNAVAILABLE` | Kotlin only: the library is not loaded, or the call threw |
 | - | `UNKNOWN` | Kotlin only: a number the library should not return |
 
+
+`nativeHdr10PlusFrame` (DV3.1) fills `[min, avg, max, k0, k1, k2, k3]`: the L1 of `nativeHdr10PlusL1` and
+two 64-bit hashes of the payload's `SceneKey`, the fields `dovi_tool`'s scene rule compares. The app
+compares keys between AUs in presentation order (`docs/dv-conversion/DESIGN.md` 2.4), which
+`Hdr10PlusHold`, fed in one order, cannot do. A digest is stable within one library build only.
+`fixture_tests.rs` shows that L1 from every AU's own payload, with the scene refresh where the key
+changes, writes the 16 HDR10+ fixtures byte for byte. `nativeSourceRange81` fills `[min, max]` from
+`source_range_81`, or `[-1, -1]` when the mastering display is not plausible. `nativeCreate` takes
+L9's source primaries last (0 P3-D65, 1 BT.709, 2 BT.2020; read under CM v4.0, which otherwise keeps
+`CmMetadata::mkvdovi_default`), as `mkvdovi` detects them for the title.
 
 ## Handles
 
