@@ -107,6 +107,8 @@ internal fun PlaybackVideoSection(
                 onClick = { onOpenDialog(PlaybackDialog.DV_OUTPUT) }
             )
         }
+        // DV2.7, DV3.1: HLG and HDR10+ convert (plain HDR10 is DV3.3), only on Nvidia, and never in the
+        // strip or HDR10 base-layer modes (DvConversionGate).
         if (DeviceProfile.isNvidia()) {
             val stripMode = settings.dv7HandlingMode == Dv7HandlingMode.STRIP_DV ||
                 settings.dv7HandlingMode == Dv7HandlingMode.HDR10_BASE_LAYER
