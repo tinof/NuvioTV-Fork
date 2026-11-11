@@ -14,13 +14,24 @@ import androidx.media3.extractor.TrackOutput
 import androidx.media3.extractor.text.SubtitleParser
 import com.nuvio.tv.core.player.DolbyVisionConversionConfig
 import com.nuvio.tv.core.player.DolbyVisionMatroskaTransformer
+import com.nuvio.tv.core.player.AuInput
+import com.nuvio.tv.core.player.AuRpu
 import com.nuvio.tv.core.player.DolbyVisionStatsSession
 import com.nuvio.tv.core.player.DoviRpuBuilder
 import com.nuvio.tv.core.player.DvRpuSource
 import com.nuvio.tv.core.player.DvTrackFacts
 import com.nuvio.tv.core.player.StaticTrackRpus
+import com.nuvio.tv.core.player.TrackRpus
 import com.nuvio.tv.core.player.DvSignallingDecision
 import com.nuvio.tv.core.player.HevcColourFixtures
+import com.nuvio.tv.core.player.FakePlaybackManifestNative
+import com.nuvio.tv.core.player.FetchedManifest
+import com.nuvio.tv.core.player.ManifestSourceIdentity
+import com.nuvio.tv.core.player.ShotListDvRpuSource
+import com.nuvio.tv.core.player.ShotListManifests
+import com.nuvio.tv.core.player.bytes
+import com.nuvio.tv.core.player.rpuOf
+import java.util.concurrent.CompletableFuture
 import io.mockk.every
 import io.mockk.mockk
 import java.io.ByteArrayOutputStream
@@ -270,6 +281,69 @@ class MatroskaRpuInjectionTest {
     }
 
     @Test
+    fun `each AU reaches the source with its raw ticks, its block's lace count and its decode index`() {
+        // TimestampScale 11 111 ns (about 1/90 000 s): microseconds round, ticks must not.
+        // Decode order I0 P3 B1 B2, then a laced block of two frames, then a B-picture with a negative
+        // offset from the next Cluster.
+        val laced = element(
+            0xA3,
+            byteArrayOf(0x81.toByte(), (14_400 ushr 8).toByte(), 14_400.toByte(), 0x04, 1),
+            lengthPrefixed(trail),
+            lengthPrefixed(trail)
+        )
+        val file = mkv(
+            trackEntry("hlg_tagged", hlgColour),
+            cluster(1_000, block(0, keyframe = true, idr), block(10_800, keyframe = false, trail), block(3_600, keyframe = false, trail), block(7_200, keyframe = false, trail), laced),
+            cluster(20_000, block(-3, keyframe = false, trail)),
+            timecodeScaleNs = 11_111,
+        )
+        val rpus = RecordingRpus()
+        val read = readFile(file, transformer(source = rpus.source()))
+        assertEquals(listOf(1_000L, 11_800L, 4_600L, 8_200L, 15_400L, 15_400L, 19_997L), rpus.inputs.map { it.ticks })
+        assertEquals(listOf(1, 1, 1, 1, 2, 2, 1), rpus.inputs.map { it.laceCount })
+        assertEquals((0L..6L).toList(), rpus.inputs.map { it.decodeIndex })
+        assertEquals(read.timesUs, rpus.inputs.map { it.timeUs })
+    }
+
+    @Test
+    fun `the decode index starts again at every seek`() {
+        val file = file(hlgColour)
+        val rpus = RecordingRpus()
+        val extractor = LiveExtractor(transformer(source = rpus.source()))
+        init(extractor, SampleCollector())
+        readFrom(extractor, file, 0)
+        extractor.seek(clusterPosition(file, 1).toLong(), 120_000)
+        readFrom(extractor, file, clusterPosition(file, 1))
+        assertEquals(listOf(0L, 1L, 2L, 3L, 4L, 5L, 0L, 1L, 2L), rpus.inputs.map { it.decodeIndex })
+        assertEquals(listOf(0L, 40L, 80L, 120L, 160L, 200L, 120L, 160L, 200L), rpus.inputs.map { it.ticks })
+    }
+
+    @Test
+    fun `a rejection on a future reference refreshes the first fallback picture presented, not only the rejected AU`() {
+        // Decode order I0 P4 B2 B1 B3 | P8 B6 B5 B7 P12 at 40 ms a frame; the manifest is rejected on P8,
+        // which is decoded before B6, B5 and B7 but presented after them. B5 is the first fallback
+        // picture on screen, so it must carry the scene refresh.
+        val file = mkv(
+            trackEntry("hlg_tagged", hlgColour),
+            cluster(
+                0,
+                block(0, keyframe = true, idr), block(160, keyframe = false, trail), block(80, keyframe = false, trail),
+                block(40, keyframe = false, trail), block(120, keyframe = false, trail), block(320, keyframe = false, trail),
+                block(240, keyframe = false, trail), block(200, keyframe = false, trail), block(280, keyframe = false, trail),
+                block(480, keyframe = false, trail),
+            ),
+        )
+        val rpus = RecordingRpus(switchAt = 5)
+        val read = readFile(file, transformer(source = rpus.source()))
+        val flags = refreshFlags(read.samples)
+        val firstFallbackOnScreen = (5 until read.timesUs.size).minBy { read.timesUs[it] }
+        assertEquals(200_000L, read.timesUs[firstFallbackOnScreen])
+        assertTrue("B5 carries the refresh", flags[firstFallbackOnScreen])
+        // Frame 0; the rejected AU; each later AU presented before every fallback AU so far; nothing else.
+        assertEquals(listOf(true, false, false, false, false, true, true, true, false, false), flags)
+    }
+
+        @Test
     fun `frame 0 carries scene refresh when the first Cluster holds no AU of the track`() {
         // A TS capture remuxed to MKV: the first Cluster holds only audio, the first IDR opens the second.
         val audio = element(
@@ -409,6 +483,80 @@ class MatroskaRpuInjectionTest {
         for (i in native.samples.indices) {
             assertArrayEquals("AU $i", native.samples[i] + annexB(if (i == 0) refreshRpu else plainRpu), out.samples[i])
         }
+    }
+
+    @Test
+    fun `the RPU source gets the track's CodecPrivate, dimensions and TimestampScale for a manifest`() {
+        var seen: DvTrackFacts? = null
+        val capturing = DvRpuSource { target, facts ->
+            seen = facts
+            readySource.prepare(target, facts)
+        }
+        readFile(mkv(trackEntry("hlg_tagged", hlgColour), *clusters.toTypedArray(), timecodeScaleNs = 11_111), transformer(source = capturing))
+        val identity = seen!!.identity!!
+        assertArrayEquals(HevcColourFixtures.hvcCOf("hlg_tagged"), identity.codecPrivate)
+        assertEquals(1920, identity.width)
+        assertEquals(1080, identity.height)
+        assertEquals(11_111L, identity.timestampScaleNs)
+    }
+
+    @Test
+    fun `with Tracks before Info the RPU source is asked again once Info gives the TimestampScale`() {
+        val seen = mutableListOf<DvTrackFacts>()
+        val capturing = DvRpuSource { target, facts ->
+            seen += facts
+            readySource.prepare(target, facts)
+        }
+        val header = element(0x1A45DFA3, element(0x4282, "matroska".toByteArray()), uint(0x4287, 4), uint(0x4285, 2))
+        val tracks = element(0x1654AE6B, trackEntry("hlg_tagged", hlgColour))
+        val info = element(0x1549A966, uint(0x2AD7B1, 11_111))
+        val file = header + element(0x18538067, tracks, info, *clusters.toTypedArray())
+        val out = readFile(file, transformer(source = capturing))
+        assertEquals(MimeTypes.VIDEO_DOLBY_VISION, out.format!!.sampleMimeType)
+        assertEquals(11_111L, seen.last().identity?.timestampScaleNs)
+    }
+
+    @Test
+    fun `with a shot list the AUs carry the manifest's RPUs until the matcher rejects a different encode`() {
+        val native = FakePlaybackManifestNative()
+        val l1 = DoviRpuBuilder.L1(10, 11, 12)
+        native.verdicts += listOf(
+            DoviRpuBuilder.Outcome.Ok(DoviRpuBuilder.AuVerdict.Inject(l1, true, 0, DoviRpuBuilder.QualityClass.FULL)),
+            DoviRpuBuilder.Outcome.Ok(DoviRpuBuilder.AuVerdict.Inject(l1, false, 0, DoviRpuBuilder.QualityClass.FULL)),
+            DoviRpuBuilder.Outcome.Ok(DoviRpuBuilder.AuVerdict.Rejected(DoviRpuBuilder.RejectReason.SIZE, 2)),
+        )
+        val identity = ManifestSourceIdentity(1, ByteArray(32), ByteArray(32))
+        val pending = ShotListManifests.Pending(CompletableFuture.completedFuture(FetchedManifest(identity, "{}".toByteArray())), 0)
+        val source = ShotListDvRpuSource(readySource, DoviRpuBuilder.HlgComposer.BT2100, pending, native)
+        val native0 = readFile(file(hlgColour), transformer = null)
+        val out = readFile(file(hlgColour), transformer(source = source))
+        assertEquals(MimeTypes.VIDEO_DOLBY_VISION, out.format!!.sampleMimeType)
+        val shot = rpuOf(l1)
+        assertArrayEquals("AU 0", native0.samples[0] + annexB(shot.bytes(true)), out.samples[0])
+        assertArrayEquals("AU 1", native0.samples[1] + annexB(shot.bytes(false)), out.samples[1])
+        assertArrayEquals("AU 2, the rejected one: the fallback with a switch refresh", native0.samples[2] + annexB(refreshRpu), out.samples[2])
+        for (i in 3 until native0.samples.size) {
+            assertArrayEquals("AU $i", native0.samples[i] + annexB(plainRpu), out.samples[i])
+        }
+        val nexts = native.calls.filter { it.startsWith("next") }
+        assertEquals(listOf(0L, 40L, 80L), nexts.map { it.split(' ')[2].toLong() })
+    }
+
+    /**
+     * A source that records what the extractor passes for each AU, and marks the AU of decode position
+     * [switchAt] (counted over the whole read) as a provider switch, as a rejected manifest does.
+     */
+    private inner class RecordingRpus(private val switchAt: Int = -1) : TrackRpus {
+        val inputs = mutableListOf<AuInput>()
+        override val first = DoviRpuBuilder.ShotRpu(refreshRpu, plainRpu)
+
+        override fun next(sample: ByteArray, length: Int, nalUnitLengthFieldLength: Int, au: AuInput): AuRpu {
+            val switch = inputs.size == switchAt
+            inputs += au
+            return AuRpu(first, sceneRefresh = false, providerSwitch = switch)
+        }
+
+        fun source() = DvRpuSource { _, _ -> DvRpuSource.Prepared.Ready(this, "recording") }
     }
 
     private class Read(val format: Format?, val samples: List<ByteArray>, val timesUs: List<Long>, val track: MatroskaExtractor.Track?, val stats: DolbyVisionStatsSession)
@@ -566,13 +714,17 @@ class MatroskaRpuInjectionTest {
         return out.toByteArray()
     }
 
+    private fun mkv(entry: ByteArray, vararg clusters: ByteArray, timecodeScaleNs: Int = 1_000_000): ByteArray =
+        mkvTracks(listOf(entry), *clusters, timecodeScaleNs = timecodeScaleNs)
 
+    private fun mkvTracks(entries: List<ByteArray>, vararg clusters: ByteArray, timecodeScaleNs: Int = 1_000_000): ByteArray {
         val header = element(
             0x1A45DFA3,
             element(0x4282, "matroska".toByteArray()),
             uint(0x4287, 4),
             uint(0x4285, 2)
         )
+        val info = element(0x1549A966, uint(0x2AD7B1, timecodeScaleNs))
         val tracks = element(0x1654AE6B, *entries.toTypedArray())
         return header + element(0x18538067, info, tracks, *clusters)
     }
