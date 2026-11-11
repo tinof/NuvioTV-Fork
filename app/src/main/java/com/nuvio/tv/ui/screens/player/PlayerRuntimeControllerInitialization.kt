@@ -1892,6 +1892,11 @@ internal fun PlayerRuntimeController.initializePlayer(
                         stripDvRpu = rewritesAllowed && stripDvRpuEnabled,
                         stripHdr10PlusSei = rewritesAllowed && stripHdr10PlusSei,
                         injectHdr10Sei = playerSettings.injectHdr10MetadataOnStrip,
+                        shotLists = com.nuvio.tv.core.player.ShotListManifests.fromSwitches(
+                            context,
+                            savedEnabled = playerSettings.dvManifestEnabled,
+                            savedUrl = playerSettings.dvManifestUrl,
+                        ) { PlayerPlaybackNetworking.createDataSourceFactory(context, headers) },
                         autoSyncObservesText = autoSyncObservesText,
                         zeroDoviLevel5 = rewritesAllowed && zeroDoviLevel5,
                         oneGbBox = BufferSizing.isOneGbBox(context)

@@ -51,6 +51,8 @@ internal class DolbyVisionExtractorsFactory(
     private val stripDvRpu: Boolean = false,
     private val stripHdr10PlusSei: Boolean = false,
     private val injectHdr10Sei: Boolean = false,
+    // DV4.1: where converted HLG tracks look up their playback manifest; null without the switch.
+    private val shotLists: ShotListManifests? = null,
     autoSyncObservesText: Boolean = false,
     private val zeroDoviLevel5: Boolean = false,
     private val oneGbBox: Boolean = false
@@ -67,11 +69,11 @@ internal class DolbyVisionExtractorsFactory(
         responseHeaders: Map<String, List<String>>
     ): Array<Extractor> {
         val cuesOutOfReach = cuesOutOfReachFor(uri.toString(), responseHeaders)
-        return delegate.createExtractors(uri, responseHeaders).map { wrap(it, cuesOutOfReach) }.toTypedArray()
+        return delegate.createExtractors(uri, responseHeaders).map { wrap(it, cuesOutOfReach, uri) }.toTypedArray()
     }
 
-    private fun wrap(extractor: Extractor, cuesOutOfReach: BooleanSupplier?): Extractor {
-        val wrapped = wrapForDolbyVision(extractor, cuesOutOfReach)
+    private fun wrap(extractor: Extractor, cuesOutOfReach: BooleanSupplier?, uri: Uri? = null): Extractor {
+        val wrapped = wrapForDolbyVision(extractor, cuesOutOfReach, uri)
         return if (extractor.javaClass.name == Mp4ChaptersExtractor.STOCK_MP4_EXTRACTOR) {
             Mp4ChaptersExtractor(wrapped)
         } else {
@@ -79,7 +81,7 @@ internal class DolbyVisionExtractorsFactory(
         }
     }
 
-    private fun wrapForDolbyVision(extractor: Extractor, cuesOutOfReach: BooleanSupplier?): Extractor {
+    private fun wrapForDolbyVision(extractor: Extractor, cuesOutOfReach: BooleanSupplier?, uri: Uri?): Extractor {
         // Matroska is swapped unconditionally: the vendored
         // extractor carries the DTS-HD MA / DTS:X first-sample sniff (mkvmerge
         // writes A_DTS for every DTS variant; stock media3 1.8 maps that to core
@@ -99,6 +101,7 @@ internal class DolbyVisionExtractorsFactory(
                     stripHdr10PlusSei = stripHdr10PlusSei,
                     injectHdr10Sei = injectHdr10Sei,
                     zeroDoviLevel5 = zeroDoviLevel5,
+                    shotList = shotListFor(uri),
                 )
             ).also {
                 it.setCuesOutOfReach(cuesOutOfReach)
@@ -113,6 +116,12 @@ internal class DolbyVisionExtractorsFactory(
         if (!config.active && !stripDvRpu && !stripHdr10PlusSei && !zeroDoviLevel5) return extractor
         val nalFormat = nalFormatFor(extractor) ?: return extractor
         return DolbyVisionExtractor(extractor, config, nalFormat, stripDvRpu, stripHdr10PlusSei, zeroDoviLevel5)
+    }
+
+    /** DV4.1: the manifest fetch for [uri], only when HDR10 and HLG tracks may convert. */
+    private fun shotListFor(uri: Uri?): ShotListManifests.Pending? {
+        if (uri == null || !config.convertNonDolbyVision) return null
+        return shotLists?.forUri(uri)
     }
 
     private fun nalFormatFor(extractor: Extractor): NalFormat? {
