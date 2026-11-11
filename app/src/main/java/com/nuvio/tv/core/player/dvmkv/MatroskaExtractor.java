@@ -67,6 +67,7 @@ import com.nuvio.tv.core.player.DvSignalling;
 import com.nuvio.tv.core.player.DvSignallingDecision;
 import com.nuvio.tv.core.player.DvSeiStatic;
 import com.nuvio.tv.core.player.DvTrackFacts;
+import com.nuvio.tv.core.player.DvTrackIdentity;
 import com.nuvio.tv.core.player.HlgContract;
 import com.nuvio.tv.core.player.HlgDecision;
 import com.nuvio.tv.core.player.DolbyVisionBaseLayerColor;
@@ -309,6 +310,9 @@ public class MatroskaExtractor implements Extractor {
      * Fork (DV2.7): rewrites an AU of a converted track with its RPU, in place of {@link
      * #transformHevcSample}; the result follows the same rules. {@code streamStart} is true for the
      * track's frame 0, the first AU of the linear stream; {@code timeUs} is the AU's presentation
+     * time (DV3.1). DV4.7: {@code ticks} is the Cluster timestamp plus the block's signed relative
+     * timestamp in TimestampScale units, unrounded, and {@code laceCount} the number of frames in
+     * the AU's block (1 without lacing).
      */
     @Nullable
     default byte[] injectDolbyVisionRpu(
@@ -317,6 +321,9 @@ public class MatroskaExtractor implements Extractor {
         int sampleLength,
         int nalUnitLengthFieldLength,
         boolean streamStart,
+        long timeUs,
+        long ticks,
+        int laceCount) {
       return null;
     }
 
@@ -812,6 +819,10 @@ public class MatroskaExtractor implements Extractor {
   private boolean returnFromTracks;
   private long seekPositionAfterReadingTracks = C.INDEX_UNSET;
   private long clusterTimecodeUs = C.TIME_UNSET;
+  // Fork (DV4.7): the Cluster timestamp as stored, in TimestampScale units, and the current block's
+  // (Cluster plus the block's signed relative timestamp), unrounded for the manifest matcher.
+  private long clusterTimecode = C.TIME_UNSET;
+  private long blockTicks;
 
   // Reading state.
   private boolean haveOutputSample;
@@ -986,6 +997,7 @@ public class MatroskaExtractor implements Extractor {
   // malformed-container resync path can reuse the exact same clean-slate reset.
   private void resetParsingState() {
     clusterTimecodeUs = C.TIME_UNSET;
+    clusterTimecode = C.TIME_UNSET;
     blockState = BLOCK_STATE_START;
     reader.reset();
     varintReader.reset();
@@ -1536,6 +1548,10 @@ public class MatroskaExtractor implements Extractor {
           // timecodeScale was omitted. Use the default value.
           timecodeScale = 1000000;
         }
+        // Fork (DV4.1): tracks whose TrackEntry ended before Info get the TimestampScale now.
+        for (int i = 0; i < tracks.size(); i++) {
+          tracks.valueAt(i).onTimestampScaleKnown(timecodeScale, dolbyVisionSampleTransformer);
+        }
         if (durationTimecode != C.TIME_UNSET) {
           durationUs = scaleTimecodeToUs(durationTimecode);
         }
@@ -1682,6 +1698,8 @@ public class MatroskaExtractor implements Extractor {
               "CodecId is missing in TrackEntry element", /* cause= */ null);
         } else {
           if (isCodecSupported(currentTrack.codecId)) {
+            // Fork (DV4.1): the time base of the track's raw ticks, for a playback manifest's track check.
+            currentTrack.dvTimestampScaleNs = timecodeScale;
             currentTrack.keepDvFrameZeroOf(tracks.get(currentTrack.number));
             currentTrack.initializeFormat(currentTrack.number, dolbyVisionSampleTransformer);
             if (chaptersMetadata != null) {
@@ -1976,6 +1994,7 @@ public class MatroskaExtractor implements Extractor {
         break;
       case ID_TIME_CODE:
         clusterTimecodeUs = scaleTimecodeToUs(value);
+        clusterTimecode = value;
         // Fork (Q1.1): the first Cluster time after a resync, logged once.
         resyncLog.onClusterTime(clusterTimecodeUs);
         break;
@@ -2319,6 +2338,7 @@ public class MatroskaExtractor implements Extractor {
 
           int timecode = (scratch.getData()[0] << 8) | (scratch.getData()[1] & 0xFF);
           blockTimeUs = clusterTimecodeUs + scaleTimecodeToUs(timecode);
+          blockTicks = clusterTimecode + timecode;
           boolean isKeyframe =
               track.type == C.TRACK_TYPE_AUDIO
                   || (id == ID_SIMPLE_BLOCK && (scratch.getData()[2] & 0x80) == 0x80);
@@ -2853,6 +2873,9 @@ public class MatroskaExtractor implements Extractor {
                     remainingSampleBytes,
                     track.nalUnitLengthFieldLength,
                     streamStart,
+                    auTimeUs,
+                    blockTicks,
+                    blockSampleCount);
           } else {
             transformedPayload =
                 dolbyVisionSampleTransformer.transformHevcSample(
@@ -4019,6 +4042,8 @@ public class MatroskaExtractor implements Extractor {
     // Video elements.
     public int width = Format.NO_VALUE;
     public int height = Format.NO_VALUE;
+    // Fork (DV4.1): the Segment's TimestampScale when the TrackEntry ended; unset when Info comes later.
+    public long dvTimestampScaleNs = C.TIME_UNSET;
     public int bitsPerChannel = Format.NO_VALUE;
     public int displayWidth = Format.NO_VALUE;
     public int displayHeight = Format.NO_VALUE;
@@ -4733,6 +4758,20 @@ public class MatroskaExtractor implements Extractor {
           maxFrameAverageLuminanceStated ? maxFrameAverageLuminance : null,
           masteringPrimaries(),
           containerColourPrimaries,
+          seiStatic(),
+          dvTrackIdentity());
+    }
+
+    /**
+     * Fork (DV4.1): what a playback manifest checks the track by, or null when the CodecPrivate, the
+     * dimensions or the TimestampScale are not known at track init.
+     */
+    @Nullable
+    private DvTrackIdentity dvTrackIdentity() {
+      if (codecPrivate == null || width <= 0 || height <= 0 || dvTimestampScaleNs <= 0) {
+        return null;
+      }
+      return new DvTrackIdentity(codecPrivate, width, height, dvTimestampScaleNs);
     }
 
     @Nullable
@@ -4848,6 +4887,28 @@ public class MatroskaExtractor implements Extractor {
       requiresDolbyVisionTransform = !hasContentEncryption;
       if (output != null) {
         output.format(format);
+      }
+    }
+
+    /**
+     * Fork (DV4.1): Info ended after this track's TrackEntry, so the track identity had no time base.
+     * A converted track asks its RPU source again with it, before any of its samples; a source that
+     * fails keeps the one the track has.
+     */
+    void onTimestampScaleKnown(
+        long timestampScaleNs, @Nullable DolbyVisionSampleTransformer transformer) {
+      if (dvTimestampScaleNs > 0) {
+        return;
+      }
+      dvTimestampScaleNs = timestampScaleNs;
+      if (transformer != null
+          && isDolbyVisionConverted()
+          && dvSignalling instanceof DvSignallingDecision.Convert) {
+        transformer.updateDolbyVisionConversion(
+            hlgTrackId,
+            (DvSignallingDecision.Convert) dvSignalling,
+            nalUnitLengthFieldLength,
+            dvTrackFacts());
       }
     }
 
