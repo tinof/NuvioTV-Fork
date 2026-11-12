@@ -1022,6 +1022,8 @@ internal fun PlayerRuntimeController.submitPlaybackIssueReport(choices: Playback
                     "iecActive=${playbackSpeedAwareAudioSink?.isIecHbrActive()} " +
                     "forceOptical=${currentPlayerSettingsForReport.forceOpticalPassthrough} " +
                     "aacToDts=${currentPlayerSettingsForReport.transcodeAacToDts} " +
+                    "aacToDtsOut=${ffmpegAudioRenderer?.let { FfmpegRendererDtsHd.target(it).name.lowercase() } ?: "none"} " +
+                    "aacToDtsHdOff=${currentStreamUrl in aacToDtsHdOffStreamUrls} " +
                     "tunnelingEffective=${actualTunnelling(state.tunnelingEnabled)} tunnelingAsked=${state.tunnelingEnabled}"
             ) + listOfNotNull(runCatching { com.nuvio.tv.core.player.thumbnail.SeekThumbnails.stateLine() }.getOrNull())
         )

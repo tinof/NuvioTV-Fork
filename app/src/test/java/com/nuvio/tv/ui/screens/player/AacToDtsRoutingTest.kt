@@ -7,8 +7,11 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.exoplayer.audio.AudioOffloadSupport
 import androidx.media3.exoplayer.audio.AudioSink
 import com.nuvio.tv.core.player.AacToDtsRouting
+import com.nuvio.tv.core.player.AacToDtsRouting.Target
 import com.nuvio.tv.core.player.AudioPassthroughPolicy
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.ByteBuffer
@@ -67,13 +70,191 @@ class AacToDtsRoutingTest {
         )
     }
 
+    // --- target choice (D1, D6) ---
+
+    private fun choose(hdAllowed: Boolean = true, forced: Target? = null, hd: Boolean, core: Boolean) =
+        AacToDtsRouting.chooseTarget(true, true, hdAllowed, forced, { hd }, { core })
+
+    @Test
+    fun chooseTarget_followsTheSinkAndTheSwitches() {
+        assertEquals(Target.HD, choose(hd = true, core = true))
+        assertEquals(Target.CORE, choose(hd = false, core = true))
+        assertEquals(Target.NONE, choose(hd = false, core = false))
+        assertEquals(Target.CORE, choose(hdAllowed = false, hd = true, core = true))
+        assertEquals(Target.CORE, choose(forced = Target.CORE, hd = true, core = true))
+        assertEquals(Target.HD, choose(forced = Target.HD, hd = false, core = true))
+        assertEquals(Target.NONE, choose(forced = Target.HD, hd = false, core = false))
+        assertEquals(Target.CORE, choose(hdAllowed = false, forced = Target.HD, hd = true, core = true))
+        assertEquals(Target.NONE, AacToDtsRouting.chooseTarget(false, true, true, null, { true }, { true }))
+        assertEquals(Target.NONE, AacToDtsRouting.chooseTarget(true, false, true, null, { true }, { true }))
+    }
+
+    @Test
+    fun targetOverride_parsesHdAndCoreOnly() {
+        assertEquals(Target.HD, AacToDtsRouting.parseTargetOverride("hd"))
+        assertEquals(Target.CORE, AacToDtsRouting.parseTargetOverride(" CORE "))
+        assertNull(AacToDtsRouting.parseTargetOverride(null))
+        assertNull(AacToDtsRouting.parseTargetOverride("auto"))
+        assertNull(AacToDtsRouting.parseTargetOverride(""))
+    }
+
+    @Test
+    fun hdAllowed_needsNoStepDownNoForcedCoreAndARendererThatWritesIt() {
+        assertTrue(AacToDtsRouting.hdAllowed(streamSteppedDown = false, override = null, rendererWritesHd = true))
+        assertTrue(AacToDtsRouting.hdAllowed(streamSteppedDown = false, override = Target.HD, rendererWritesHd = true))
+        assertFalse(AacToDtsRouting.hdAllowed(streamSteppedDown = true, override = null, rendererWritesHd = true))
+        assertFalse(AacToDtsRouting.hdAllowed(streamSteppedDown = false, override = Target.CORE, rendererWritesHd = true))
+        // An AAR from before the DTS-HD port: the app never asks for DTS-HD MA.
+        assertFalse(AacToDtsRouting.hdAllowed(streamSteppedDown = false, override = null, rendererWritesHd = false))
+    }
+
+    @Test
+    fun rendererApiMapping_matchesTheModuleConstants() {
+        assertEquals(-1, FfmpegRendererDtsHd.overrideValue(null))
+        assertEquals(1, FfmpegRendererDtsHd.overrideValue(Target.CORE))
+        assertEquals(2, FfmpegRendererDtsHd.overrideValue(Target.HD))
+        assertEquals(Target.NONE, FfmpegRendererDtsHd.targetOf(0))
+        assertEquals(Target.CORE, FfmpegRendererDtsHd.targetOf(1))
+        assertEquals(Target.HD, FfmpegRendererDtsHd.targetOf(2))
+        assertEquals(Target.NONE, FfmpegRendererDtsHd.targetOf(7))
+        // writesHd follows the AAR (or module) the app is built with.
+        val hasApi = runCatching {
+            androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer::class.java
+                .getMethod("setTranscodeAacToDtsHd", Boolean::class.javaPrimitiveType)
+        }.isSuccess
+        assertEquals(hasApi, FfmpegRendererDtsHd.writesHd)
+    }
+
+    @Test
+    fun theTranscodeFormatIsMarked_realDtsHdIsNot() {
+        assertTrue(AacToDtsRouting.isDtsHdTranscodeOutput(AacToDtsRouting.DTS_HD_OUTPUT_FORMAT))
+        val realDtsHd = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_DTS_HD).setChannelCount(2).build()
+        assertFalse(AacToDtsRouting.isDtsHdTranscodeOutput(realDtsHd))
+        assertFalse(AacToDtsRouting.isDtsHdTranscodeOutput(AacToDtsRouting.DTS_OUTPUT_FORMAT))
+    }
+
+    // --- the sink's answer (Codex 1: Media3 opens the core for DTS-HD on a DTS-only output) ---
+
+    @Test
+    fun sinkTarget_hdOnlyWhenDtsHdOpensAsItself() {
+        val both = setOf(C.ENCODING_DTS, C.ENCODING_DTS_HD)
+        assertEquals(Target.HD, sink(hdAllowed = true, pinned = both).dtsTranscodeTarget(aac(2)))
+        assertEquals(Target.HD, sink(hdAllowed = true, pinned = both).dtsTranscodeTarget(aac(1)))
+        // A DTS-only output: Media3 says "directly" for DTS-HD and would open the core.
+        assertEquals(Target.CORE, sink(hdAllowed = true, pinned = setOf(C.ENCODING_DTS)).dtsTranscodeTarget(aac(2)))
+        // Live capabilities (no pinned set): not known, so the core.
+        assertEquals(Target.CORE, sink(hdAllowed = true, pinned = null).dtsTranscodeTarget(aac(2)))
+        assertEquals(Target.CORE, sink(hdAllowed = false, pinned = both).dtsTranscodeTarget(aac(2)))
+        assertEquals(Target.NONE, sink(hdAllowed = true, pinned = both, platformSupportsDts = false, platformSupportsDtsHd = false)
+            .dtsTranscodeTarget(aac(2)))
+    }
+
+    @Test
+    fun sinkTarget_ownIecRoute_needsAnOutputThatListsDtsHd() {
+        fun viaIec(pinned: Set<Int>?) = PlaybackSpeedAwareAudioSink(
+            sink = com.nuvio.tv.ui.screens.player.iec.IecPassthroughAudioSink(
+                sink = DtsCapableSink(true),
+                trackFactory = ReadyIecFactory
+            ),
+            transcodeAacToDts = true,
+            transcodeAacToDtsHd = true,
+            pinnedOutputEncodings = pinned
+        )
+        assertEquals(Target.HD, viaIec(setOf(C.ENCODING_DTS, C.ENCODING_DTS_HD)).dtsTranscodeTarget(aac(2)))
+        // The IEC engine would pack DTS-HD MA bursts for a receiver that lists only DTS: the core.
+        assertEquals(Target.CORE, viaIec(setOf(C.ENCODING_DTS)).dtsTranscodeTarget(aac(2)))
+        assertEquals(Target.CORE, viaIec(null).dtsTranscodeTarget(aac(1)))
+    }
+
+    @Test
+    fun aDtsHdTranscodeConfiguredForAnOutputWithoutDtsHd_isRefusedAsAFailedOpen() {
+        // Defensive: the target choice never picks HD there, but should it arrive, the refusal
+        // carries the marked format, so tryAacToDtsStepDown steps the stream to the core.
+        val dtsOnly = sink(hdAllowed = true, pinned = setOf(C.ENCODING_DTS))
+        dtsOnly.configure(AacToDtsRouting.DTS_HD_OUTPUT_FORMAT, 0, null)
+        val refused = runCatching { dtsOnly.handleBuffer(ByteBuffer.allocate(16), 0L, 1) }.exceptionOrNull()
+        assertTrue(refused is AudioSink.InitializationException)
+        assertEquals(AacToDtsRouting.DTS_HD_OUTPUT_FORMAT, failedAudioTrackInputFormat(refused))
+        assertEquals(
+            AacToDtsStepDown.HD_OFF,
+            aacToDtsStepDown(MimeTypes.AUDIO_AAC, failedAudioTrackInputFormat(refused)?.sampleMimeType)
+        )
+        // Still refused on the next buffer, until the next configure.
+        assertTrue(runCatching { dtsOnly.handleBuffer(ByteBuffer.allocate(16), 0L, 1) }.isFailure)
+        dtsOnly.configure(AacToDtsRouting.DTS_OUTPUT_FORMAT, 0, null)
+        assertTrue(dtsOnly.handleBuffer(ByteBuffer.allocate(16), 0L, 1))
+
+        val listsDtsHd = sink(hdAllowed = true, pinned = setOf(C.ENCODING_DTS, C.ENCODING_DTS_HD))
+        listsDtsHd.configure(AacToDtsRouting.DTS_HD_OUTPUT_FORMAT, 0, null)
+        assertTrue(listsDtsHd.handleBuffer(ByteBuffer.allocate(16), 0L, 1))
+        // The forced-HD test switch writes DTS-HD MA on a DTS-only output on purpose.
+        val forced = sink(hdAllowed = true, pinned = setOf(C.ENCODING_DTS), forced = Target.HD)
+        forced.configure(AacToDtsRouting.DTS_HD_OUTPUT_FORMAT, 0, null)
+        assertTrue(forced.handleBuffer(ByteBuffer.allocate(16), 0L, 1))
+        // A real DTS-HD track (not marked) keeps Media3's core fallback.
+        val realDtsHd = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_DTS_HD).setChannelCount(6).setSampleRate(48_000).build()
+        dtsOnly.configure(realDtsHd, 0, null)
+        assertTrue(dtsOnly.handleBuffer(ByteBuffer.allocate(16), 0L, 1))
+    }
+
+    @Test
+    fun sinkTarget_realDtsHdTracksKeepMedia3sCoreFallback() {
+        // The check applies to the transcode's marked query only.
+        val realDtsHd = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_DTS_HD).setChannelCount(6).setSampleRate(48_000).build()
+        assertEquals(
+            AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY,
+            sink(hdAllowed = true, pinned = setOf(C.ENCODING_DTS)).getFormatSupport(realDtsHd)
+        )
+    }
+
+    @Test
+    fun sinkTarget_policySpeedBluetoothAndTheSwitch() {
+        val both = setOf(C.ENCODING_DTS, C.ENCODING_DTS_HD)
+        val dtsHdDenied = AudioPassthroughPolicy(learnedDeniedGroups = setOf(AudioPassthroughPolicy.Group.DTS_HD))
+        assertEquals(Target.CORE, sink(hdAllowed = true, pinned = both, policy = dtsHdDenied).dtsTranscodeTarget(aac(2)))
+        assertEquals(Target.NONE, sink(hdAllowed = true, pinned = both, bluetooth = true).dtsTranscodeTarget(aac(2)))
+        val faster = sink(hdAllowed = true, pinned = both)
+        faster.setPlaybackParameters(PlaybackParameters(1.5f))
+        assertEquals(Target.NONE, faster.dtsTranscodeTarget(aac(2)))
+        assertEquals(Target.HD, sink(hdAllowed = true, pinned = setOf(C.ENCODING_DTS), forced = Target.HD).dtsTranscodeTarget(aac(2)))
+        assertEquals(Target.CORE, sink(hdAllowed = true, pinned = both, forced = Target.CORE).dtsTranscodeTarget(aac(2)))
+        assertEquals(AacToDtsRouting.DTS_HD_OUTPUT_FORMAT, sink(hdAllowed = true, pinned = both).dtsTranscodeOutputFormat(aac(2)))
+        assertEquals(AacToDtsRouting.DTS_OUTPUT_FORMAT, sink(hdAllowed = false).dtsTranscodeOutputFormat(aac(2)))
+        assertNull(sink(transcodeAacToDts = false).dtsTranscodeOutputFormat(aac(2)))
+    }
+
+    @Test
+    fun rendererFlags_followTheSinkNotTheLiveValues() {
+        // A debug switch set mid-playback (or a latched step-down) must not split the renderer
+        // from the sink: the in-place resolve gives the renderer the sink's build-time values.
+        val built = sink(hdAllowed = true, pinned = setOf(C.ENCODING_DTS, C.ENCODING_DTS_HD))
+        val live = AacToDtsRendererFlags(transcode = true, hdAllowed = false, override = Target.CORE)
+        assertEquals(AacToDtsRendererFlags(true, true, null), aacToDtsRendererFlags(built) { live })
+        assertEquals(live, aacToDtsRendererFlags(null) { live })
+    }
+
+    private object ReadyIecFactory : com.nuvio.tv.ui.screens.player.iec.IecAudioTrackFactory {
+        override fun open(sampleRate: Int, channelCount: Int, bufferSizeBytes: Int, sessionId: Int) = null
+        override fun iec61937Ready(): Boolean = true
+    }
+
     private fun sink(
         transcodeAacToDts: Boolean = true,
         platformSupportsDts: Boolean = true,
+        platformSupportsDtsHd: Boolean = true,
         bluetooth: Boolean = false,
+        policy: AudioPassthroughPolicy = AudioPassthroughPolicy.ALLOW_ALL,
+        hdAllowed: Boolean = false,
+        pinned: Set<Int>? = null,
+        forced: Target? = null
     ) = PlaybackSpeedAwareAudioSink(
+        sink = DtsCapableSink(platformSupportsDts, platformSupportsDtsHd),
         forcePcmForBluetooth = bluetooth,
         passthroughPolicy = policy,
+        transcodeAacToDts = transcodeAacToDts,
+        transcodeAacToDtsHd = hdAllowed,
+        dtsTargetOverride = forced,
+        pinnedOutputEncodings = pinned
     )
 
     private fun aac(channels: Int, codecs: String? = null): Format =
@@ -84,10 +265,20 @@ class AacToDtsRoutingTest {
             .setSampleRate(48_000)
             .build()
 
+    // Media3-like: DTS-HD plays "directly" whenever DTS does (it would open the core).
+    private class DtsCapableSink(
+        private val supportsDts: Boolean,
+        private val supportsDtsHd: Boolean = true
+    ) : AudioSink {
         override fun setListener(listener: AudioSink.Listener) = Unit
         override fun supportsFormat(format: Format): Boolean =
             getFormatSupport(format) != AudioSink.SINK_FORMAT_UNSUPPORTED
+        override fun getFormatSupport(format: Format): Int = when {
+            format.sampleMimeType == MimeTypes.AUDIO_DTS && !supportsDts -> AudioSink.SINK_FORMAT_UNSUPPORTED
+            format.sampleMimeType == MimeTypes.AUDIO_DTS_HD && !supportsDts && !supportsDtsHd ->
                 AudioSink.SINK_FORMAT_UNSUPPORTED
+            else -> AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY
+        }
         override fun getFormatOffloadSupport(format: Format): AudioOffloadSupport =
             AudioOffloadSupport.DEFAULT_UNSUPPORTED
         override fun getCurrentPositionUs(sourceEnded: Boolean): Long = 0L
