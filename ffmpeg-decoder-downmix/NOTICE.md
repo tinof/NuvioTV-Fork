@@ -24,3 +24,4 @@ This project is distributed under GPL-3.0. The modified decoder module is
 distributed with this project under GPL-3.0-only, while preserving the
 original AndroidX Media3 Apache-2.0 notices for the upstream base code.
 Kodi code available under `GPL-2.0-or-later` is compatible with GPL-3.0.
+
