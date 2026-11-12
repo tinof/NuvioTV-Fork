@@ -49,6 +49,16 @@ internal fun resolveAudioRoutingSnapshot(
     val isSourceSurroundOrHbr = isSurroundOrHbrMime(sourceMime, sourceChannelCount)
 
     val snapshot = when {
+        // Chosen by the "Transcode AAC to DTS" setting, so not a fallback. Checked before the
+        // own IEC engine, which also carries a DTS-HD MA transcode: that is not passthrough.
+        isTranscodingDts -> {
+            val target = if (sinkMime == MimeTypes.AUDIO_DTS_HD) "transcode DTS-HD MA" else "transcode DTS"
+            AudioRoutingSnapshot(
+                mode = AudioRoutingMode.TRANSCODE_DTS,
+                outputFormat = if (isIecActive) "$target (IEC)" else target,
+                isFallback = false
+            )
+        }
         isIecActive -> {
             AudioRoutingSnapshot(
                 mode = AudioRoutingMode.PASSTHROUGH_IEC,
@@ -133,4 +143,41 @@ internal fun PlayerRuntimeController.getAudioRoutingSnapshot(isTunnelled: Boolea
     )
 }
 
+/**
+ * The Audio path row's name for a transcode: the sink opened [encoding] for a source of another
+ * codec. Null when it is not a transcode.
+ */
+internal fun transcodeSinkPathLabel(encoding: Int, sourceMime: String?): String? = when {
+    sourceMime == null -> null
+    encoding == androidx.media3.common.C.ENCODING_AC3 && sourceMime != MimeTypes.AUDIO_AC3 -> "AC-3 transcode"
+    encoding == androidx.media3.common.C.ENCODING_DTS_HD && isDtsTranscode(sourceMime, MimeTypes.AUDIO_DTS_HD) ->
+        "DTS-HD MA transcode"
+    encoding == androidx.media3.common.C.ENCODING_DTS && isDtsTranscode(sourceMime, MimeTypes.AUDIO_DTS) ->
+        "DTS transcode"
+    else -> null
+}
+
+/**
+ * The Audio path row's name for a transcode when it is read from the sink's MIME type (the row's
+ * fallback, which is the only writer on the own IEC route): "DTS-HD MA transcode, IEC" when the
+ * own IEC engine packs it. Null when it is not a transcode.
+ */
+internal fun transcodeSinkPathLabelForMime(sinkMime: String?, sourceMime: String?, iecActive: Boolean): String? {
+    val encoding = when (sinkMime) {
+        MimeTypes.AUDIO_DTS_HD -> androidx.media3.common.C.ENCODING_DTS_HD
+        MimeTypes.AUDIO_DTS -> androidx.media3.common.C.ENCODING_DTS
+        MimeTypes.AUDIO_AC3 -> androidx.media3.common.C.ENCODING_AC3
+        else -> return null
+    }
+    val label = transcodeSinkPathLabel(encoding, sourceMime) ?: return null
+    return if (iecActive) "$label, IEC" else label
+}
+
+/**
+ * A DTS or DTS-HD sink format for a source that is not DTS: the FFmpeg AAC-to-DTS transcode. The
+ * prefix test keeps every real DTS source out (DTS, DTS-HD, DTS Express, DTS:X).
+ */
 internal fun isDtsTranscode(sourceMime: String?, sinkMime: String?): Boolean =
+    sourceMime != null &&
+        (sinkMime == MimeTypes.AUDIO_DTS || sinkMime == MimeTypes.AUDIO_DTS_HD) &&
+        !sourceMime.startsWith(MimeTypes.AUDIO_DTS)

@@ -233,6 +233,9 @@ internal data class ExoConstructionFingerprint(
     val maintainOriginalAudioOnDownmix: Boolean,
     val forceOpticalPassthroughActive: Boolean,
     val transcodeAacToDtsActive: Boolean = false,
+    // The stream's DTS-HD MA step-down and the debug.nuvio.aac_dts_target switch.
+    val aacToDtsHdAllowed: Boolean = true,
+    val aacToDtsTargetOverride: String? = null,
     val useSystemPassthrough: Boolean,
     val dtsHdTvPassthrough: Boolean = false,
     val iecOff: Boolean = false,
@@ -1503,6 +1506,18 @@ internal fun PlayerRuntimeController.initializePlayer(
             val isTranscodeAacToDtsActive = playerSettings.transcodeAacToDts &&
                 playerSettings.decoderPriority != 0 &&
                 url !in aacToDtsOffStreamUrls
+            // D6 switch, and whether DTS-HD MA may be written: not after a refused DTS-HD
+            // transcode on this stream (D5), not when the switch forces the core, and only with an
+            // FFmpeg renderer that writes it.
+            val dtsTargetOverride = aacToDtsTargetOverride()
+            val dtsHdAllowed = aacToDtsHdAllowed(url, dtsTargetOverride)
+            if (isTranscodeAacToDtsActive) {
+                Log.i(
+                    PlayerRuntimeController.TAG,
+                    "AAC_TO_DTS: hdAllowed=$dtsHdAllowed hdSteppedDown=${url in aacToDtsHdOffStreamUrls} " +
+                        "override=$dtsTargetOverride rendererWritesHd=${FfmpegRendererDtsHd.writesHd}"
+                )
+            }
             // Force-AC3 does not escalate the *global* extension mode to
             // PREFER (that would put software AV1 video decode ahead of
             // MediaCodec). The FFmpeg audio renderer is instead reordered
@@ -1662,6 +1677,8 @@ internal fun PlayerRuntimeController.initializePlayer(
                 downmixNormalizationEnabled = !playerSettings.maintainOriginalAudioOnDownmix,
                 forceOpticalPassthrough = isForcePassthroughActive,
                 transcodeAacToDts = isTranscodeAacToDtsActive,
+                transcodeAacToDtsHd = dtsHdAllowed,
+                aacToDtsTargetOverride = dtsTargetOverride,
                 useSystemPassthrough = playerSettings.useSystemPassthrough,
                 dtsHdTvPassthrough = dtsHdTvPassthroughActive,
                 iecOff = iecOffStreamUrls.contains(url),
@@ -1710,6 +1727,9 @@ internal fun PlayerRuntimeController.initializePlayer(
                         downmixNormalizationEnabled = !playerSettings.maintainOriginalAudioOnDownmix,
                         forceOpticalPassthrough = isForcePassthroughActive,
                         deniedTranscodeMimes = deniedTranscodeMimes,
+                        transcodeAacToDts = isTranscodeAacToDtsActive,
+                        transcodeAacToDtsHd = dtsHdAllowed,
+                        aacToDtsTargetOverride = dtsTargetOverride
                     )
                     applyCenterMixLevel(_uiState.value.centerMixLevelDb)
                     updateAudioControlAvailability()
@@ -1830,6 +1850,8 @@ internal fun PlayerRuntimeController.initializePlayer(
                 maintainOriginalAudioOnDownmix = playerSettings.maintainOriginalAudioOnDownmix,
                 forceOpticalPassthroughActive = isForcePassthroughActive,
                 transcodeAacToDtsActive = isTranscodeAacToDtsActive,
+                aacToDtsHdAllowed = dtsHdAllowed,
+                aacToDtsTargetOverride = dtsTargetOverride?.name,
                 useSystemPassthrough = playerSettings.useSystemPassthrough,
                 dtsHdTvPassthrough = dtsHdTvPassthroughActive,
                 iecOff = iecOffStreamUrls.contains(url),
@@ -2926,6 +2948,13 @@ internal fun PlayerRuntimeController.initializePlayer(
                         // (hybrid MIME upgraded mid-stream past the selection-time
                         // abdication). Rebuild with FFmpeg audio preferred so the
                         // whole family maps to the renderer that can decode it.
+                        // A refused AAC-to-DTS transcode steps down before the generic PCM
+                        // recovery, which would force PCM for every format: DTS-HD MA rebuilds
+                        // with the DTS core, the core with PCM, and PCM forcing stays off.
+                        if (tryAacToDtsStepDown(error)) {
+                            return
+                        }
+
                         if (tryDeniedAudioFfmpegFallback(error)) {
                             return
                         }
@@ -3157,19 +3186,10 @@ internal fun PlayerRuntimeController.initializePlayer(
                         val sourceMime = this@apply.audioFormat?.sampleMimeType
                         val sourceCodec = bitstreamAudioLabel(this@apply.audioFormat)
                             ?: describeAudioMime(sourceMime)
-                        // The only transcode this app performs is
-                        // x -> AC-3 (denied-codec handling / Force AC-3). When the
-                        // sink opened AC-3 for a non-AC-3 source, "Passthrough (AC-3)"
-                        // is true at the sink layer but hides the conversion - name it.
-                        val sinkPath = if (
-                            audioTrackConfig.encoding == C.ENCODING_AC3 &&
-                            sourceMime != null &&
-                            sourceMime != MimeTypes.AUDIO_AC3
-                        ) {
-                            "AC-3 transcode"
-                        } else {
-                            describeAudioEncoding(audioTrackConfig.encoding)
-                        }
+                        // A transcode opens a bitstream sink for another codec: "Passthrough
+                        // (AC-3)" would be true at the sink layer but hide the conversion.
+                        val sinkPath = transcodeSinkPathLabel(audioTrackConfig.encoding, sourceMime)
+                            ?: describeAudioEncoding(audioTrackConfig.encoding)
                         val detail = buildString {
                             append(sinkPath)
                             append(" (")
@@ -3977,6 +3997,8 @@ private class SubtitleOffsetRenderersFactory(
     private val downmixNormalizationEnabled: Boolean,
     private val forceOpticalPassthrough: Boolean,
     private val transcodeAacToDts: Boolean = false,
+    private val transcodeAacToDtsHd: Boolean = false,
+    private val aacToDtsTargetOverride: com.nuvio.tv.core.player.AacToDtsRouting.Target? = null,
     private val useSystemPassthrough: Boolean,
     private val dtsHdTvPassthrough: Boolean = false,
     private val iecOff: Boolean = false,
@@ -4207,6 +4229,8 @@ private class SubtitleOffsetRenderersFactory(
             onDiagnosticEvent = onAudioDiagnosticEvent,
             forceAc3Support = forceOpticalPassthrough || deniedTranscodeMimes.isNotEmpty(),
             transcodeAacToDts = transcodeAacToDts,
+            transcodeAacToDtsHd = transcodeAacToDtsHd,
+            dtsTargetOverride = aacToDtsTargetOverride,
             faultInjectRejectMime = faultInjectRejectMime,
             reducedStartThresholdFrames = reducedStartThresholdFrames,
             platformSink = baseAudioSink,
@@ -4319,6 +4343,9 @@ private class SubtitleOffsetRenderersFactory(
                 downmixNormalizationEnabled = downmixNormalizationEnabled,
                 forceOpticalPassthrough = forceOpticalPassthrough,
                 deniedTranscodeMimes = deniedTranscodeMimes,
+                transcodeAacToDts = transcodeAacToDts,
+                transcodeAacToDtsHd = transcodeAacToDtsHd,
+                aacToDtsTargetOverride = aacToDtsTargetOverride
             )
         }
         onFfmpegAudioRendererChanged(ffmpegRenderers.firstOrNull())
@@ -4330,10 +4357,14 @@ internal fun FfmpegAudioRenderer.applyDownmixSettings(
     downmixNormalizationEnabled: Boolean,
     forceOpticalPassthrough: Boolean,
     deniedTranscodeMimes: Set<String>,
+    transcodeAacToDts: Boolean,
+    transcodeAacToDtsHd: Boolean,
+    aacToDtsTargetOverride: com.nuvio.tv.core.player.AacToDtsRouting.Target?
 ) {
     setForceOpticalPassthrough(forceOpticalPassthrough)
     setDeniedTranscodeMimes(deniedTranscodeMimes)
     setTranscodeAacToDts(transcodeAacToDts)
+    FfmpegRendererDtsHd.apply(this, transcodeAacToDtsHd, aacToDtsTargetOverride)
     if (downmixEnabled) {
         setAudioOutputChannels(
             audioOutputChannels.ffmpegLayoutName,
@@ -4518,11 +4549,23 @@ internal fun PlayerRuntimeController.noteAudioTrackRejection(error: PlaybackExce
     if (!error.isAudioTrackFailure()) return
     val mime = failedAudioTrackInputFormat(error)?.sampleMimeType
     val routeKey = currentAudioOutputRoute?.key
+    // A refused DTS or DTS-HD track made by the AAC-to-DTS transcode says nothing about real DTS
+    // tracks on this route, so it is not learned. tryAacToDtsStepDown moves the stream one step
+    // down (DTS-HD MA to the DTS core, the core to PCM), but only once no same-configuration
+    // retry is scheduled, so a transient refusal is retried with the same target. The player has
+    // already dropped its audio format when the error arrives, so the last input format the
     // analytics listener saw for this player is used.
     val sourceMime = lastAudioInputMime?.takeIf { it.first === _exoPlayer }?.second
     if (isDtsTranscode(sourceMime, mime)) {
+        val next = when (aacToDtsStepDown(sourceMime, mime, retryScheduled)) {
+            AacToDtsStepDown.HD_OFF -> "DTS core next"
+            AacToDtsStepDown.ALL_OFF -> "PCM next"
+            null -> "same-configuration retry first"
+        }
         Log.w(
             PlayerRuntimeController.TAG,
+            "AUDIO_TRACK_REJECTION_NOT_LEARNED ${if (mime == MimeTypes.AUDIO_DTS_HD) "DTS-HD" else "DTS"} " +
+                "transcode of $sourceMime refused on route=$routeKey; $next"
         )
         return
     }
@@ -4618,7 +4661,7 @@ private fun PlaybackException.isStuckBufferingWatchdog(): Boolean {
     return isStuckBufferingWatchdog(errorCode, details)
 }
 
-private fun PlaybackException.isAudioTrackFailure(): Boolean {
+internal fun PlaybackException.isAudioTrackFailure(): Boolean {
     val details = buildString {
         append(message ?: "")
         append(' ')
@@ -4802,6 +4845,52 @@ private fun promotePassthroughAudioWhenRendererAlive(
     }
 }
 
+/**
+ * Why tunnelling must be cleared for an audio track, or null. The FFmpeg renderer writes PCM,
+ * except when it transcodes AAC to DTS or DTS-HD MA: then the transcode's output format is judged
+ * like a real bitstream track of that format (an HBR format through the own IEC engine, an HBR
+ * format the platform may not tunnel, a dead tunnel clock recorded for its class).
+ */
+internal fun audioTunnelClearReason(
+    format: Format,
+    isFfmpegRenderer: Boolean,
+    audioSink: PlaybackSpeedAwareAudioSink?,
+    deadClockAudioClasses: Set<String>,
+    tunnelVideoDecoderNames: Set<String>?,
+    hbrTunnelAllowed: Boolean
+): String? {
+    val judged = if (isFfmpegRenderer) {
+        audioSink?.dtsTranscodeOutputFormat(format) ?: return if (
+            PlayerTunnelAvSyncPolicy.ledgerMatches(
+                deadClockAudioClasses,
+                PlaybackSpeedAwareAudioSink.TUNNEL_AUDIO_CLASS_PCM,
+                tunnelVideoDecoderNames
+            )
+        ) {
+            "dead-tunnel-clock"
+        } else {
+            null
+        }
+    } else {
+        format
+    }
+    return when {
+        audioSink == null -> null
+        audioSink.demandsNonTunnelledVideo(judged) -> "iec-hbr"
+        // hbrTunnelAllowed (Nvidia default, debug.nuvio.hbr_tunnel): let the platform sink try TrueHD/DTS-HD bitstream tunnelled.
+        audioSink.hbrDemandsNonTunnelledVideo(judged) &&
+            !(hbrTunnelAllowed &&
+                audioSink.getFormatSupport(judged) == AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY) -> "hbr-format"
+        deadClockAudioClasses.isNotEmpty() &&
+            PlayerTunnelAvSyncPolicy.ledgerMatches(
+                deadClockAudioClasses,
+                audioSink.tunnelAudioClass(judged),
+                tunnelVideoDecoderNames
+            ) -> "dead-tunnel-clock"
+        else -> null
+    }
+}
+
 private fun demoteAudioTunnelingWhereItCannotBeClocked(
     mappedTrackInfo: androidx.media3.exoplayer.trackselection.MappingTrackSelector.MappedTrackInfo,
     rendererFormatSupports: Array<out Array<out IntArray>>,
@@ -4821,17 +4910,14 @@ private fun demoteAudioTunnelingWhereItCannotBeClocked(
             val group = trackGroups[groupIndex]
             for (trackIndex in 0 until group.length) {
                 val format = group.getFormat(trackIndex)
-                val reason = when {
-                    isFfmpegRenderer ->
-                            "dead-tunnel-clock"
-                        } else {
-                            null
-                        }
-                    audioSink == null -> null
-                    audioSink.demandsNonTunnelledVideo(format) -> "iec-hbr"
-                    deadClockAudioClasses.isNotEmpty() &&
-                    else -> null
-                } ?: continue
+                val reason = audioTunnelClearReason(
+                    format,
+                    isFfmpegRenderer,
+                    audioSink,
+                    deadClockAudioClasses,
+                    tunnelVideoDecoderNames,
+                    hbrTunnelAllowed
+                ) ?: continue
                 val current = supports[groupIndex][trackIndex]
                 if (RendererCapabilities.getTunnelingSupport(current) ==
                     RendererCapabilities.TUNNELING_NOT_SUPPORTED
@@ -5333,11 +5419,22 @@ internal fun PlayerRuntimeController.refreshAudioPathRow(player: ExoPlayer) {
         val sinkFormat = playbackSpeedAwareAudioSink?.activeInputFormat
         if (source?.sampleMimeType == null || sinkFormat?.sampleMimeType == null) return
         val src = bitstreamAudioLabel(source) ?: describeAudioMime(source.sampleMimeType)
+        // A transcode is named before the IEC check: the own IEC
+        // engine carries a DTS-HD MA transcode too.
+        val transcode = transcodeSinkPathLabelForMime(
+            sinkFormat.sampleMimeType,
+            source.sampleMimeType,
+            iecActive
+        )
         var viaIec = false
+        // A transcode on the own IEC route is an IEC row too (logAudioStart, no rewrite on every play event).
+        if (transcode != null) viaIec = iecActive
         val detail = buildString {
             when {
                 sinkFormat.sampleMimeType == MimeTypes.AUDIO_RAW -> append("PCM decode")
-                iecActive -> {
+                transcode != null -> append(transcode)
+                iecActive ->
+                {
                     viaIec = true
                     append("Passthrough, ")
                         .append(com.nuvio.tv.ui.screens.player.iec.iecPathName(playbackSpeedAwareAudioSink?.iecHbrPayload()))

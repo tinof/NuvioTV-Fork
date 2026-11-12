@@ -31,6 +31,7 @@ Then, with Homebrew `ffmpeg-full` installed:
 FFMPEG_HOST_DIR=<that tree> ./run.sh [work dir]   # ends with "ALL HOST CHECKS PASSED"
 ```
 
+The driver is built with ASan and UBSan. The C sources in `src/main/jni/dcaxll/` are compiled with
 the JNI's own flags (`-std=c17 -Wall -Wextra -Wpedantic -Werror`).
 
 ## Cases
@@ -46,3 +47,23 @@ DTS core target (`TRANSCODE_TARGET_DTS`), 48 kHz stereo and mono, 44.1 kHz stere
 - end of stream with the last-sample flag: every input sample is in the output; without the flag the
   loss stays within 1131 samples (FIFO remainder, resampler, held frame);
 - reset (a seek): the frame held before the reset is dropped, and after it the pre-roll is dropped
+  again, so both halves decode aligned;
+- seek discard: the driver plays FfmpegAudioDecoder's part (SimpleDecoder's skip by input time, the
+  TranscodeClock stamps, `unitsBefore`) and passes the count to `ffmpegDecode`. With the target on a
+  packet boundary the accepted packet's first unit (held from the packet before, 10.67 ms early) is
+  dropped; with the target inside a unit the straddling unit goes too. Either way the output starts
+  with the first unit at or after the target, the dropped units still count as encoded samples, and
+  the cut stream decodes aligned (bit-exact XLL for DTS-HD MA).
+
+DTS-HD MA target (`TRANSCODE_TARGET_DTS_HD`), 48 kHz stereo and mono, 44.1 kHz stereo, and full-scale
+square waves whose AAC decode clips:
+
+- the same unit, alignment, end-of-stream and reset checks, on the core inside the HD units
+  (decoded with `-core_only 1`);
+- every unit is core + ExSS, probes as `DTS-HD MA`, 2 channels, and is at most
+  `DCAXLL_MAX_UNIT_BYTES_24(2, 2012)` = 5369 bytes;
+- the XLL decodes bit-exactly to the PCM sent to the core encoder, which carries 24-bit values
+  (low 8 bits zero); after a reset too;
+- no writer errors and nothing clamped by the writer, also on clipping input;
+- a mono source gives dual mono: L == R bit for bit; a stereo source keeps L and R apart;
+- the decoder reports 48000 Hz and 2 channels.

@@ -37,6 +37,13 @@ internal class PlaybackSpeedAwareAudioSink(
     // denied formats that are transcoded.
     private val forceAc3Support: Boolean = false,
     // "Transcode AAC to DTS": mono and stereo AAC go to the FFmpeg renderer while DTS can play.
+    // This and the next two are fixed for the player's life; the FFmpeg renderer is given the
+    // same values, so both pick the same target (see commitSurroundResolution).
+    val transcodeAacToDts: Boolean = false,
+    // DTS-HD MA may be written for this stream (D5 step-down, debug switch, the renderer's AAR).
+    val transcodeAacToDtsHd: Boolean = false,
+    // debug.nuvio.aac_dts_target (D6), null for automatic.
+    val dtsTargetOverride: AacToDtsRouting.Target? = null,
     // Test harness: refuses the first passthrough buffer of this MIME as a failed open.
     private val faultInjectRejectMime: String? = null,
     reducedStartThresholdFrames: Int = 0,
@@ -85,6 +92,10 @@ internal class PlaybackSpeedAwareAudioSink(
     private var isCurrentlyPassthrough: Boolean = false
 
     private var faultInjectFiredForCurrentConfig: Boolean = false
+
+    // A DTS-HD MA transcode configured for an output that does not list DTS-HD (see
+    // refuseDtsHdTranscodeWithoutDtsHdOutput).
+    private var dtsHdTranscodeWithoutDtsHdOutput: Boolean = false
 
     private var forwardAnchorPending: Boolean = false
     private var forwardUnsyncedChunks: Int = 0
@@ -205,6 +216,8 @@ internal class PlaybackSpeedAwareAudioSink(
         isCurrentlyPassthrough =
             isEncodedPassthroughCandidate(inputFormat) && !shouldRejectDirectPlayback(inputFormat)
         faultInjectFiredForCurrentConfig = false
+        dtsHdTranscodeWithoutDtsHdOutput = AacToDtsRouting.isDtsHdTranscodeOutput(inputFormat) &&
+            !outputListsDtsHd() && dtsTargetOverride != AacToDtsRouting.Target.HD
         monitor.onTrackReset()
         super.configure(inputFormat, specifiedBufferSize, outputChannels)
         passthroughPacer.setIecPacked(iecSink?.isIecActive == true)
@@ -249,6 +262,7 @@ internal class PlaybackSpeedAwareAudioSink(
         presentationTimeUs: Long,
         encodedAccessUnitCount: Int
     ): Boolean {
+        refuseDtsHdTranscodeWithoutDtsHdOutput()
         if (isCurrentlyPassthrough) {
             monitor.maybeApplyStartThreshold()
             maybeInjectOpenFailure()
@@ -290,8 +304,14 @@ internal class PlaybackSpeedAwareAudioSink(
     }
 
     override fun setPlaybackParameters(playbackParameters: PlaybackParameters) {
+        val wasAt1x = playbackSpeed == 1f
         playbackSpeed = normalizeSpeed(playbackParameters.speed)
         var shouldNotify = markPcmFallbackIfNeeded(currentInputFormat, playbackSpeed)
+        // An AAC-to-DTS transcode that started at a saved speed writes PCM, so no session latch is
+        // set; crossing 1x must still let the renderers pick DTS or PCM again.
+        if (transcodeAacToDts && wasAt1x != (playbackSpeed == 1f)) {
+            shouldNotify = true
+        }
         // Going above 1x latches forcePcm for the session. Clear it when back at 1.0x
         // so passthrough can recover (unless recovery built us with forcePcm).
         if (playbackSpeed == 1f && forcePcmForCurrentSession && !startedWithForcedPcm) {
@@ -316,6 +336,16 @@ internal class PlaybackSpeedAwareAudioSink(
             return AudioSink.SINK_FORMAT_UNSUPPORTED
         }
         val support = super.getFormatSupport(format)
+        // Media3 says DTS-HD plays directly when the output takes only DTS, and then opens the
+        // core; the own IEC engine says yes whenever its probe passed. For the transcode's own
+        // DTS-HD query that would write DTS-HD MA to a receiver that may not decode it, so it
+        // counts only when the output lists DTS-HD.
+        if (support == AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY &&
+            AacToDtsRouting.isDtsHdTranscodeOutput(format) &&
+            !outputListsDtsHd()
+        ) {
+            return AudioSink.SINK_FORMAT_UNSUPPORTED
+        }
         if (forceAc3Support &&
             support == AudioSink.SINK_FORMAT_UNSUPPORTED &&
             format.sampleMimeType == MimeTypes.AUDIO_AC3 &&
@@ -358,9 +388,40 @@ internal class PlaybackSpeedAwareAudioSink(
     }
 
     /**
-     * [getFormatSupport], so Bluetooth, speed != 1x, the session PCM latch and the passthrough
+     * Whether the output decodes DTS-HD: its pinned capabilities list DTS-HD. That holds for both
+     * routes. The own IEC engine can pack DTS-HD for any output with an IEC61937 path, and the
+     * passthrough policy lets DTS-HD through on a DTS-only output so that Media3 can play the core
+     * of a real DTS-HD track; neither says the receiver decodes DTS-HD MA bursts. With live
+     * capabilities (phones, tablets) it is not known here, so the transcode stays on the core.
      */
+    private fun outputListsDtsHd(): Boolean = pinnedOutputEncodings?.contains(C.ENCODING_DTS_HD) == true
+
+    /**
+     * The DTS target for [format]: DTS-HD MA, the DTS core or none (PCM). The checks go through
+     * [getFormatSupport], so Bluetooth, speed != 1x, the session PCM latch and the passthrough
+     * policy all turn it off, and DTS-HD counts only when the output lists it. The FFmpeg renderer
+     * asks the same sink the same questions, so both renderers agree.
+     */
+    fun dtsTranscodeTarget(format: Format): AacToDtsRouting.Target = AacToDtsRouting.chooseTarget(
+        enabled = transcodeAacToDts,
+        eligible = AacToDtsRouting.isEligibleSource(format),
+        hdAllowed = transcodeAacToDtsHd,
+        forced = dtsTargetOverride,
+        hdDirect = {
+            getFormatSupport(AacToDtsRouting.DTS_HD_OUTPUT_FORMAT) == AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY
+        },
+        coreDirect = {
             getFormatSupport(AacToDtsRouting.DTS_OUTPUT_FORMAT) == AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY
+        }
+    )
+
+    /** Whether [format] should be transcoded to DTS (core or DTS-HD MA) by the FFmpeg renderer. */
+    fun prefersDtsTranscode(format: Format): Boolean =
+        dtsTranscodeTarget(format) != AacToDtsRouting.Target.NONE
+
+    /** The sink format the transcode of [format] would write, or null when it plays as PCM. */
+    fun dtsTranscodeOutputFormat(format: Format): Format? =
+        AacToDtsRouting.outputFormatOf(dtsTranscodeTarget(format))
 
     private fun markPcmFallbackIfNeeded(format: Format?, speed: Float): Boolean {
         if (format == null || !isEncodedPassthroughCandidate(format)) {
@@ -414,6 +475,28 @@ internal class PlaybackSpeedAwareAudioSink(
             AudioTrack.STATE_UNINITIALIZED,
             format,
             true,
+            null
+        )
+    }
+
+    /**
+     * The target choice never picks DTS-HD MA for an output that does not list DTS-HD, unless the
+     * debug switch forces it. Should a DTS-HD MA transcode still arrive here, the own IEC engine
+     * would pack bursts the receiver may not decode, or Media3 would open a DTS core AudioTrack
+     * for it; both play nothing useful and raise no error. Refusing it as a failed AudioTrack
+     * open sends the stream down the D5 chain (tryAacToDtsStepDown: the DTS core next) instead.
+     * Every buffer is refused until the next configure, so a retry cannot slip past it.
+     */
+    private fun refuseDtsHdTranscodeWithoutDtsHdOutput() {
+        if (!dtsHdTranscodeWithoutDtsHdOutput) return
+        val format = currentInputFormat ?: return
+        Log.w(TAG, "DTS-HD MA transcode refused: the output does not list DTS-HD")
+        onDiagnosticEvent?.invoke("aac_dts_hd_refused reason=output_lacks_dtshd")
+        throw AudioSink.InitializationException(
+            "AudioTrack init failed ${AudioTrack.STATE_UNINITIALIZED} DTS-HD MA transcode, output lacks DTS-HD",
+            AudioTrack.STATE_UNINITIALIZED,
+            format,
+            false,
             null
         )
     }

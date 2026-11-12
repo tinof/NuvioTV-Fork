@@ -6,6 +6,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import androidx.media3.extractor.DtsUtil
+import com.nuvio.tv.core.player.AacToDtsRouting
 import com.nuvio.tv.core.player.dvmkv.DtsStreamType
 import com.nuvio.tv.ui.screens.player.PassthroughWaterLevelPacer
 import java.nio.ByteBuffer
@@ -102,6 +103,11 @@ internal class IecPassthroughAudioSink(
     private var deadOutputSinceNanos: Long = NEVER
     private var outputCheckedAtNanos: Long = NEVER
     private var fillerWriteCode: Int = 0
+    // DTS-HD units larger than their burst's payload (cut short). Never expected: a transcode unit
+    // is at most 5369 bytes against 8172 for 2 channels; a count here means the bound broke.
+    private var dtsHdOverflows: Long = 0L
+
+    internal val dtsHdOverflowCount: Long get() = dtsHdOverflows
 
     // TrueHD keep-alive: the track is never paused or flushed once it plays. Content is held back
     // while paused, and padding-only MAT frames keep the HDMI bitstream going, so the receiver and
@@ -834,6 +840,9 @@ internal class IecPassthroughAudioSink(
     }
 
     private fun tryDtsCoreIec(format: Format): Boolean {
+        // Fork: the AAC-to-DTS core transcode stays on Android's own DTS output, the path it was
+        // proven on. Its buffers hold several core frames, which this path packs as one burst.
+        if (AacToDtsRouting.isDtsCoreTranscodeOutput(format)) return false
         if (coreIecFailed || iecFailedThisSession) return false
         if (!carriesDtsCoreOnIec(format.sampleMimeType, dtsHdIecEnabled) || !trackFactory.iec61937Ready()) return false
         if (format.sampleRate != 48_000 && format.sampleRate != 44_100) return false
@@ -908,6 +917,9 @@ internal class IecPassthroughAudioSink(
 
     private fun moveDtsCarrierIfNeeded(buffer: ByteBuffer): Boolean {
         val format = configuredFormat ?: return false
+        // Fork: the AAC-to-DTS-HD MA transcode keeps the 2-channel carrier (period 2048) it was
+        // proven on (DTSHD_PORT.md 5.4); its XLL units would move it to 8 channels.
+        if (AacToDtsRouting.isDtsHdTranscodeOutput(format)) return false
         if (dtsCarrierLossless || format.sampleMimeType?.startsWith("audio/vnd.dts.uhd") == true) return false
         val wanted = Iec61937Packer.dtsHdCarrierChannels(buffer) ?: return false
         if (wanted == 8) {
@@ -950,29 +962,61 @@ internal class IecPassthroughAudioSink(
         refreshPassthroughLive()
     }
 
+    /**
+     * A real DTS-HD track hands over one access unit per buffer. The AAC-to-DTS transcode puts 2
+     * to 4 units (core + ExSS) in one buffer, and each needs its own burst. Only a buffer that is
+     * wholly such units, with a core in each and an ExSS in at least one, is split; anything else
+     * (a coreless DTS-HD or DTS:X frame, a single unit) keeps the one-burst path.
+     */
     private fun handleDtsHd(buffer: ByteBuffer, presentationTimeUs: Long): Boolean {
         if (dtsCore) return handleDtsCore(buffer)
         if (moveDtsCarrierIfNeeded(buffer)) {
             buffer.position(buffer.limit())
             return true
         }
-        val position = buffer.position()
-        val head = ByteArray(buffer.remaining().coerceAtMost(8))
-        buffer.get(head)
-        buffer.position(position)
-        val sampleCount = resolveDtsSampleCount(head, buffer, presentationTimeUs)
+        val walk = DtsHdAccessUnits.walk(buffer, buffer.position(), buffer.limit())
+        if (walk.count < 2 || walk.withExtension == 0 || walk.consumed != buffer.remaining()) {
+            queueDtsHdBurst(buffer, presentationTimeUs)
+            noteFrameQueued()
+            return true
+        }
+        var offset = buffer.position()
+        for ((index, size) in walk.sizes.withIndex()) {
+            val unit = buffer.duplicate()
+            unit.position(offset)
+            unit.limit(offset + size)
+            queueDtsHdBurst(unit, presentationTimeUs)
+            // The source stays uncommitted until its last burst is written.
+            if (index < walk.count - 1) sourcesOnFrame.add(0) else noteFrameQueued()
+            offset += size
+        }
+        buffer.position(buffer.limit())
+        return true
+    }
+
+    private fun queueDtsHdBurst(unit: ByteBuffer, presentationTimeUs: Long) {
+        val position = unit.position()
+        val head = ByteArray(unit.remaining().coerceAtMost(8))
+        unit.get(head)
+        unit.position(position)
+        val sampleCount = resolveDtsSampleCount(head, unit, presentationTimeUs)
         if (dtsFillerCore == null) {
-            val coreHead = ByteArray(buffer.remaining().coerceAtMost(16))
-            buffer.get(coreHead)
-            buffer.position(position)
+            val coreHead = ByteArray(unit.remaining().coerceAtMost(16))
+            unit.get(coreHead)
+            unit.position(position)
             noteDtsFillerLayout(coreHead)
         }
         val period = Iec61937Packer.dtsHdIecPeriod(dtsChannelCount, sampleCount)
         val burst = acquireDtsBurst(period shl 2)
-        Iec61937Packer.packDtsHdInto(buffer, period, burst)
+        val size = unit.remaining()
+        if (!Iec61937Packer.packDtsHdInto(unit, period, burst)) {
+            dtsHdOverflows++
+            if (dtsHdOverflows == 1L) {
+                onDiagnosticEvent?.invoke("iec_dtshd_overflow unit=$size period=$period")
+                android.util.Log.w("IecPassthrough", "DTS-HD unit of $size bytes cut to burst period $period")
+            }
+        }
         pendingFrames.add(burst)
-        noteFrameQueued()
-        return true
     }
 
     // The first core header picks the silent frame; a core it cannot match leaves the old pause in place.
@@ -1692,7 +1736,7 @@ internal class IecPassthroughAudioSink(
         val line = "iec_health mode=${if (dtsCore) "DTS" else mode} payload=${track.payload} underruns=$underruns " +
             "head=${track.playbackHeadFrames()} written=$writtenFrames " +
             "pending=${pendingFrames.size} stalls=$totalWriteStalls playing=$playing " +
-            "keepAlive=$isKeepAliveActive ${keepAliveState()}"
+            "keepAlive=$isKeepAliveActive ${keepAliveState()} dtshdOverflows=$dtsHdOverflows"
         android.util.Log.i("IecPassthrough", line)
         onDiagnosticEvent?.invoke(line)
     }
