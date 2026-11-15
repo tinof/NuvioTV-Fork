@@ -167,7 +167,16 @@ class MatroskaDvSignallingTest {
         val untagged = extract("untagged10", null)
         assertNative("untagged", untagged)
         assertEquals(DvSignallingDecision.Native("transfer unknown at track init"), untagged.signalling)
+    }
+
+    @Test
+    fun `HLG in an alternative-transfer SEI of the hvcC is Dolby Vision 8_4 from track init`() {
+        // DV2.10: the VUI of atc_sei states BT.2020 10-bit (14), its hvcC SEI HLG (18).
         val atc = extract("atc_sei", null)
+        assertEquals(MimeTypes.VIDEO_DOLBY_VISION, atc.format.sampleMimeType)
+        assertEquals(C.COLOR_TRANSFER_HLG, atc.format.colorInfo!!.colorTransfer)
+        assertEquals(DvSignallingDecision.Target.PROFILE_8_4, (atc.signalling as DvSignallingDecision.Convert).target)
+        assertTrue(atc.requiresTransform)
     }
 
     @Test

@@ -12,7 +12,10 @@ import androidx.media3.container.NalUnitUtil
 internal object HevcInitNals {
 
     private const val NAL_TYPE_FIRST_NON_VCL = 32
+    private const val NAL_TYPE_VPS = 32
     private const val NAL_TYPE_SPS = 33
+    private const val NAL_TYPE_PPS = 34
+    private val START_CODE = byteArrayOf(0, 0, 0, 1)
     private const val NAL_TYPE_PREFIX_SEI = 39
     private const val SEI_PAYLOAD_ALTERNATIVE_TRANSFER = 147
 
@@ -38,14 +41,104 @@ internal object HevcInitNals {
     /**
      * preferred_transfer_characteristics of the first alternative-transfer SEI in the prefix SEI NALs
      * of one access unit ([length] bytes of [sample], NALs behind [nalUnitLengthFieldLength]-byte
+     * lengths, as a Matroska block holds them), or null. The walk stops at the first VCL NAL and at a
+     * NAL length that overruns the sample. H.265 (7.4.2.4.4) lets a prefix SEI follow a slice that is
+     * not the last of the access unit; encoders put the alternative-transfer SEI before the first slice,
+     * and one between slices is not read.
      */
     @JvmStatic
+    fun preferredTransferInSample(sample: ByteArray, length: Int, nalUnitLengthFieldLength: Int): Int? =
+        preferredTransferInAuPrefix(sample, length, length, nalUnitLengthFieldLength).takeIf { it >= 0 }
+
+    /** [preferredTransferInAuPrefix]: the access unit has no alternative-transfer SEI before its first VCL NAL. */
+    const val PREFIX_NO_SEI = -1
+
+    /** [preferredTransferInAuPrefix]: the NALs before the first VCL NAL run past the available bytes. */
+    const val PREFIX_TRUNCATED = -2
+
+    /** [preferredTransferInAuPrefix]: a NAL length below 2 or past the end of the access unit. */
+    const val PREFIX_MALFORMED = -3
+
+    /**
+     * The walk of [preferredTransferInSample] over the first [available] bytes of an access unit of
+     * [auLength] bytes (ROADMAP DV2.10: the extractor's early scan peeks only the start of a block). Only
+     * the NALs before the first VCL NAL are needed, so a VCL NAL ends the walk even when its body is not
+     * available. Returns the preferred transfer (0 to 255), [PREFIX_NO_SEI], [PREFIX_TRUNCATED] or
+     * [PREFIX_MALFORMED].
+     */
+    @JvmStatic
+    fun preferredTransferInAuPrefix(
+        buffer: ByteArray,
+        available: Int,
+        auLength: Int,
+        nalUnitLengthFieldLength: Int,
+    ): Int {
+        val prefix = readAuPrefix(buffer, available, auLength, nalUnitLengthFieldLength)
+        return prefix.preferredTransfer ?: if (prefix.status == PREFIX_COMPLETE) PREFIX_NO_SEI else prefix.status
+    }
+
+    /** [readAuPrefix]: every NAL before the first VCL NAL (or the end of the access unit) was read. */
+    const val PREFIX_COMPLETE = 0
+
+    /**
+     * What the NALs before the first VCL NAL of an access unit hold: the preferred transfer of the
+     * first alternative-transfer SEI, or null, and the VPS, SPS and PPS NALs in order (ROADMAP DV2.11: a
+     * track whose hvcC carries no parameter sets has them only in its access units). [status] is
+     * [PREFIX_COMPLETE], [PREFIX_TRUNCATED] or [PREFIX_MALFORMED]; what was read before a truncation or
+     * a malformed length is kept.
+     */
+        /** The first SPS NAL, or null. */
+        val sps: ByteArray? get() = parameterSets.firstOrNull { nalType(it) == NAL_TYPE_SPS }
+
+        /** The parameter sets as one Annex B buffer, as Media3's HevcConfig builds initialization data. */
+        fun parameterSetsAnnexB(): ByteArray {
+            val out = java.io.ByteArrayOutputStream()
+            for (nal in parameterSets) {
+                out.write(START_CODE)
+                out.write(nal)
+            }
+            return out.toByteArray()
+        }
+    }
+
+    /**
+     * Walks the NALs before the first VCL NAL in the first [available] bytes of an access unit of
+     * [auLength] bytes, NALs behind [nalUnitLengthFieldLength]-byte lengths, as a Matroska block holds
+     * them. A VCL NAL ends the walk even when its body is not available.
+     */
+    @JvmStatic
+    fun readAuPrefix(buffer: ByteArray, available: Int, auLength: Int, nalUnitLengthFieldLength: Int): AuPrefix {
+        val parameterSets = mutableListOf<ByteArray>()
+        var preferredTransfer: Int? = null
+        if (nalUnitLengthFieldLength !in 1..4) return result(PREFIX_MALFORMED)
+        val limit = minOf(available, auLength)
         var pos = 0
+        while (pos < auLength) {
+            // A NAL needs its length field and its 2-byte header.
+            if (pos + nalUnitLengthFieldLength + 2 > auLength) return result(PREFIX_MALFORMED)
+            if (pos + nalUnitLengthFieldLength + 2 > limit) return result(PREFIX_TRUNCATED)
             var nalLength = 0L
+            repeat(nalUnitLengthFieldLength) { nalLength = (nalLength shl 8) or (buffer[pos++].toLong() and 0xFF) }
+            if (nalLength < 2 || nalLength > auLength - pos) return result(PREFIX_MALFORMED)
+            val type = (buffer[pos].toInt() ushr 1) and 0x3F
+            if (type < NAL_TYPE_FIRST_NON_VCL) return result(PREFIX_COMPLETE)
             val end = pos + nalLength.toInt()
+            if (end > limit) return result(PREFIX_TRUNCATED)
+            if (type in NAL_TYPE_VPS..NAL_TYPE_PPS) parameterSets += buffer.copyOfRange(pos, end)
             }
             pos = end
         }
+        return result(PREFIX_COMPLETE)
+    }
+
+    /** DV3.2 diagnostics: the NAL types of [initializationData] and the first SPS as hex. */
+    @JvmStatic
+    fun describe(initializationData: List<ByteArray>?): String {
+        val nals = nals(initializationData)
+        val types = nals.joinToString(",") { nalType(it).toString() }
+        val sps = nals.firstOrNull { nalType(it) == NAL_TYPE_SPS }
+            ?.joinToString("") { "%02x".format(it.toInt() and 0xFF) } ?: "none"
+        return "${initializationData?.size ?: 0} buffers, NAL types [$types], SPS $sps"
     }
 
     /** The NAL units of Annex B [initializationData], start codes and trailing zero bytes removed. */

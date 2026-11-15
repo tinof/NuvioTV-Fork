@@ -328,11 +328,17 @@ public class MatroskaExtractor implements Extractor {
 
   // Bounds for the early DTS mime scan that peeks ahead right after the Tracks element.
   private static final int MAX_EARLY_AUDIO_SCAN_BYTES = 8 * 1024 * 1024;
+  private static final int MAX_EARLY_DTS_SCAN_BYTES = MAX_EARLY_AUDIO_SCAN_BYTES; // Fork: the HLG scan's name for the same budget.
   private static final int MAX_EARLY_DTS_FRAME_BYTES = 256 * 1024;
   private static final int MAX_EARLY_DTS_BLOCK_HEADER_BYTES = 4096;
   private static final int DTS_TYPE_EXTRA_BLOCKS = 4;
   private static final int MAX_E_AC3_PROBE_BYTES = 8192; // Two syncframes of up to 4096 bytes.
   private static final int MAX_EBML_HEADER_SIZE = 12; // 4-byte id + 8-byte data size.
+  // Fork (DV2.10): the most of a first video block the early scan peeks for the alternative-transfer
+  // SEI. Only the NALs before the first slice are read (AUD, parameter sets, prefix SEIs: a few KB).
+  private static final int MAX_EARLY_HLG_SEI_PREFIX_BYTES = 64 * 1024;
+  // Fork (DV2.10): Segment -> Cluster -> BlockGroup; anything deeper is not a valid layout.
+  private static final int MAX_EARLY_SCAN_DEPTH = 2;
   private static final int MAX_SEEK_HEAD_FOLLOWS = 4;
 
   private static final String DOC_TYPE_MATROSKA = "matroska";
@@ -926,6 +932,12 @@ public class MatroskaExtractor implements Extractor {
     // Fork (DV2.7): Media3 opens every load with seek(0, 0), the start of the file; any other
     // position is a seek into the file.
     readingFromStart = position == 0;
+    // Fork (DV2.10): a scan rethrown for a retry leaves the Tracks finish pending. A retry of a
+    // stream of unknown length restarts at 0 instead of resuming, and the re-read Tracks element
+    // sets it again; finishing here would scan from the file start and publish the formats early.
+    if (position == 0) {
+      pendingFinishTracks = false;
+    }
     // Fork (Q1.1): a seek drops a resync's pending Cluster time.
     resyncLog.onSeek();
     resetParsingState();
@@ -1075,6 +1087,15 @@ public class MatroskaExtractor implements Extractor {
       throws IOException {
     haveOutputSample = false;
     boolean continueReading = true;
+    // Fork (DV2.10): a scan rethrown for a retry left the Tracks finish pending. Finish before the
+    // reader reads on, so the retry scans from the same place and no sample of the first Cluster is
+    // read before the formats are final.
+    if (pendingFinishTracks) {
+      finishPendingTracks(input);
+      if (maybeSeekForCues(seekPosition, input.getPosition())) {
+        return Extractor.RESULT_SEEK;
+      }
+    }
     while (continueReading && !haveOutputSample) {
       try {
         continueReading = reader.read(input);
@@ -1112,11 +1133,7 @@ public class MatroskaExtractor implements Extractor {
         continue;
       }
       if (pendingFinishTracks) {
-        pendingFinishTracks = false;
-        // Input is positioned right after the Tracks element (typically the first cluster),
-        // so the early scan can inspect compressed audio before formats are finalized.
-        analyzePendingAudioTracksEarly(input);
-        finishTracksElement();
+        finishPendingTracks(input);
       }
       if (continueReading && maybeSeekForCues(seekPosition, input.getPosition())) {
         return Extractor.RESULT_SEEK;
@@ -1131,9 +1148,21 @@ public class MatroskaExtractor implements Extractor {
     return Extractor.RESULT_CONTINUE;
   }
 
+  /**
+   * Input is positioned right after the Tracks element (typically the first cluster), so the early
+   * scan can peek the first DTS block (and, DV2.10, the first video block of a track waiting for its
+   * HLG SEI) before formats are published.
+   */
+  private void finishPendingTracks(ExtractorInput input) throws IOException {
+    pendingFinishTracks = false;
+    analyzePendingTracksEarly(input);
+    finishTracksElement();
+  }
+
   private int finishReadAtEndOfInput() throws ParserException {
     if (pendingFinishTracks) {
       pendingFinishTracks = false;
+      endMissedHlgSeiScans();
       finishTracksElement();
     }
     for (int i = 0; i < tracks.size(); i++) {
@@ -1610,6 +1639,7 @@ public class MatroskaExtractor implements Extractor {
               "CodecId is missing in TrackEntry element", /* cause= */ null);
         } else {
           if (isCodecSupported(currentTrack.codecId)) {
+            currentTrack.keepDvFrameZeroOf(tracks.get(currentTrack.number));
             currentTrack.initializeFormat(currentTrack.number, dolbyVisionSampleTransformer);
             if (chaptersMetadata != null) {
               currentTrack.addChaptersMetadata(chaptersMetadata);
@@ -3460,7 +3490,7 @@ public class MatroskaExtractor implements Extractor {
     // reading media samples, but the loader is allowed to stop before the first sample
     // when the LoadControl target fills with an unprepared period. Gating here deadlocks
     // startup (observed as "Playback stuck buffering and not loading"). Instead, the early
-    // peek scan in analyzePendingAudioTracksEarly() usually refines the mime before formats
+    // peek scan in analyzePendingTracksEarly() usually refines the mime before formats
     // are published; tracks that escape it publish provisional audio/dts and get a late
     // format update from writeSampleData().
     checkNotNull(extractorOutput).endTracks();
@@ -3475,24 +3505,39 @@ public class MatroskaExtractor implements Extractor {
    * Any failure leaves tracks provisional; the late refinement in writeSampleData() still
    * applies in that case. Never consumes input; always resets the peek position.
    */
-  private void analyzePendingAudioTracksEarly(ExtractorInput input) {
-    if (!hasWaitingAudioTrack()) {
+  private void analyzePendingTracksEarly(ExtractorInput input) throws IOException {
+    if (!hasEarlyScanWork()) {
       return;
     }
     input.resetPeekPosition();
     earlyAudioScanLength = 0;
     try {
-      scanElementSequence(input, 0, MAX_EARLY_AUDIO_SCAN_BYTES, 0);
-    } catch (IOException | RuntimeException e) {
-      Log.w(TAG, "Early audio analysis aborted, keeping provisional formats: " + e.getMessage());
+      scanElementSequence(input, 0, MAX_EARLY_DTS_SCAN_BYTES, /* depth= */ 0);
+    } catch (IOException e) {
+      if (!(e instanceof EOFException) && hasWaitingHlgSeiTrack()) {
+        // Fork (DV2.10): a read error, not the end of the input. The scan only peeked, so the
+        // input still sits after the Tracks element; the loader's retry reuses this extractor and
+        // runs the scan again instead of leaving the track native for the whole playback.
+        resetPeekQuietly(input);
+        pendingFinishTracks = true;
+        throw e;
+      }
+      Log.w(TAG, "Early scan aborted, keeping provisional formats: " + e.getMessage());
+    } catch (RuntimeException e) {
+      Log.w(TAG, "Early scan aborted, keeping provisional formats: " + e.getMessage());
     } finally {
       earlyAudioScanBuffer = new byte[0];
       earlyAudioScanLength = 0;
-      try {
-        input.resetPeekPosition();
-      } catch (RuntimeException ignored) {
-        // Nothing to reset.
-      }
+    }
+    resetPeekQuietly(input);
+    endMissedHlgSeiScans();
+  }
+
+  private static void resetPeekQuietly(ExtractorInput input) {
+    try {
+      input.resetPeekPosition();
+    } catch (RuntimeException ignored) {
+      // Nothing to reset.
     }
   }
 
@@ -3509,6 +3554,39 @@ public class MatroskaExtractor implements Extractor {
       }
     }
     return false;
+  }
+
+  private boolean hasWaitingHlgSeiTrack() {
+    for (int i = 0; i < tracks.size(); i++) {
+      if (tracks.valueAt(i).waitingForHlgSeiScan) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** A DTS track awaiting its mime, or (DV2.10) a video track awaiting its first AU's HLG SEI. */
+  private boolean hasEarlyScanWork() {
+    if (hasWaitingAudioTrack()) {
+      return true;
+    }
+    for (int i = 0; i < tracks.size(); i++) {
+      Track track = tracks.valueAt(i);
+      if (track.waitingForDtsAnalysis || track.waitingForHlgSeiScan) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Fork (DV2.10): tracks whose first AU the early scan did not reach stay native. */
+  private void endMissedHlgSeiScans() {
+    for (int i = 0; i < tracks.size(); i++) {
+      Track track = tracks.valueAt(i);
+      if (track.waitingForHlgSeiScan) {
+        track.endHlgSeiScan("the early scan did not reach the first block", /* firstAuRead= */ false);
+      }
+    }
   }
 
   private boolean ensureScanBytes(ExtractorInput input, int length) throws IOException {
@@ -3539,12 +3617,15 @@ public class MatroskaExtractor implements Extractor {
 
   /**
    * Walks a sequence of EBML elements starting at {@code cursor} (a peek offset), descending
-   * into clusters and block groups and analyzing selected audio blocks. Stops at {@code
-   * sequenceEnd}, at the scan budget, or once every pending track has been analyzed.
+   * into clusters and block groups and analyzing blocks of DTS tracks and (DV2.10) of video tracks
+   * awaiting their HLG SEI. Stops at {@code sequenceEnd}, at the scan budget, or once every such
+   * track has been analyzed. {@code depth} is 0 for the Segment's children; a Cluster or BlockGroup
+   * nested deeper than a BlockGroup in a Cluster is not descended into (DV2.10: an unbounded recursion
+   * on crafted unknown-size elements could overflow the loader thread's stack).
    */
   private void scanElementSequence(ExtractorInput input, int cursor, int sequenceEnd, int depth)
       throws IOException {
-    while (cursor < sequenceEnd && hasWaitingAudioTrack()) {
+    while (cursor < sequenceEnd && hasEarlyScanWork()) {
       if (!ensureScanBytes(input, cursor + MAX_EBML_HEADER_SIZE)) {
         return;
       }
@@ -3564,13 +3645,18 @@ public class MatroskaExtractor implements Extractor {
       long dataEndLong = unknownSize ? Long.MAX_VALUE : (long) dataStart + dataSize;
       int dataEnd = dataEndLong > sequenceEnd ? sequenceEnd : (int) dataEndLong;
 
-      if (id == ID_CLUSTER || id == ID_BLOCK_GROUP) {
-        if (depth < 2) {
-          scanElementSequence(input, dataStart, dataEnd, depth + 1);
+      if (id == ID_CLUSTER && depth == 1) {
+        // A Cluster where a Cluster's children are read: the unknown-size Cluster before it ended
+        // here. Read the sibling's children in this loop, at the same depth, without a new frame.
+        cursor = dataStart;
+      } else if (id == ID_CLUSTER || id == ID_BLOCK_GROUP) {
+        if (depth >= MAX_EARLY_SCAN_DEPTH) {
+          return;
         }
+        scanElementSequence(input, dataStart, dataEnd, depth + 1);
         cursor = unknownSize ? sequenceEnd : dataEnd;
       } else if (id == ID_SIMPLE_BLOCK || id == ID_BLOCK) {
-        analyzeAudioBlock(input, dataStart, dataEnd);
+        analyzeDtsBlock(input, dataStart, dataEnd, dataEndLong);
         if (unknownSize) {
           return;
         }
@@ -3671,6 +3757,30 @@ public class MatroskaExtractor implements Extractor {
             : track.dtsTypeBlocksToRead - 1;
   }
 
+  /**
+   * Parses the header of one SimpleBlock/Block at the given peek range and, if it belongs to
+   * a DTS track awaiting analysis, refines that track's mime type from the frame data. A block of a
+   * video track awaiting its HLG SEI goes to {@link #analyzeHlgSeiBlock}. {@code blockEnd} is the
+   * block's end before the scan budget clips it ({@code Long.MAX_VALUE} for an unknown size).
+   */
+  private void analyzeDtsBlock(ExtractorInput input, int dataStart, int dataEnd, long blockEnd)
+      throws IOException {
+    if (dataEnd <= dataStart || !ensureScanBytes(input, dataStart + 8)) {
+      return;
+    }
+    int trackNumberLength = ebmlVintLength(earlyAudioScanBuffer[dataStart] & 0xFF);
+    if (trackNumberLength == 0) {
+      return;
+    }
+    int trackNumber = (int) readEbmlVintValue(dataStart, trackNumberLength);
+    Track track = tracks.get(trackNumber);
+    if (track != null && track.waitingForHlgSeiScan) {
+      analyzeHlgSeiBlock(input, track, dataStart + trackNumberLength, blockEnd);
+      return;
+    }
+    analyzeAudioBlock(input, dataStart, dataEnd);
+  }
+
   private static boolean refineTrueHdTrack(Track track, byte[] data, int offset, int limit) {
     int presentation = TrueHdAtmos.probe(data, offset, limit);
     if (presentation < 0) {
@@ -3691,6 +3801,66 @@ public class MatroskaExtractor implements Extractor {
     track.channelCount = refined.channelCount;
     track.format = refined;
     return true;
+  }
+
+  /**
+   * Fork (DV2.10, DV2.11): reads the alternative-transfer SEI and the parameter sets of a track's first
+   * block, the first AU, before the formats are published (ROADMAP DV2.10, DV2.11). {@code headerStart} is the peek offset after the
+   * block's track number. Only the NALs before the first slice are peeked, at most {@link
+   * #MAX_EARLY_HLG_SEI_PREFIX_BYTES}. Every outcome ends the scan for the track, so a later block is
+   * never read as the first AU; a laced or empty block, malformed NAL lengths, a prefix past the cap
+   * or the end of the input leave the track native.
+   */
+  private void analyzeHlgSeiBlock(
+      ExtractorInput input, Track track, int headerStart, long blockEnd) throws IOException {
+    // Relative timecode (2 bytes), then the flags byte.
+    int flagsOffset = headerStart + 2;
+    if (!ensureScanBytes(input, flagsOffset + 1)) {
+      track.endHlgSeiScan("the input ends inside the first block", /* firstAuRead= */ false);
+      return;
+    }
+    byte[] earlyDtsScanBuffer = earlyAudioScanBuffer;
+    if ((earlyDtsScanBuffer[flagsOffset] & 0x06) != 0) {
+      track.endHlgSeiScan("the first block is laced", /* firstAuRead= */ true);
+      return;
+    }
+    int payloadStart = flagsOffset + 1;
+    if (blockEnd == Long.MAX_VALUE || blockEnd - payloadStart > Integer.MAX_VALUE) {
+      track.endHlgSeiScan("the first block has no usable size", /* firstAuRead= */ true);
+      return;
+    }
+    int auLength = (int) (blockEnd - payloadStart);
+    if (auLength <= 0) {
+      track.endHlgSeiScan("the first block is empty", /* firstAuRead= */ true);
+      return;
+    }
+    int available =
+        (int)
+            Math.min(
+                Math.min((long) auLength, MAX_EARLY_HLG_SEI_PREFIX_BYTES),
+                (long) MAX_EARLY_DTS_SCAN_BYTES - payloadStart);
+    // The first block is the first AU, whatever happens to it: a later block is never read instead.
+    if (available <= 0 || !ensureScanBytes(input, payloadStart + available)) {
+      track.endHlgSeiScan(
+          "the first block lies past the scan budget or the end of the input", /* firstAuRead= */ false);
+      return;
+    }
+    earlyDtsScanBuffer = earlyAudioScanBuffer; // ensureScanBytes may have grown the buffer
+    HevcInitNals.AuPrefix prefix =
+        HevcInitNals.readAuPrefix(
+            Arrays.copyOfRange(earlyDtsScanBuffer, payloadStart, payloadStart + available),
+            available,
+            auLength,
+            track.nalUnitLengthFieldLength);
+    int result = prefix.getStatus();
+      track.applyFirstAu(prefix, checkNotNull(dolbyVisionSampleTransformer));
+    } else if (result == HevcInitNals.PREFIX_TRUNCATED) {
+      track.endHlgSeiScan(
+          "the NALs before the first slice run past the " + available + " bytes the scan reads",
+          /* firstAuRead= */ true);
+    } else {
+      track.endHlgSeiScan("malformed NAL lengths in the first AU", /* firstAuRead= */ true);
+    }
   }
 
   private static int ebmlVintLength(int firstByte) {
@@ -3835,6 +4005,9 @@ public class MatroskaExtractor implements Extractor {
     @Nullable public Integer containerColourRange;
     // Fork (DV2.4): the first SPS NAL of an HEVC track's hvcC, or null.
     public byte @MonotonicNonNull [] hevcFirstSps;
+    // Fork (DV2.4, DV2.10): preferred_transfer_characteristics of an alternative-transfer SEI in the
+    // hvcC or the first sample, or null. Since DV2.10 an SEI that says HLG, read from the hvcC or by
+    // the early scan before the Format is published, can make the track HLG (HlgContract.resolve).
     @Nullable public Integer hevcPreferredTransfer;
     // Fork (DV2.4): the HLG contract's decision for an HEVC track without Dolby Vision.
     @Nullable private HlgDecision hlgDecision;
@@ -3849,6 +4022,13 @@ public class MatroskaExtractor implements Extractor {
     // Fork (DV2.4): the first sample is still to be read for an alternative-transfer SEI.
     public boolean hlgSampleSeiPending;
     private int hlgTrackId;
+    // Fork (DV2.10): the colour inputs of the HLG decision, kept for the early scan's re-decision; and
+    // whether the early scan is still to read the first AU's alternative-transfer SEI (a track that
+    // would be HLG if that SEI said so), and whether it ended without reaching that AU.
+    @Nullable private ContainerColour hlgContainerColour;
+    @Nullable private HevcVuiColour hlgVui;
+    public boolean waitingForHlgSeiScan;
+    private boolean hlgSeiScanMissed;
 
     // Audio elements. Initially set to their default values.
     public int channelCount = 1;
@@ -4213,6 +4393,8 @@ public class MatroskaExtractor implements Extractor {
       isHevc = CODEC_ID_H265.equals(codecId);
       // Fork (DV2.4, DV2.3): the HLG contract and then the signalling decision table, for HEVC tracks
       // that carry no Dolby Vision, before the Format is built: a converted track is published as
+      // Dolby Vision from the start. The HLG decision itself changes nothing. DV2.10: an
+      // alternative-transfer SEI in the hvcC counts; one in the first AU is left to the early scan.
       @Nullable ColorInfo convertedColorInfo = null;
       if (isHevc && dolbyVisionConfigBytes == null && MimeTypes.VIDEO_H265.equals(mimeType)) {
         ContainerColour containerColour =
@@ -4224,6 +4406,9 @@ public class MatroskaExtractor implements Extractor {
                 getHdrStaticInfo());
         @Nullable
         HevcVuiColour vui = hevcFirstSps == null ? null : HevcVuiColour.parse(hevcFirstSps);
+        hlgContainerColour = containerColour;
+        hlgVui = vui;
+        hlgDecision = HlgContract.resolve(containerColour, vui, hevcPreferredTransfer);
         // android.util.Log, like the chapters line: Media3's Log throws in JVM unit tests, where
         // the stubbed Log.getStackTraceString returns null.
         android.util.Log.i(TAG, HlgContract.logLine(trackId, hlgDecision, hevcPreferredTransfer));
@@ -4234,9 +4419,53 @@ public class MatroskaExtractor implements Extractor {
                 && contentCompressionAlgorithm != CONTENT_COMPRESSION_HEADER_STRIP;
         if (dolbyVisionSampleTransformer != null
             && dolbyVisionSampleTransformer.isDolbyVisionConversionEnabled()) {
+          @Nullable
+          DvSignallingDecision.Convert convert =
+              decideDolbyVisionSignalling(dolbyVisionSampleTransformer);
+          if (convert != null) {
             mimeType = MimeTypes.VIDEO_DOLBY_VISION;
             codecs = convert.getCodecs();
             convertedColorInfo = convert.getColorInfo();
+          }
+          // DV2.10: a track that only an HLG alternative-transfer SEI in its first AU would make
+          // HLG waits for the early scan, which reads that AU before the formats are published.
+          // DV2.11: so does a track whose hvcC carries no SPS; the scan reads it from the first AU.
+          // Encrypted or compressed blocks cannot be read there.
+          boolean seiCouldMakeHlg =
+              convert == null
+                  && !(hlgDecision instanceof HlgDecision.Hlg84)
+                  && ((hevcPreferredTransfer == null
+                          && HlgContract.resolve(containerColour, vui, HlgContract.TRANSFER_HLG)
+                              instanceof HlgDecision.Hlg84)
+                      || hevcFirstSps == null);
+          boolean blocksReadable =
+              !hasContentEncryption && contentCompressionAlgorithm == CONTENT_COMPRESSION_NONE;
+          // DV3.2: the inputs of the decision, so a device log shows why a track is not HLG.
+          android.util.Log.i(
+              TAG,
+              "HLG inputs, track "
+                  + trackId
+                  + ": "
+                  + containerColour
+                  + ", SPS "
+                  + (vui == null ? "unreadable" : vui.toString())
+                  + (vui == null ? ", hvcC " + HevcInitNals.describe(initializationData) : ""));
+          if (convert == null
+              && hevcPreferredTransfer == null
+              && !(hlgDecision instanceof HlgDecision.Hlg84)
+              && !seiCouldMakeHlg
+              && hevcFirstSps != null) {
+            android.util.Log.i(
+                TAG,
+                "HLG SEI scan, track "
+                    + trackId
+                    + ": not scanned, an HLG SEI would give "
+                    + HlgContract.resolve(containerColour, vui, HlgContract.TRANSFER_HLG));
+          }
+            android.util.Log.i(
+                TAG,
+                    + trackId
+                    + ": encrypted or compressed blocks are not scanned; native");
           }
         }
       }
@@ -4365,7 +4594,125 @@ public class MatroskaExtractor implements Extractor {
     }
 
     /**
+     * Fork (DV2.3, DV2.7): the signalling decision table on {@link #hlgDecision}. A track is
+     * converted only when the transformer can give every AU an RPU. Returns the Convert decision
+     * (already announced to the transformer), or null for native playback.
+     */
+    @Nullable
+    private DvSignallingDecision.Convert decideDolbyVisionSignalling(
+        DolbyVisionSampleTransformer transformer) {
+      dvSignalling =
+          DvSignalling.decide(
+              hasContentEncryption,
+              checkNotNull(hlgContainerColour),
+              hlgVui,
+              checkNotNull(hlgDecision),
+              width,
+              height,
+              defaultSampleDurationNs);
+      if (dvSignalling instanceof DvSignallingDecision.Convert) {
+        dvSignalling =
+            transformer.prepareDolbyVisionConversion(
+      }
+      android.util.Log.i(TAG, DvSignalling.logLine(hlgTrackId, dvSignalling));
+      if (!(dvSignalling instanceof DvSignallingDecision.Convert)) {
+        return null;
+      }
+      DvSignallingDecision.Convert convert = (DvSignallingDecision.Convert) dvSignalling;
+      transformer.onDolbyVisionConversionSignalled(hlgTrackId, convert);
+      return convert;
+    }
+
+    /**
+     * Fork (DV2.10, DV2.11): the early scan read the NALs before the first slice of the track's first
+     * AU before the formats were published: the preferred transfer of its alternative-transfer SEI
+     * (null without one) and its parameter sets. A track whose hvcC had no SPS takes the AU's. When the
+     * AU makes the track HLG, the decision table runs again and a converted track gets its Dolby Vision
+     * Format now, so no sample goes out under the HEVC one; a converted track without parameter sets in
+     */
+    private void applyFirstAu(
+        HevcInitNals.AuPrefix prefix, DolbyVisionSampleTransformer transformer) {
+      @Nullable Integer preferredTransfer = prefix.getPreferredTransfer();
+      @Nullable byte[] sps = hevcFirstSps == null ? prefix.getSps() : null;
+      if (sps != null) {
+        hevcFirstSps = sps;
+        hlgVui = HevcVuiColour.parse(sps);
+      }
+        endHlgSeiScan(
+        return;
+      }
+      waitingForHlgSeiScan = false;
+      hlgSampleSeiPending = false;
+      if (preferredTransfer != null) {
+        hevcPreferredTransfer = preferredTransfer;
+      }
+      HlgDecision decision =
+          HlgContract.resolve(checkNotNull(hlgContainerColour), hlgVui, hevcPreferredTransfer);
+      android.util.Log.i(
+          TAG,
+          HlgContract.logLine(hlgTrackId, decision, hevcPreferredTransfer)
+              + (sps == null ? "" : " (SPS from the first AU" + (hlgVui == null ? ", unreadable)" : ")")));
+      if (sps != null) {
+        // The decision at track init had no SPS to read; this one replaces it.
+        hlgDecision = decision;
+      }
+        return;
+      }
+      hlgDecision = decision;
+      @Nullable DvSignallingDecision.Convert convert = decideDolbyVisionSignalling(transformer);
+      if (convert == null) {
+        return;
+      }
+      Format.Builder converted =
+          checkNotNull(format)
+              .buildUpon()
+              .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+              .setCodecs(convert.getCodecs())
+              .setColorInfo(convert.getColorInfo());
+      if (sps != null) {
+        // The hvcC had no SPS: the AU's parameter sets go first, then whatever the hvcC held (an SEI).
+        java.io.ByteArrayOutputStream initializationData = new java.io.ByteArrayOutputStream();
+        byte[] parameterSets = prefix.parameterSetsAnnexB();
+        initializationData.write(parameterSets, 0, parameterSets.length);
+        for (byte[] buffer : format.initializationData) {
+          initializationData.write(buffer, 0, buffer.length);
+        }
+        converted.setInitializationData(ImmutableList.of(initializationData.toByteArray()));
+      }
+      format = converted.build();
+      // A converted track always takes the transform path, where its AUs get their RPUs.
+      requiresDolbyVisionTransform = !hasContentEncryption;
+      if (output != null) {
+        output.format(format);
+      }
+    }
+
+    /**
+     * Fork (DV3.5): a Tracks element read again (Tracks behind the Clusters, reached at the file's
+     * end) builds a new Track; it keeps the Cluster of frame 0 that the one it replaces recorded.
+     */
+    void keepDvFrameZeroOf(@Nullable Track replaced) {
+      if (replaced != null && dvFirstAuClusterPosition == C.INDEX_UNSET) {
+        dvFirstAuClusterPosition = replaced.dvFirstAuClusterPosition;
+      }
+    }
+
+    /**
+     * Fork (DV2.10): the early scan ends for this track without an HLG SEI it can act on: the track
+     * stays as its track init decided. {@code firstAuRead} is false when the scan never reached the
+     * first AU; an HLG SEI in the first sample is then logged as found too late.
+     */
+    private void endHlgSeiScan(String reason, boolean firstAuRead) {
+      waitingForHlgSeiScan = false;
+      if (firstAuRead) {
+        hlgSampleSeiPending = false;
+      }
+    }
+
+    /**
      * Fork (DV2.4): records and logs the preferred transfer of an alternative-transfer SEI found in
+     * the first sample; null leaves the track as it is. It never changes the decision: the Format is
+     * out by then (DV2.10 acts on the first AU only through the early scan).
      */
     private void logHlgSampleSei(@Nullable Integer preferredTransfer) {
       if (preferredTransfer == null || hlgDecision == null) {
@@ -4373,6 +4720,13 @@ public class MatroskaExtractor implements Extractor {
       }
       hevcPreferredTransfer = preferredTransfer;
       android.util.Log.i(TAG, HlgContract.logLine(hlgTrackId, hlgDecision, preferredTransfer));
+      if (hlgSeiScanMissed && preferredTransfer == HlgContract.TRANSFER_HLG) {
+        android.util.Log.i(
+            TAG,
+            "HLG SEI scan, track "
+                + hlgTrackId
+                + ": HLG in the SEI of the first sample read, after the Format was published; native");
+      }
     }
 
     /**
@@ -4382,6 +4736,8 @@ public class MatroskaExtractor implements Extractor {
     @Nullable
     public HlgDecision getHlgDecision() {
       return hlgDecision;
+    }
+
     /**
      * Fork (DV2.3): the signalling decision, set at track init for an HEVC track without Dolby
      * Vision while conversion is enabled, otherwise null. A {@link DvSignallingDecision.Convert}
