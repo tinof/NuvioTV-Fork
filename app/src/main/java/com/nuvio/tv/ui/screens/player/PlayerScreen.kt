@@ -313,7 +313,7 @@ fun PlayerScreen(
         viewModel.playbackTimeline.map { PlaybackTimelineState(duration = it.duration, isLive = it.isLive) }.distinctUntilChanged()
     }.collectAsState(initial = PlaybackTimelineState())
     val customAvailable = playerControlAvailability(uiState, controlsTimeline, nativeVideoSelected,
-        viewModel.exoPlayer?.isTunnelingEnabled == true,
+        uiState.tunnelingApplied,
         canWatchElsewhere = remember(uiState.currentStreamUrl, uiState.showLoadingOverlay, controlsTimeline, partyState.isActive, partyState.role) {
             viewModel.controller.canWatchElsewhere()
         })
@@ -1850,7 +1850,7 @@ fun PlayerScreen(
                                 isPlaying = uiState.isPlaying,
                                 isBuffering = uiState.isBuffering,
                                 aspectMode = uiState.aspectMode,
-                                tunnelingEnabled = uiState.tunnelingEnabled,
+                                tunnelingEnabled = uiState.tunnelingApplied,
                                 tunneledSurfaceFill = uiState.tunneledSurfaceFill,
                                 useLibass = uiState.useLibass,
                                 libassRenderMode = uiState.libassRenderMode,
@@ -3909,7 +3909,7 @@ private fun PlayerControlsOverlay(
     }
     val letterboxActive = bandDp != null && bandDp >= 64.dp &&
         uiState.resizeMode == AspectRatioFrameLayout.RESIZE_MODE_FIT &&
-        letterboxBandVisible(uiState.tunnelingEnabled, uiState.tunneledSurfaceFill, uiState.aspectMode)
+        letterboxBandVisible(uiState.tunnelingApplied, uiState.tunneledSurfaceFill, uiState.aspectMode)
     var belowBarHeightPx by remember { mutableStateOf(0) }
     val shade = com.nuvio.tv.ui.v2.components.arcPageColor(Color.Black)
 

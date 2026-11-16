@@ -593,7 +593,6 @@ internal fun PlayerRuntimeController.tryAudioTrackPcmFallback(
 internal fun PlayerRuntimeController.audioTrackPcmFallbackAvailable(): Boolean =
     AudioInitPcmRule.pcmFallbackAvailable(
         pcmTried = hasTriedAudioPcmFallback,
-        tunnelingEnabled = _uiState.value.tunnelingEnabled
     )
 
 /**
@@ -607,7 +606,7 @@ internal fun PlayerRuntimeController.tryStuckAudioSinkPcmFallback(trigger: Audio
     val decision = AudioSinkStuckDetector.decide(
         outputReady = AudioSinkStuckDetector.outputPresent(PassthroughOutputReturn.liveEncodings(context), routeKey),
         recoveryRunning = playbackRecoveryJob?.isActive == true,
-        tunneling = _uiState.value.tunnelingEnabled,
+        tunneling = _uiState.value.tunnelingApplied,
         nowMs = SystemClock.elapsedRealtime(),
         lastOutputChangeMs = lastOutputChangeForTunnelMs
     )
@@ -701,7 +700,7 @@ private fun PlayerRuntimeController.decodeAfterIecFallbackStuck(
     val action = IecFallbackPcmStep.next(
         sameStream = playbackRecoveryGate.generation == generation && currentStreamUrl == streamUrl,
         pcmTried = hasTriedAudioPcmFallback,
-        tunneling = _uiState.value.tunnelingEnabled,
+        tunneling = _uiState.value.tunnelingApplied,
         movedMs = positionMs - stuckAtMs,
         playing = player.isPlaying,
         decision = decision,

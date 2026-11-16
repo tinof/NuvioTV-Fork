@@ -3206,7 +3206,7 @@ fun PlayerRuntimeController.onEvent(
         }
         PlayerEvent.OnToggleAspectRatio -> {
             val state = _uiState.value
-            if (state.tunnelingEnabled) {
+            if (state.tunnelingApplied) {
                 val fill = !state.tunneledSurfaceFill
                 val label = PlayerDisplayModeUtils.resizeModeLabel(
                     PlayerDisplayModeUtils.exoSurfaceResizeMode(
@@ -3228,6 +3228,25 @@ fun PlayerRuntimeController.onEvent(
                 }
                 scope.launch {
                     deviceLocalPlayerPreferences.setTunneledSurfaceFill(fill)
+                }
+                hideAspectRatioIndicatorJob?.cancel()
+                hideAspectRatioIndicatorJob = scope.launch {
+                    delay(1500)
+                    _uiState.update { it.copy(showAspectRatioIndicator = false) }
+                }
+                return
+            }
+            // Only the Exo surface locks HDR to Fit; mpv applies every mode.
+            val hdrToggle = aspectModeToggle(
+                current = state.aspectMode,
+                hdrVideo = state.isHdrVideo && state.internalPlayerEngine != InternalPlayerEngine.MVP_PLAYER,
+                hdrScaleAllowed = hdrViewScaleAllowed(com.nuvio.tv.core.util.DebugSwitches.flag("debug.nuvio.hdr_zoom"))
+            )
+            if (!hdrToggle.cycles) {
+                val label = context.getString(hdrToggle.labelResId)
+                Log.d(PlayerRuntimeController.TAG, "Aspect toggle ignored: HDR video is locked to Fit ($label)")
+                _uiState.update {
+                    it.copy(showAspectRatioIndicator = true, aspectRatioIndicatorText = label)
                 }
                 hideAspectRatioIndicatorJob?.cancel()
                 hideAspectRatioIndicatorJob = scope.launch {
@@ -3881,7 +3900,7 @@ internal suspend fun PlayerRuntimeController.reseekFrozenPlayback(player: Player
     val decision = AudioSinkStuckDetector.decide(
         outputReady = output.ready,
         recoveryRunning = playbackRecoveryJob?.isActive == true,
-        tunneling = _uiState.value.tunnelingEnabled,
+        tunneling = _uiState.value.tunnelingApplied,
         nowMs = nowMs,
         lastOutputChangeMs = lastOutputChangeForTunnelMs
     )
