@@ -30,8 +30,8 @@ internal fun playerControlAvailability(
     if (state.audioTracks.isNotEmpty()) add(PlayerControlAction.AUDIO)
     if (state.subtitleTracks.isNotEmpty() || state.addonSubtitles.isNotEmpty()) add(PlayerControlAction.SUBTITLES)
     // While ExoPlayer tunnels, the aspect button switches the video window between Fit and Fill.
-    val exoTunnelFitFill = state.tunnelingEnabled && state.internalPlayerEngine != InternalPlayerEngine.MVP_PLAYER
-    if ((!state.tunnelingEnabled && !appliedTunneling) || exoTunnelFitFill) add(PlayerControlAction.ASPECT)
+    val exoTunnelFitFill = state.tunnelingApplied && state.internalPlayerEngine != InternalPlayerEngine.MVP_PLAYER
+    if ((!state.tunnelingApplied && !appliedTunneling) || exoTunnelFitFill) add(PlayerControlAction.ASPECT)
     if (reportButtonSwitchedOn(state.playbackIssueReportsEnabled, reportsAvailable) &&
         !state.playbackIssueReportStatus.isReportBusyOrDone) add(PlayerControlAction.REPORT)
 }

@@ -2,6 +2,7 @@ package com.nuvio.tv.ui.screens.player
 
 import android.graphics.Rect
 import android.graphics.RectF
+import android.os.Build
 import android.view.SurfaceView
 import android.view.TextureView
 import android.view.View
@@ -9,6 +10,7 @@ import android.view.ViewGroup
 import androidx.annotation.StringRes
 import androidx.media3.ui.PlayerView
 import com.nuvio.tv.R
+import com.nuvio.tv.core.performance.DeviceProfile
 import kotlin.math.roundToInt
 
 enum class AspectMode(@StringRes val labelResId: Int) {
@@ -21,11 +23,18 @@ enum class AspectMode(@StringRes val labelResId: Int) {
     HORIZONTAL_STRETCH(R.string.player_aspect_fit_width)
 }
 
+/**
+ * The mode the Exo surface gets. Every mode but Fit scales the video view, so tunneled playback,
+ * and HDR video where [hdrScaleAllowed] is false, fall back to Fit. The chosen mode stays saved;
+ * while HDR is locked to Fit, [aspectModeToggle] does not cycle it.
+ */
 internal fun aspectModeAppliedToExoSurface(
     tunnelingEnabled: Boolean,
-    aspectMode: AspectMode
+    aspectMode: AspectMode,
+    hdrVideo: Boolean = false,
+    hdrScaleAllowed: Boolean = true
 ): AspectMode {
-    return if (tunnelingEnabled) AspectMode.ORIGINAL else aspectMode
+    return if (tunnelingEnabled || hdrFitLocked(hdrVideo, hdrScaleAllowed)) AspectMode.ORIGINAL else aspectMode
 }
 
 // Zoom, crop, stretch and a filled tunnelled surface cover the black bars the letterbox band is measured from.
@@ -35,6 +44,36 @@ internal fun letterboxBandVisible(
     aspectMode: AspectMode
 ): Boolean = !(tunnelingEnabled && tunneledSurfaceFill) &&
     aspectModeAppliedToExoSurface(tunnelingEnabled, aspectMode) == AspectMode.ORIGINAL
+
+/** HDR video on a box where [hdrViewScaleAllowed] is false always shows Fit on the Exo surface. */
+internal fun hdrFitLocked(hdrVideo: Boolean, hdrScaleAllowed: Boolean): Boolean = hdrVideo && !hdrScaleAllowed
+
+/** What one press of the aspect toggle does: the next mode, its label, and whether to save it. */
+internal data class AspectModeToggle(
+    val mode: AspectMode,
+    @StringRes val labelResId: Int,
+    val cycles: Boolean
+)
+
+/**
+ * While HDR is locked to Fit, a press shows "Fit (HDR)" and keeps [current] unsaved and unchanged,
+ * so the saved mode applies again on SDR video. Otherwise the mode cycles as usual.
+ */
+internal fun aspectModeToggle(current: AspectMode, hdrVideo: Boolean, hdrScaleAllowed: Boolean): AspectModeToggle =
+    if (hdrFitLocked(hdrVideo, hdrScaleAllowed)) {
+        AspectModeToggle(current, R.string.player_aspect_fit_hdr, cycles = false)
+    } else {
+        val next = nextAspectMode(current)
+        AspectModeToggle(next, next.labelResId, cycles = true)
+    }
+
+/**
+ * Whether HDR video may use a view-scaling aspect mode: not on Nvidia by default (a scaled HDR
+ * layer may leave the hardware overlay for GPU composition), debug.nuvio.hdr_zoom=1/0 allows or
+ * blocks it on any box.
+ */
+internal fun hdrViewScaleAllowed(switch: Boolean?, manufacturer: String? = Build.MANUFACTURER): Boolean =
+    switch ?: !DeviceProfile.isNvidia(manufacturer)
 
 internal fun nextAspectMode(current: AspectMode): AspectMode {
     val modes = AspectMode.entries

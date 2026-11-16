@@ -172,7 +172,7 @@ internal fun PlayerCustomControls(
     }
     val gap = if (band != null && band >= 64.dp && rowHeight > 0 &&
         state.resizeMode == androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT &&
-        letterboxBandVisible(state.tunnelingEnabled, state.tunneledSurfaceFill, state.aspectMode)) {
+        letterboxBandVisible(state.tunnelingApplied, state.tunneledSurfaceFill, state.aspectMode)) {
         (band - with(density) { rowHeight.toDp() } - bottomPadding).coerceAtLeast(8.dp)
     } else 8.dp
     val panelVisible = state.showStreamInfoOverlay || state.showEpisodesPanel || state.showChaptersPanel ||
