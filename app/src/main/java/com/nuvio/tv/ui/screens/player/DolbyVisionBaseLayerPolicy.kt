@@ -203,6 +203,34 @@ object DolbyVisionBaseLayerPolicy {
         val dvheSt: Boolean     // P8
     )
 
+    /** System.nanoTime() of the last failed enumeration, or null. */
+    @Volatile
+    private var lastQueryFailureNanos: Long? = null
+
+    private const val QUERY_FAILURE_RETRY_NANOS = 30_000_000_000L
+
+    /** Whether a failed enumeration at [failedAtNanos] is recent enough to skip a new query. */
+    internal fun isQueryFailureFresh(nowNanos: Long, failedAtNanos: Long?): Boolean =
+        failedAtNanos != null && nowNanos - failedAtNanos < QUERY_FAILURE_RETRY_NANOS
+
+        // Only a successful enumeration is cached for good: a transient failure must not pin
+        // all-false. A failure is held for 30 s so main-thread callers (stats HUD ticks) do not
+        // enumerate the codec list again on every call.
+        if (isQueryFailureFresh(System.nanoTime(), lastQueryFailureNanos)) return NO_DV_DECODER
+        val fresh = queryDvDecoderProfileSupport()
+        if (fresh == null) {
+            lastQueryFailureNanos = System.nanoTime()
+            return NO_DV_DECODER
+        }
+        lastQueryFailureNanos = null
+    /**
+     * Whether any decoder lists video/dolby-vision, from a codec list already read (no query).
+     * Null when it has not been read yet or the read failed.
+     */
+    fun hasDolbyVisionDecoder(): Boolean? = cachedDecoderProfiles?.decoderNames?.isNotEmpty()
+
+        // The Amlogic dual-layer port (native FEL) decodes Dolby Vision outside MediaCodecList.
+        if (name.startsWith(com.nuvio.tv.core.player.amlfel.AmlDvFelVideoRenderer.DECODER_NAME)) return true
     /**
      * Enumerates the platform's decoders and reports which DV profiles they advertise.
      * Returns all-false on any error or pre-N devices.

@@ -1160,6 +1160,8 @@ class PlayerRuntimeController(
     internal var currentVideoTrackIsLikelyVc1: Boolean = false
     internal var currentVideoTrackMimeType: String? = null
     internal var currentVideoTrackCodecs: String? = null
+    // Video MediaCodec queueing asked of the last ExoPlayer build (HUD); null before one.
+    internal var videoCodecQueueingRequested: VideoCodecQueueing? = null
     // Negotiated audio output path, from onAudioTrackInitialized.
     // e.g. "TrueHD -> Passthrough (TrueHD, 48 kHz, 8ch)" / "DTS-HD -> PCM decode".
     internal var currentAudioPathDescription: String? = null

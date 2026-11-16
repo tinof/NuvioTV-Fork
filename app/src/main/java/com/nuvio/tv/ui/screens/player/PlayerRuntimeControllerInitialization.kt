@@ -2,6 +2,9 @@ package com.nuvio.tv.ui.screens.player
 
 import com.nuvio.tv.core.build.IssueReports
 import com.nuvio.tv.core.util.TtffTrace
+import com.nuvio.tv.core.util.DebugSwitches
+import com.nuvio.tv.core.performance.DeviceProfile
+import com.nuvio.tv.core.player.DecodeOrderTimestamps
 import com.nuvio.tv.core.logging.diagnosticStreamUrl
 import com.nuvio.tv.core.logging.redactedUrlForLog
 import com.nuvio.tv.ui.screens.player.audiosync.AudioSyncTaps
@@ -43,6 +46,7 @@ import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
 import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer
 import com.nuvio.tv.ui.screens.player.iec.IecPassthroughAudioSink
+import androidx.media3.exoplayer.mediacodec.DefaultMediaCodecAdapterFactory
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
@@ -617,6 +621,13 @@ internal fun PlayerRuntimeController.initializePlayer(
             runCatching { deviceLocalPlayerPreferences.tunnelFrameReportDecoders.first() }
                 .getOrNull()?.let { PlayerTunnelAvSyncPolicy.frameReportDecoders.addAll(it) }
             if (initializationGeneration != playbackRecoveryGate.generation) return@launch
+            // Seeded from what this build asks the track selector for, so a tunnelled start keeps the
+            // tunnel surface layout from frame 0; onTracksChanged corrects it to the player's answer.
+            val tunnelingRequested = playerSettings.effectiveTunnelingEnabled &&
+                !tunnelingBlockedByUsbAudio &&
+                effectiveInternalPlayerEngine != InternalPlayerEngine.MVP_PLAYER &&
+                !safeAudioForcedStreamUrls.contains(url) &&
+                !tunnelingDisabledStreamUrls.contains(url)
             _uiState.update {
                 it.copy(
                     internalPlayerEngine = effectiveInternalPlayerEngine,
@@ -626,7 +637,8 @@ internal fun PlayerRuntimeController.initializePlayer(
                     tunneledSurfaceFill = tunneledSurfaceFill,
                     playbackIssueReportsEnabled = IssueReports.available && playerSettings.playbackIssueReportsEnabled,
                     tunnelingEnabled = tunnelingActive &&
-                            effectiveInternalPlayerEngine != InternalPlayerEngine.MVP_PLAYER
+                            effectiveInternalPlayerEngine != InternalPlayerEngine.MVP_PLAYER,
+                    tunnelingApplied = tunnelingRequested
                 )
             }
 
@@ -1164,6 +1176,9 @@ internal fun PlayerRuntimeController.initializePlayer(
             }
             requestedLibassRenderMode = playerSettings.effectiveLibassRenderMode
             // ── Track Selector Setup ──
+            // Read once per build: the selector runs on the playback thread for every reselection.
+            // Set below once the codec selector exists; selection runs only after the player is built.
+            var tunnelPredictionCodecSelector: MediaCodecSelector? = null
             val adaptiveTrackSelectionFactory = AdaptiveTrackSelection.Factory(
                 ADAPTIVE_QUALITY_INCREASE_MIN_DURATION_MS,
                 AdaptiveTrackSelection.DEFAULT_MAX_DURATION_FOR_QUALITY_DECREASE_MS,
@@ -1190,12 +1205,25 @@ internal fun PlayerRuntimeController.initializePlayer(
                         passthroughPolicy = currentAudioPassthroughPolicy,
                         audioSink = playbackSpeedAwareAudioSink
                     )
+                    demoteVideoTunnelingWhereFramesNeedTheApp(
+                        mappedTrackInfo,
+                        rendererFormatSupports,
+                        dropDolbyVisionTunneling = dvTunnelDropped
+                    )
                     demoteAudioTunnelingWhereItCannotBeClocked(
                         mappedTrackInfo,
                         rendererFormatSupports,
                         ffmpegRendererName = ffmpegAudioRenderer?.name,
                         audioSink = playbackSpeedAwareAudioSink,
-                        deadClockAudioClasses = PlayerTunnelAvSyncPolicy.deadAudioClasses
+                        deadClockAudioClasses = PlayerTunnelAvSyncPolicy.deadAudioClasses,
+                        tunnelVideoDecoderNames = if (PlayerTunnelAvSyncPolicy.deadAudioClasses.isEmpty()) {
+                            null
+                        } else {
+                            predictTunnelVideoDecoderNames(
+                                mappedTrackInfo,
+                                rendererFormatSupports,
+                            )
+                        },
                     )
                     if (isHls) {
                         for (rendererIndex in 0 until mappedTrackInfo.rendererCount) {
@@ -1384,6 +1412,8 @@ internal fun PlayerRuntimeController.initializePlayer(
                         effectiveDv7Mode == Dv7HandlingMode.STRIP_DV
             }
             com.nuvio.tv.core.player.dvmkv.DolbyVisionCompatibility.setHdr10BaseLayerModeActive(isHdr10BaseLayerModeActive)
+            com.nuvio.tv.core.player.dvmkv.DolbyVisionCompatibility.setDolbyVisionDecoderPresent(
+            )
             isMapDv7ToHevcActiveForCurrentPlayback = mapDv7ToHevcEnabled
             // Key this off the effective mode, not the AUTO policy
             // result. dv7AutoResult is null in every manual mode, so gating on it
@@ -1396,6 +1426,7 @@ internal fun PlayerRuntimeController.initializePlayer(
             val codecSelector = createDolbyVisionFallbackCodecSelector(
                 convertToDv81Active = convertToDv81Active
             )
+            tunnelPredictionCodecSelector = codecSelector
             scope.launch(kotlinx.coroutines.Dispatchers.Default) { softwareOnlyDecoderNames }
             val preferFfmpegAudioActive = preferFfmpegAudioStreamUrls.contains(url)
             // Bluetooth media sink (A2DP / LE Audio): Media3 only advertises PCM. Do not attempt
@@ -1535,6 +1566,12 @@ internal fun PlayerRuntimeController.initializePlayer(
                         "mimes=${deniedTranscodeMimes.joinToString(",")}"
                 )
             }
+            val videoQueueing = videoCodecQueueing(
+                switch = DebugSwitches.flag("debug.nuvio.async_codec"),
+                manufacturer = Build.MANUFACTURER,
+                sdkInt = Build.VERSION.SDK_INT
+            )
+            videoCodecQueueingRequested = videoQueueing
             val nativeSelectionOwner = Any()
             val videoCodecClose = com.nuvio.tv.core.player.VideoCodecClose()
             currentVideoCodecClose = videoCodecClose
@@ -1582,6 +1619,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                 initialForcePcm = hasTriedAudioPcmFallback || isBluetoothAudioOutput,
                 vendorUnstablePts = am9SystemProperty("debug.nuvio.aml_unstable_pts") == "1",
                 forceSoftwareAv1 = am9SystemProperty("debug.nuvio.sw_av1") == "1",
+                videoCodecQueueing = videoQueueing,
                 mapDv7ToHevc = mapDv7ToHevcEnabled,
                 onPlaybackSpeedAwareAudioSinkCreated = { playbackSpeedAwareAudioSink = it },
                 onAudioDiagnosticEvent = { line ->
@@ -1992,6 +2030,10 @@ internal fun PlayerRuntimeController.initializePlayer(
                     keepsDeferredOpenFor(currentFilename ?: currentStreamUrl)
                 if (!deferOpen) scheduleStartupWatchdog()
                 val isTunneledPlayback = isTunnelingActiveForCurrentPlayback
+                val realTunnelFirstFrameSwitch = PlayerTunnelAvSyncPolicy.realFirstFrameSwitchOn(
+                    DebugSwitches.flag("debug.nuvio.tunnel_real_first_frame"),
+                    Build.MANUFACTURER
+                )
                 // Hold playWhenReady=false through prepare() so audio does not race ahead
                 // while the video decoder is still opening. The first STATE_READY primes the
                 // pipeline (ColdStartPrime); synchronized play() begins in onRenderedFirstFrame().
@@ -2202,7 +2244,15 @@ internal fun PlayerRuntimeController.initializePlayer(
                             // The preference only requests tunneling: track selection enables it only when the
                             // selected renderers support it (not the AM9 native FEL renderer, safe-audio mode
                             // turns it off). The synthetic-first-frame start below is only for real tunneling.
-                            val tunneledNow = isTunneledPlayback && this@apply.isTunnelingEnabled
+                            val tunneledNow = isTunneledPlayback && this@apply.isTunnelingEnabled &&
+                                !PlayerTunnelAvSyncPolicy.waitsForRealFirstFrame(
+                                    switchOn = realTunnelFirstFrameSwitch,
+                                    frameReportKey = PlayerTunnelAvSyncPolicy.frameReportKey(
+                                        Build.FINGERPRINT,
+                                        playbackAnalyticsDiagnostics.hudSample().videoDecoderName
+                                    ),
+                                    reportDecoders = PlayerTunnelAvSyncPolicy.frameReportDecoders
+                                )
                             val readyTransition = PlayerStartupPlaybackPolicy.onStateReady(
                                 PlayerStartupPlaybackPolicy.ReadyState(
                                     shouldEnforceAutoplayOnFirstReady = shouldEnforceAutoplayOnFirstReady,
@@ -2390,6 +2440,9 @@ internal fun PlayerRuntimeController.initializePlayer(
                     }
 
                     override fun onTracksChanged(tracks: Tracks) {
+                        val tunnelingApplied = this@apply.isTunnelingEnabled
+                        if (_uiState.value.tunnelingApplied != tunnelingApplied) {
+                        }
                         updateAvailableTracks(tracks)
                     }
 
@@ -3753,6 +3806,50 @@ internal fun videoExtensionRendererMode(extensionRendererMode: Int): Int =
         extensionRendererMode
     }
 
+/** How the video decoder's MediaCodec queues buffers. */
+internal enum class VideoCodecQueueing {
+    /** DefaultMediaCodecAdapterFactory.forceEnableAsynchronous(). */
+    FORCE_ASYNC,
+    /** DefaultMediaCodecAdapterFactory.forceDisableAsynchronous(). */
+    FORCE_SYNC,
+    /** Media3's own choice: async from API 31 (and on Fire TV from API 28), sync below. */
+    DEFAULT
+}
+
+/**
+ * MediaCodec queueing for the video decoder. Media3 turns async on by itself only from
+ * API 31, so Android 11 Shields are forced async; debug.nuvio.async_codec=1/0 forces it
+ * either way for an A/B, and every other box keeps Media3's default.
+ */
+internal fun videoCodecQueueing(switch: Boolean?, manufacturer: String?, sdkInt: Int): VideoCodecQueueing =
+    when (switch) {
+        true -> VideoCodecQueueing.FORCE_ASYNC
+        false -> VideoCodecQueueing.FORCE_SYNC
+        null -> if (DeviceProfile.isNvidia(manufacturer) && sdkInt < 31) {
+            VideoCodecQueueing.FORCE_ASYNC
+        } else {
+            VideoCodecQueueing.DEFAULT
+        }
+    }
+
+/**
+ * Stats HUD text for [mode]. Media3's default is async from API 31, and on Fire TV from API 28
+ * (Amazon manufacturer stands in for its Fire TV feature check).
+ */
+internal fun videoCodecQueueingLabel(
+    mode: VideoCodecQueueing,
+    sdkInt: Int,
+    manufacturer: String? = Build.MANUFACTURER
+): String = when (mode) {
+    VideoCodecQueueing.FORCE_ASYNC -> "async (forced)"
+    VideoCodecQueueing.FORCE_SYNC -> "sync (forced)"
+    VideoCodecQueueing.DEFAULT -> when {
+        DeviceProfile.isAmazon(manufacturer) && sdkInt >= 28 -> "default (async)"
+        sdkInt >= 31 -> "default (async on API 31+)"
+        else -> "default (sync)"
+    }
+}
+
 private class SubtitleOffsetRenderersFactory(
     context: Context,
     private val subtitleDelayUsProvider: () -> Long,
@@ -3784,6 +3881,7 @@ private class SubtitleOffsetRenderersFactory(
     private val nativeMelEnabled: Boolean = true,
     private val vendorUnstablePts: Boolean = false,
     private val forceSoftwareAv1: Boolean = false,
+    private val videoCodecQueueing: VideoCodecQueueing = VideoCodecQueueing.DEFAULT,
     private val mapDv7ToHevc: Boolean = false,
     private val playbackSpeedProvider: () -> Float,
     private val initialForcePcm: Boolean = false,
@@ -3843,13 +3941,23 @@ private class SubtitleOffsetRenderersFactory(
                 createSoftwareAv1Renderer(allowedVideoJoiningTimeMs, eventHandler, eventListener, hardware)
             )
         }
+        // Video only: audio keeps the shared factory and its default queueing mode.
+        val videoCodecAdapterFactory = when (videoCodecQueueing) {
+            VideoCodecQueueing.FORCE_ASYNC -> DefaultMediaCodecAdapterFactory(context).forceEnableAsynchronous()
+            VideoCodecQueueing.FORCE_SYNC -> DefaultMediaCodecAdapterFactory(context).forceDisableAsynchronous()
+            VideoCodecQueueing.DEFAULT -> getCodecAdapterFactory()
+        }.let { forced ->
+            // Upstream releases a leaving player's video codec in the background (31e0fa1a8); forced queueing keeps that.
+            if (videoCodecQueueing == VideoCodecQueueing.DEFAULT) forced
+            else com.nuvio.tv.core.player.LeavingScreenCodecAdapterFactory(forced, videoCodecClose)
+        }
         // Decode-order time repair (AVI, VC-1, XviD/DivX): replace ONLY the platform MediaCodec
         // video renderer with the repairing subclass; extension renderers (VP9/AV1) and their
         // ordering pass through untouched.
         for (vc1RestampRenderer in vc1RestampTmp) {
             if (vc1RestampRenderer::class.java == MediaCodecVideoRenderer::class.java) {
                 val vc1RestampBuilder = MediaCodecVideoRenderer.Builder(context)
-                    .setCodecAdapterFactory(getCodecAdapterFactory())
+                    .setCodecAdapterFactory(videoCodecAdapterFactory)
                     .setMediaCodecSelector(mediaCodecSelector)
                     .setAllowedJoiningTimeMs(allowedVideoJoiningTimeMs)
                     .setEnableDecoderFallback(enableDecoderFallback)
@@ -4588,7 +4696,9 @@ private fun demoteAudioTunnelingWhereItCannotBeClocked(
     rendererFormatSupports: Array<out Array<out IntArray>>,
     ffmpegRendererName: String?,
     audioSink: PlaybackSpeedAwareAudioSink?,
-    deadClockAudioClasses: Set<String>
+    deadClockAudioClasses: Set<String>,
+    tunnelVideoDecoderNames: Set<String>?,
+    hbrTunnelAllowed: Boolean
 ) {
     for (rendererIndex in 0 until mappedTrackInfo.rendererCount) {
         if (mappedTrackInfo.getRendererType(rendererIndex) != C.TRACK_TYPE_AUDIO) continue
@@ -4602,16 +4712,13 @@ private fun demoteAudioTunnelingWhereItCannotBeClocked(
                 val format = group.getFormat(trackIndex)
                 val reason = when {
                     isFfmpegRenderer ->
-                        if (deadClockAudioClasses.contains(PlaybackSpeedAwareAudioSink.TUNNEL_AUDIO_CLASS_PCM)) {
                             "dead-tunnel-clock"
                         } else {
                             null
                         }
                     audioSink == null -> null
                     audioSink.demandsNonTunnelledVideo(format) -> "iec-hbr"
-                    audioSink.hbrDemandsNonTunnelledVideo(format) -> "hbr-format"
                     deadClockAudioClasses.isNotEmpty() &&
-                        deadClockAudioClasses.contains(audioSink.tunnelAudioClass(format)) -> "dead-tunnel-clock"
                     else -> null
                 } ?: continue
                 val current = supports[groupIndex][trackIndex]
@@ -4634,6 +4741,102 @@ private fun demoteAudioTunnelingWhereItCannotBeClocked(
             }
         }
     }
+}
+
+/**
+ * Why a video track must not be tunnelled, or null. Decode-order streams need
+ * [DecodeOrderPtsVideoRenderer] to fix output times, and a tunnelled decoder never hands
+ */
+internal fun videoTunnelDemotionReason(
+    sampleMimeType: String?,
+    containerMimeType: String?,
+    codecs: String?,
+    dropDolbyVisionTunneling: Boolean
+): String? = when {
+    DecodeOrderTimestamps.maxReorderFramesFor(sampleMimeType, containerMimeType) != null -> "decode-order"
+    dropDolbyVisionTunneling && (sampleMimeType == MimeTypes.VIDEO_DOLBY_VISION ||
+        codecs?.trim()?.lowercase()?.startsWith("dv") == true) -> "dolby-vision"
+    else -> null
+}
+
+/**
+ * Media3 tunnels only when the selected video track reports tunneling support (it reads its own
+ * parameters for the tunneling switch, not the ones passed to selectAllTracks), so clearing the
+ * bit is what keeps such a track untunnelled.
+ */
+private fun demoteVideoTunnelingWhereFramesNeedTheApp(
+    mappedTrackInfo: androidx.media3.exoplayer.trackselection.MappingTrackSelector.MappedTrackInfo,
+    rendererFormatSupports: Array<out Array<out IntArray>>,
+    dropDolbyVisionTunneling: Boolean
+) {
+    for (rendererIndex in 0 until mappedTrackInfo.rendererCount) {
+        if (mappedTrackInfo.getRendererType(rendererIndex) != C.TRACK_TYPE_VIDEO) continue
+        val trackGroups = mappedTrackInfo.getTrackGroups(rendererIndex)
+        val supports = rendererFormatSupports[rendererIndex]
+        for (groupIndex in 0 until trackGroups.length) {
+            val group = trackGroups[groupIndex]
+            for (trackIndex in 0 until group.length) {
+                val format = group.getFormat(trackIndex)
+                val reason = videoTunnelDemotionReason(
+                    format.sampleMimeType,
+                    format.containerMimeType,
+                    format.codecs,
+                    dropDolbyVisionTunneling
+                ) ?: continue
+                val current = supports[groupIndex][trackIndex]
+                if (RendererCapabilities.getTunnelingSupport(current) ==
+                    RendererCapabilities.TUNNELING_NOT_SUPPORTED
+                ) {
+                    continue
+                }
+                Log.d(
+                    "NuvioTrackSelector",
+                    "Video tunnelling cleared for mime=${format.sampleMimeType} reason=$reason"
+                )
+                supports[groupIndex][trackIndex] = RendererCapabilities.create(
+                    RendererCapabilities.getFormatSupport(current),
+                    RendererCapabilities.getAdaptiveSupport(current),
+                    RendererCapabilities.TUNNELING_NOT_SUPPORTED,
+                    RendererCapabilities.getHardwareAccelerationSupport(current),
+                    RendererCapabilities.getDecoderSupport(current)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * The decoders a tunnelled video track may get: every tunneling decoder the selector lists for
+ * the first playable video track's mime (for Dolby Vision also the HEVC and AVC ones, which
+ * Media3 uses on a display without DV). Media3 re-sorts and can fall back, so any of them may
+ * be the one in a ledger key. Null when the query fails; the stall ledger then treats every
+ * entry of a sound type as a match.
+ */
+private fun predictTunnelVideoDecoderNames(
+    mappedTrackInfo: androidx.media3.exoplayer.trackselection.MappingTrackSelector.MappedTrackInfo,
+    rendererFormatSupports: Array<out Array<out IntArray>>,
+): Set<String>? {
+    codecSelector ?: return null
+    for (rendererIndex in 0 until mappedTrackInfo.rendererCount) {
+        if (mappedTrackInfo.getRendererType(rendererIndex) != C.TRACK_TYPE_VIDEO) continue
+        val trackGroups = mappedTrackInfo.getTrackGroups(rendererIndex)
+        val supports = rendererFormatSupports[rendererIndex]
+        for (groupIndex in 0 until trackGroups.length) {
+            val group = trackGroups[groupIndex]
+            for (trackIndex in 0 until group.length) {
+                if (RendererCapabilities.getFormatSupport(supports[groupIndex][trackIndex]) != C.FORMAT_HANDLED) continue
+                val format = group.getFormat(trackIndex)
+                val mime = format.sampleMimeType ?: continue
+                val secure = format.drmInitData != null
+                return runCatching {
+                        .flatMap { candidateMime -> codecSelector.getDecoderInfos(candidateMime, secure, true) }
+                        .map { it.name }
+                        .toSet()
+                }.getOrNull()
+            }
+        }
+    }
+    return null
 }
 
 private fun isPassthroughAudioMime(mime: String): Boolean {

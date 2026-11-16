@@ -940,7 +940,7 @@ internal fun PlayerRuntimeController.submitPlaybackIssueReport(choices: Playback
                     "tvArcSoundbar=${currentPlayerSettingsForReport.surroundTvArcSoundbar} " +
                     "iecActive=${playbackSpeedAwareAudioSink?.isIecHbrActive()} " +
                     "forceOptical=${currentPlayerSettingsForReport.forceOpticalPassthrough} " +
-                    "tunnelingEffective=${state.tunnelingEnabled}"
+                    "tunnelingEffective=${state.tunnelingApplied}"
             )
         )
     }
@@ -1070,7 +1070,7 @@ private fun PlayerRuntimeController.buildPlaybackIssuePlaybackSettingsInput(): P
         audioOutputChannels = settings.audioOutputChannels.settingValue,
         maintainOriginalAudioOnDownmix = settings.maintainOriginalAudioOnDownmix,
         tunnelingEnabled = settings.tunnelingEnabled,
-        tunnelingEffective = state.tunnelingEnabled,
+        tunnelingEffective = state.tunnelingApplied,
         forceOpticalPassthrough = settings.forceOpticalPassthrough,
         skipSilence = settings.skipSilence,
         audioAmplificationDb = settings.audioAmplificationDb,
@@ -2994,7 +2994,7 @@ fun PlayerRuntimeController.onEvent(
         }
         PlayerEvent.OnToggleAspectRatio -> {
             val state = _uiState.value
-            if (state.tunnelingEnabled) {
+            if (state.tunnelingApplied) {
                 val fill = !state.tunneledSurfaceFill
                 val label = PlayerDisplayModeUtils.resizeModeLabel(
                     PlayerDisplayModeUtils.exoSurfaceResizeMode(
@@ -3016,6 +3016,25 @@ fun PlayerRuntimeController.onEvent(
                 }
                 scope.launch {
                     deviceLocalPlayerPreferences.setTunneledSurfaceFill(fill)
+                }
+                hideAspectRatioIndicatorJob?.cancel()
+                hideAspectRatioIndicatorJob = scope.launch {
+                    delay(1500)
+                    _uiState.update { it.copy(showAspectRatioIndicator = false) }
+                }
+                return
+            }
+            // Only the Exo surface locks HDR to Fit; mpv applies every mode.
+            val hdrToggle = aspectModeToggle(
+                current = state.aspectMode,
+                hdrVideo = state.isHdrVideo && state.internalPlayerEngine != InternalPlayerEngine.MVP_PLAYER,
+                hdrScaleAllowed = hdrViewScaleAllowed(com.nuvio.tv.core.util.DebugSwitches.flag("debug.nuvio.hdr_zoom"))
+            )
+            if (!hdrToggle.cycles) {
+                val label = context.getString(hdrToggle.labelResId)
+                Log.d(PlayerRuntimeController.TAG, "Aspect toggle ignored: HDR video is locked to Fit ($label)")
+                _uiState.update {
+                    it.copy(showAspectRatioIndicator = true, aspectRatioIndicatorText = label)
                 }
                 hideAspectRatioIndicatorJob?.cancel()
                 hideAspectRatioIndicatorJob = scope.launch {

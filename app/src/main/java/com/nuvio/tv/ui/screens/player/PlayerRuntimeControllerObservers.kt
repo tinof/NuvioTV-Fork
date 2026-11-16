@@ -460,6 +460,8 @@ internal fun PlayerRuntimeController.observeSubtitleSettings() {
                     tunnelingEnabled = settings.effectiveTunnelingEnabled &&
                             !tunnelingBlockedByUsbAudio &&
                             resolvedInternalPlayerEngine != InternalPlayerEngine.MVP_PLAYER,
+                    tunnelingApplied = state.tunnelingApplied &&
+                            resolvedInternalPlayerEngine != InternalPlayerEngine.MVP_PLAYER,
                     persistAudioAmplification = settings.persistAudioAmplification,
                     audioAmplificationDb = resolvedAudioAmplificationDb,
                     centerMixLevelDb = resolvedCenterMixLevelDb
@@ -1446,8 +1448,17 @@ internal fun PlayerRuntimeController.maybeScheduleFirstFrameWatchdog() {
                 retryCurrentStreamWithDv7Mode1Fallback(currentPosition)
             }
             PlayerFirstFrameCodecRecoveryPolicy.RecoveryAction.FailVc1Unsupported -> {
-                val exoError = livePlayer.playerError ?: return@launch
-                handleVc1PlaybackFailure(errorMessage = exoError.toDisplayMessage(context))
+                // VC-1 that is READY but never draws: MPV's software decoder plays it.
+                if (!isInBackground && isExoPlayerActiveForFormatFallback &&
+                    switchToMpvForUnsupportedFormat("vc1-no-first-frame")
+                ) {
+                    return@launch
+                }
+                // Without a player error this stream would otherwise sit on a black screen with no message.
+                handleVc1PlaybackFailure(
+                    errorMessage = livePlayer.playerError?.toDisplayMessage(context)
+                        ?: context.getString(com.nuvio.tv.R.string.player_error_startup_video_track_unsupported)
+                )
             }
             PlayerFirstFrameCodecRecoveryPolicy.RecoveryAction.None -> Unit
         }
@@ -1553,10 +1564,15 @@ internal fun PlayerRuntimeController.maybeScheduleTunnelAvSyncWatchdog() {
                             )
                         }
                         if (audioClass != null && remembered) {
-                            PlayerTunnelAvSyncPolicy.deadAudioClasses.add(audioClass)
+                            // Keyed by the video decoder too: another decoder on the same box can keep the clock.
+                            val ledgerKey = PlayerTunnelAvSyncPolicy.ledgerKey(
+                                audioClass,
+                                playbackAnalyticsDiagnostics.hudSample().videoDecoderName
+                            )
+                            PlayerTunnelAvSyncPolicy.deadAudioClasses.add(ledgerKey)
                             val signature = tunnelDeadClockSignature
                             if (signature != null && positionMs == firstReadyPositionMs) {
-                                pendingDeadClockMemo = audioClass to signature
+                                pendingDeadClockMemo = ledgerKey to signature
                             }
                         }
                         Log.w(

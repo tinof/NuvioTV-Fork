@@ -1,6 +1,8 @@
 package com.nuvio.tv.ui.screens.player
 
+import android.os.Build
 import androidx.media3.common.MimeTypes
+import com.nuvio.tv.core.performance.DeviceProfile
 import com.nuvio.tv.core.player.SurroundFormatResolver
 
 internal object PlayerTunnelAvSyncPolicy {
@@ -43,6 +45,33 @@ internal object PlayerTunnelAvSyncPolicy {
         seededSignature = null
     }
 
+    private const val LEDGER_DECODER_SEPARATOR = '@'
+
+    /** Stall ledger entry: the sound type, plus the video decoder it stalled with when known. */
+    fun ledgerKey(audioClass: String, decoderName: String?): String =
+        if (decoderName.isNullOrBlank()) audioClass else "$audioClass$LEDGER_DECODER_SEPARATOR$decoderName"
+
+    /**
+     * Whether the ledger rules out tunneling for this sound type with any of [decoderNames], the
+     * decoders Media3 may pick for the video track. Entries saved before keys named a decoder,
+     * and an unknown (null or empty) candidate set, match every entry of the sound type.
+     */
+    fun ledgerMatches(entries: Collection<String>, audioClass: String, decoderNames: Collection<String>?): Boolean =
+        entries.any { entry ->
+            val entryClass = entry.substringBefore(LEDGER_DECODER_SEPARATOR)
+            val entryDecoder = entry.substringAfter(LEDGER_DECODER_SEPARATOR, "")
+            entryClass == audioClass &&
+                (entryDecoder.isEmpty() || decoderNames.isNullOrEmpty() || entryDecoder in decoderNames)
+        }
+
+    /**
+     * Mimes whose tunneling decoders Media3 may use for a [sampleMimeType] track. A Dolby Vision
+     */
+            listOf(MimeTypes.VIDEO_DOLBY_VISION, MimeTypes.VIDEO_H265, MimeTypes.VIDEO_H264)
+        } else {
+            listOf(sampleMimeType)
+        }
+
     private val CLASS_LABELS: List<Pair<String, String>> = listOf(
         MimeTypes.AUDIO_AC3 to "AC-3",
         MimeTypes.AUDIO_E_AC3 to "E-AC-3",
@@ -61,7 +90,7 @@ internal object PlayerTunnelAvSyncPolicy {
 
     /** Readable names for dead-clock classes, known formats first, PCM last. */
     fun memoLabels(classes: Collection<String>): List<String> {
-        val present = classes.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        val present = classes.map { it.substringBefore(LEDGER_DECODER_SEPARATOR).trim() }.filter { it.isNotEmpty() }.toSet()
         val known = CLASS_LABELS.filter { (mime, _) -> mime in present }.map { it.second }
         val knownMimes = CLASS_LABELS.map { it.first }.toSet()
         val other = present
@@ -81,6 +110,21 @@ internal object PlayerTunnelAvSyncPolicy {
 
     fun frameReportKey(fingerprint: String, decoderName: String?): String? =
         decoderName?.takeIf { it.isNotBlank() }?.let { "$fingerprint|$it" }
+
+    /**
+     * Whether a tunnelled start may wait for the real first frame: on by default on Nvidia,
+     * debug.nuvio.tunnel_real_first_frame=1/0 forces it either way. [waitsForRealFirstFrame]
+     * still requires a decoder seen reporting tunnelled frames.
+     */
+    fun realFirstFrameSwitchOn(switch: Boolean?, manufacturer: String? = Build.MANUFACTURER): Boolean =
+        switch ?: DeviceProfile.isNvidia(manufacturer)
+
+    /**
+     * With [realFirstFrameSwitchOn], a decoder known to report tunnelled frames starts
+     * through the real first-frame callback instead of the synthetic start at READY.
+     */
+    fun waitsForRealFirstFrame(switchOn: Boolean, frameReportKey: String?, reportDecoders: Set<String>): Boolean =
+        switchOn && frameReportKey != null && frameReportKey in reportDecoders
 
     /** One sample's share of untunnelled playback: seeks and stalls add nothing. */
     fun memoAdvanceMs(previousPositionMs: Long, positionMs: Long, intervalMs: Long): Long {

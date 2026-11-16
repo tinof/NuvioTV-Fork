@@ -623,6 +623,16 @@ class PlayerViewModel @Inject constructor(
         }
 
         hud.videoDecoderName?.let { rows += StatsRow("Decoder", it) }
+        controller.videoCodecQueueingRequested?.let { queueing ->
+            rows += StatsRow(
+                "Video codec queue (requested)",
+                videoCodecQueueingLabel(
+                    queueing,
+                    android.os.Build.VERSION.SDK_INT,
+                    android.os.Build.MANUFACTURER
+                )
+            )
+        }
 
         val videoPresentation = sampleVideoPresentation()
         val tunnelled = videoPresentation.isTunnelled
