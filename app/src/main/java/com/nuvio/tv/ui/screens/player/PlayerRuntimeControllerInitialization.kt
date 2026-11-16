@@ -2569,6 +2569,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                                 "userPaused=$userPausedManually"
                         )
                         _uiState.update { it.copy(isPlaying = isPlaying) }
+                        onPlaybackStartedIsPlaying(isPlaying)
                         if (isPlaying) {
                             userPausedManually = false
                             dropPausedThumbnail()
@@ -3623,7 +3624,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                         if (_exoPlayer !== this@apply) return
                         sinkErrorLimiter.line(
                             SystemClock.elapsedRealtime(),
-                            com.nuvio.tv.core.report.PlaybackOutputLines.sinkError(audioSinkError)
+                            com.nuvio.tv.core.report.PlaybackOutputLines.sinkError(lastSeekWallMs = lastSeekWallMs, error = audioSinkError)
                         )?.let { com.nuvio.tv.core.report.PlaybackRecorder.event(com.nuvio.tv.core.report.RecorderEvent.AUDIO_OUTPUT, it) }
                         playbackRecoveryGate.noteAudioSinkError(SystemClock.elapsedRealtime())
                         if (audioSinkError is androidx.media3.exoplayer.audio.AudioSink.WriteException && audioSinkError.isRecoverable) {
@@ -3939,6 +3940,7 @@ internal fun PlayerRuntimeController.resetLoadingOverlayForNewStream() {
         progress = null
     )
     hasRenderedFirstFrame = false
+    playbackStartedStage.arm()
     playerSession.streamStarting()
     tunneledFirstFrameAssumed = false
     endDetectionArmed = false
@@ -4321,7 +4323,8 @@ private class SubtitleOffsetRenderersFactory(
         val reducedStartThresholdFrames = runCatching {
             android.provider.Settings.Global.getString(context.contentResolver, "nuvio_reduced_start_threshold")
         }.getOrNull()?.trim()?.toIntOrNull() ?: defaultStartThresholdFrames
-        if (reducedStartThresholdFrames > 0) {
+        startThresholdLogLine(Build.VERSION.SDK_INT, reducedStartThresholdFrames)?.let {
+            Log.w(PlayerRuntimeController.TAG, it)
         }
         var speedAwareSink: PlaybackSpeedAwareAudioSink? = null
         val smallBox = BufferSizing.isSmallBox(NuvioExoPlayerPerformanceHelper.getDevicePhysicalRamBytes(context))
@@ -5336,6 +5339,7 @@ private fun PlayerRuntimeController.recordFirstFrameDiagnostics(
             "host=${currentStreamUrl.safeHost()} engine=$currentInternalPlayerEngine"
     playbackAnalyticsDiagnostics.recordRawEventLine(playbackStartupLine)
     TtffTrace.mirror(playbackStartupLine)
+    onPlaybackStartedFirstFrame()
     val rpuDrops = DolbyVisionConversionStats.getRpuDropCount()
     val rpusByMode = DolbyVisionConversionStats.getRpusConvertedByModeLabel()
     if (conversionMode != null || rpusByMode != null || rpuDrops > 0L) {
