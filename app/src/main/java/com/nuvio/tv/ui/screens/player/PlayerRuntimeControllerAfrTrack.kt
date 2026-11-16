@@ -358,10 +358,12 @@ internal fun PlayerRuntimeController.maybeRunTrackFormatAfr(rawFps: Float, forma
                 // before the switch removes the live-track teardown entirely.
                 // Skip under an already-audio-disabled stream (don't fight the
                 // existing state machine) and under tunneling (the tunnel
-                // clock is the audio track).
-                if (needsSwitch && !isAudioDisabledForCurrentPlayback && !playerSettings.effectiveTunnelingEnabled) {
+                // clock is the audio track). The player's applied state, not the
+                // preference: track selection can turn tunneling off for a stream.
+                if (needsSwitch && !isAudioDisabledForCurrentPlayback) {
                     audioQuiesced = withContext(Dispatchers.Main) {
                         if (afrTrackGeneration != startGeneration) return@withContext false
+                        if (_exoPlayer?.isTunnelingEnabled == true) return@withContext false
                         _exoPlayer?.let { p ->
                             p.trackSelectionParameters = p.trackSelectionParameters
                                 .buildUpon()
@@ -371,7 +373,7 @@ internal fun PlayerRuntimeController.maybeRunTrackFormatAfr(rawFps: Float, forma
                         afrAudioQuiesced = true
                         true
                     }
-                    switchStartElapsedMs = android.os.SystemClock.elapsedRealtime()
+                    if (audioQuiesced) switchStartElapsedMs = android.os.SystemClock.elapsedRealtime()
                 }
 
                 val result = FrameRateUtils.matchFrameRateAndWait(
