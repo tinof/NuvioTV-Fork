@@ -41,6 +41,17 @@ db/
 backups/
 .supabase_db.env
 scripts/*
+!scripts/shield_measure.py
+!scripts/shield_frame_gaps.py
+!scripts/shield_snapshot.sh
+!scripts/shield_restore.sh
+!scripts/shield_build_install.sh
+!scripts/shield_cloud_build.py
+!scripts/shield_cloud_setup.py
+!scripts/cloud-build/
+!scripts/stop_kotlin_lsp.sh
+!scripts/build_rpu_builder.sh
+!scripts/ci_unit_tests.sh
 !scripts/generate-release-notes.sh
 !scripts/generate_release_notes.py
 !scripts/release_notes/
@@ -48,6 +59,8 @@ scripts/*
 !scripts/release-metadata.sh
 !scripts/release_beta.py
 !scripts/verify_native_apk.py
+!scripts/rpu_dump_to_bin.py
+!scripts/rpu_l1_compare.py
 !scripts/tests/
 !scripts/tests/*.py
 /supabase
@@ -61,6 +74,17 @@ local-assets/supporter-profile-backgrounds/
 logs
 AGENTS.md
 /PR.md
-docs/
+/docs/*
+!/docs/ROADMAP_LOG.md
+!/docs/dv-conversion/
+!/docs/aac-to-dts/
 status-page/
 sentry.properties
+
+# Local build log of scripts/shield_build_install.sh
+/.local/
+
+# Cargo output of native/rpu_builder, and the library scripts/build_rpu_builder.sh copies for Gradle
+/native/rpu_builder/target/
+/app/src/main/jniLibs/arm64-v8a/libnuvio_rpu.so
+/app/src/main/jniLibs/arm64-v8a/libnuvio_rpu.so.stamp
