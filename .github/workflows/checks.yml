@@ -1,0 +1,225 @@
+name: Checks
+
+# Fork-only. Since 2026-10-22 the fork builds no APK or AAR on GitHub: binaries are built locally
+# (scripts/shield_build_install.sh, ffmpeg-decoder-downmix/README.md). CI checks the code only and
+# uploads nothing but test reports.
+#
+# head has no check at all. That is why this file has no paths-ignore: the job runs and skips its
+# steps. A failed detection leaves the output empty, so the full suite runs.
+#
+# A dispatch on a sync/* branch is the gate of an upstream sync (/upstream-sync step 7). It takes the
+# upstream SHA the candidate is rebased onto, runs the same tests there, and the compare job fails
+# on a new failure or on an incomplete run. Upstream's own failures do not block, so on such a
+# dispatch the test step itself never fails the run: the compare job decides.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      upstream_sha:
+        description: Full SHA of the upstream commit a sync/* candidate is rebased onto
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit-tests:
+    name: Unit tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          # A pull request checks out a merge commit: depth 2 holds its base as the first parent.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+
+      - name: Detect a docs-only change
+        id: changes
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        # The detector and its contract come from the base commit, so a pull request cannot widen its
+        # own gate-skip. That does not cover this file: a pull_request run uses the pull request's copy.
+        # The tar file replaces a pipe: the default shell has no pipefail. A base without the skill or
+        # the command fails here, which is how the first rollout reaches the full suite.
+        run: |
+          skill=.claude/skills/upstream-sync
+          git archive --output="$RUNNER_TEMP/base.tar" HEAD^1 "$skill"
+          tar -xf "$RUNNER_TEMP/base.tar" -C "$RUNNER_TEMP"
+          python3 -I "$RUNNER_TEMP/$skill/scripts/sync.py" gate-skip HEAD^1 HEAD >> "$GITHUB_OUTPUT"
+
+      - name: Set up Java
+        if: steps.changes.outputs.skip != 'true'
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Empty local properties
+        if: steps.changes.outputs.skip != 'true'
+        # The tests need no credentials; the build reads these files when they exist.
+        run: touch local.properties local.dev.properties
+
+      - name: Run all unit tests
+        if: steps.changes.outputs.skip != 'true'
+        continue-on-error: ${{ github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/sync/') }}
+        # A full run takes about 20 minutes. A test JVM out of heap crawls until GitHub's 6 h limit;
+        # a step timeout ends it sooner and still uploads what the run wrote.
+        timeout-minutes: 60
+        run: scripts/ci_unit_tests.sh gate-results
+
+      - name: Upload unit test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: unit-test-results
+          path: gate-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  baseline:
+    name: Upstream baseline
+    if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/sync/')
+    runs-on: ubuntu-latest
+    outputs:
+      cached: ${{ steps.cached.outputs.cache-hit }}
+
+    steps:
+      - name: Require the upstream SHA
+        env:
+          UPSTREAM_SHA: ${{ inputs.upstream_sha }}
+        run: |
+          [[ "$UPSTREAM_SHA" =~ ^[0-9a-f]{40}$ ]] || {
+            echo "::error::a sync/* dispatch needs upstream_sha, the full SHA of its upstream base"; exit 1; }
+
+      - name: Restore the baseline of this upstream SHA
+        id: cached
+        uses: actions/cache/restore@v6
+        with:
+          path: baseline-results
+          key: upstream-baseline-v1-${{ inputs.upstream_sha }}
+
+      - name: Checkout the upstream commit
+        if: steps.cached.outputs.cache-hit != 'true'
+        uses: actions/checkout@v6
+        with:
+          # In this repository because it is an ancestor of the pushed candidate.
+          ref: ${{ inputs.upstream_sha }}
+
+      - name: Checkout the runner script
+        # Upstream's tree does not have it. After the upstream checkout, which cleans the workspace.
+        if: steps.cached.outputs.cache-hit != 'true'
+        uses: actions/checkout@v6
+        with:
+          path: gate
+          sparse-checkout: scripts
+
+      - name: Set up Java
+        if: steps.cached.outputs.cache-hit != 'true'
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Empty local properties
+        if: steps.cached.outputs.cache-hit != 'true'
+        run: touch local.properties local.dev.properties
+
+      - name: Give upstream's tests the candidate's heap
+        if: steps.cached.outputs.cache-hit != 'true'
+        # Upstream's tree sets no maxHeapSize, so its test JVM gets Gradle's 512 MB. Its suite outgrew
+        # that on 2026-11-18 (OutOfMemoryError, then a crawl into the 6 h limit). The candidate's tests
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/nuvio-test-heap.gradle <<'EOF'
+          allprojects {
+              tasks.withType(Test).configureEach {
+                  doFirst { logger.lifecycle("test heap: " + maxHeapSize) }
+              }
+          }
+          EOF
+
+      - name: Run all unit tests on upstream
+        if: steps.cached.outputs.cache-hit != 'true'
+        continue-on-error: true
+        timeout-minutes: 60
+        run: gate/scripts/ci_unit_tests.sh baseline-results
+
+      - name: Upload baseline test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: baseline-test-results
+          path: baseline-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  compare:
+    name: Compare with upstream
+    needs: [unit-tests, baseline]
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/sync/') }}
+    runs-on: ubuntu-latest
+    env:
+      SYNC: python3 -I .claude/skills/upstream-sync/scripts/sync.py
+      UPSTREAM_SHA: ${{ inputs.upstream_sha }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          # History only, for the ancestor check.
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Download the candidate's results
+        # A missing artifact is the compare step's verdict, with the reason it prints.
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: unit-test-results
+          path: gate-results
+
+      - name: Download the baseline's results
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: baseline-test-results
+          path: baseline-results
+
+      - name: Check the baseline is complete
+        id: complete
+        continue-on-error: true
+        run: $SYNC results-complete baseline-results --sha "$UPSTREAM_SHA"
+
+      - name: Keep the baseline for a rerun
+        # Here, because only this job can tell a complete run from a crashed one. A cache entry is
+        # visible to this branch and the default branch, so a new sync branch misses it once.
+        if: steps.complete.outcome == 'success' && needs.baseline.outputs.cached != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: baseline-results
+          key: upstream-baseline-v1-${{ inputs.upstream_sha }}
+
+      - name: Check the candidate is built on that baseline
+        run: |
+          git merge-base --is-ancestor "$UPSTREAM_SHA" "$GITHUB_SHA" || {
+            echo "::error::$UPSTREAM_SHA is not an ancestor of $GITHUB_SHA, so it is not this candidate's base"; exit 1; }
+
+      - name: Compare the results
+        # No pipe here: this exit code is the gate, and the default shell has no pipefail.
+        run: |
+          code=0
+          $SYNC compare-results --baseline baseline-results --baseline-sha "$UPSTREAM_SHA" \
+            --candidate gate-results --candidate-sha "$GITHUB_SHA" > compare.txt || code=$?
+          cat compare.txt
+          cat compare.txt >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"
