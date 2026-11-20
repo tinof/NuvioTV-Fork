@@ -313,6 +313,21 @@ class ThumbnailCopyDebridTest {
         val torbox = "https://api.torbox.app/v1/api"
         val ledger = ConnectionLedger.app
         val before = ledger.inFlight(torbox)
+        // The slot is taken on another thread, and when that is done before the caller's thread has parked, the call
+        // goes on without waiting: it can then run to its end with no counted request left to cancel. Such a try
+        // proves nothing and is made again.
+        val end = System.nanoTime() + 20_000_000_000L
+        var tries = 0
+        while (System.nanoTime() < end) {
+            tries++
+            if (cancelledWhileCounted(torbox, ledger, before)) return
+            Thread.sleep(20)
+        }
+        throw AssertionError("in $tries tries the call never waited with its request counted")
+    }
+
+    /** False when the call ended before it could be cancelled with its request counted. */
+    private fun cancelledWhileCounted(torbox: String, ledger: ConnectionLedger, before: Int): Boolean {
         val thread = Executors.newSingleThreadExecutor()
         try {
             val held = CountDownLatch(1)
@@ -326,15 +341,23 @@ class ThumbnailCopyDebridTest {
             // Queued behind the call's start: the caller's thread is busy when the counted slot comes back.
             thread.execute {
                 blocked.countDown()
-                resume.await()
+                runCatching { resume.await() }
             }
             held.countDown()
             assertTrue(blocked.await(5, TimeUnit.SECONDS))
-            assertTrue(waitFor { ledger.inFlight(torbox) == before + 1 })
+            var counted = false
+            assertTrue(
+                "in flight ${ledger.inFlight(torbox)}, before $before, call ended ${job.isCompleted}",
+                waitFor {
+                    counted = ledger.inFlight(torbox) == before + 1
+                    counted || job.isCompleted
+                }
+            )
             job.cancel()
             resume.countDown()
             runBlocking { job.join() }
             assertTrue(waitFor { ledger.inFlight(torbox) == before })
+            return counted
         } finally {
             thread.shutdownNow()
         }
