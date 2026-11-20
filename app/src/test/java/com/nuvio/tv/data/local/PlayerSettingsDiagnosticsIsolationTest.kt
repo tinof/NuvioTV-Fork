@@ -13,6 +13,7 @@ import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -146,6 +147,9 @@ class PlayerSettingsDiagnosticsIsolationTest {
             assertEquals(2, playerSettingsEmissions.size)
             assertEquals(100, playerSettingsEmissions[0].subtitleStyle.size)
             assertEquals(135, playerSettingsEmissions[1].subtitleStyle.size)
+
+            // The other collector must have seen the subtitle size too: a StateFlow drops what a slow one misses.
+            withTimeout(5_000) { while (useLibassEmissions.size < 2) delay(5) }
 
             // Now flip useLibass (off by default in this app) and verify only initial + subtitleSize + useLibass
             harness.dataStore.setUseLibass(true)

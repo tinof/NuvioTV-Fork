@@ -22,6 +22,7 @@ import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -318,14 +319,20 @@ class TraktLibraryServiceDiskCacheTest {
     @Test
     fun `disconnect clears memory state and the stored snapshot for the profile`() = runBlocking {
         val store = newStore()
+        val cleared = AtomicBoolean(false)
         val service = createService(
             store = store,
-            watchlistShows = { Response.success(listOf(showItem("tt0000001", "Show"))) }
+            watchlistShows = {
+                // observeAllItems below starts a refresh; answered at once, it can refill the list before it is read.
+                if (cleared.get()) awaitCancellation()
+                Response.success(listOf(showItem("tt0000001", "Show")))
+            }
         )
 
         waitUntil { store.read(1) != null }
         assertNotNull(store.read(1))
 
+        cleared.set(true)
         service.clearCurrentProfile()
 
         assertNull(store.read(1))

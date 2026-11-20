@@ -65,8 +65,11 @@ jobs:
 
       - name: Empty local properties
         if: steps.changes.outputs.skip != 'true'
-        # The tests need no credentials; the build reads these files when they exist.
-        run: touch local.properties local.dev.properties
+        # The tests need no credentials; the build reads these files when they exist. Upstream's Trakt
+        # tests only need a client id that is not blank.
+        run: |
+          echo 'TRAKT_CLIENT_ID=ci-placeholder' > local.properties
+          touch local.dev.properties
 
       - name: Run all unit tests
         if: steps.changes.outputs.skip != 'true'
@@ -132,17 +135,22 @@ jobs:
 
       - name: Empty local properties
         if: steps.cached.outputs.cache-hit != 'true'
-        run: touch local.properties local.dev.properties
+        run: |
+          echo 'TRAKT_CLIENT_ID=ci-placeholder' > local.properties
+          touch local.dev.properties
 
       - name: Give upstream's tests the candidate's heap
         if: steps.cached.outputs.cache-hit != 'true'
         # Upstream's tree sets no maxHeapSize, so its test JVM gets Gradle's 512 MB. Its suite outgrew
         # that on 2026-11-18 (OutOfMemoryError, then a crawl into the 6 h limit). The candidate's tests
+        # run with 2 GB (app/build.gradle.kts), so both sides run on the same heap. 1 GB was too little
+        # for the two BufferMemoryKeeperTest cases that hold 1000 MB of buffer.
         run: |
           mkdir -p ~/.gradle/init.d
           cat > ~/.gradle/init.d/nuvio-test-heap.gradle <<'EOF'
           allprojects {
               tasks.withType(Test).configureEach {
+                  maxHeapSize = "2g"
                   doFirst { logger.lifecycle("test heap: " + maxHeapSize) }
               }
           }
