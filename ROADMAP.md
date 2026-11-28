@@ -90,6 +90,7 @@ Newest first. One line per step. The full text is in [`docs/ROADMAP_LOG.md`](doc
 
 | Date | Step | Items | Where |
 |------|------|-------|-------|
+| 2026-11-28 | M1.3 closed: the cloud benchmark build of this branch installs beside the daily test build and passes all five M1 UI journeys on the Shield. | M1 | [log](docs/ROADMAP_LOG.md), PR #103 |
 | 2026-11-26 | R2.3 closed: upstream's Frame Rate Matching "On - start only" already keeps the content frame rate after playback and is saved per profile, so the fork adds no setting (owner). | R2 | [log](docs/ROADMAP_LOG.md), PR #102 |
 | 2026-11-25 | Q5.8 closed: the Dolby Vision UHD remux that filled the Java heap on 2026-11-17 kept it at 171–218 MB for 10 minutes on HEAD, without and with the frame-gap capture; the cause is not named, and the 2026-11-18 sync is the likely fix. | Q5 | [log](docs/ROADMAP_LOG.md), PR #100 |
 | 2026-11-20 | M1.5 closed: `shield_measure.py ui` compares a screencap after each journey with the start and stops when a journey ends elsewhere, so a Home that does not fit a journey is refused instead of measured wrongly. | M1 | [log](docs/ROADMAP_LOG.md), PR #98 |
@@ -570,15 +571,13 @@ the mode restore on every new player and HDR10 as Dolby Vision from a manifest a
 
 ### M1: measurement protocol and baselines
 
-- **Status:** Open. M1.1, M1.2 and M1.5 are done (`scripts/shield_measure.py` and its end check, see the
-  [log](docs/ROADMAP_LOG.md)); the benchmark build (M1.3) and the baselines (M1.4) are open.
+- **Status:** Open. M1.1, M1.2, M1.3 and M1.5 are done (`scripts/shield_measure.py`, its end check and the
+  benchmark build, see the [log](docs/ROADMAP_LOG.md)); the baselines (M1.4) are open.
 - `scripts/perf_baseline.py` compiles the target (`:90`), and the macrobenchmark accepts only the v2 test
   packages (`NuvioNavigationBenchmark.kt:28`) at about 60 Hz (`:39-43`). Neither fits the daily apps or a
   24/25 Hz UI.
-- [M1.3][desk] Build the `benchmark` variant of this branch for the UI journeys (`:app:assembleFullBenchmark`;
-  minified, shrunk, with the baseline profile, signed with the debug key). It installs as its own app with the
-  `.debug` suffix and needs one login. Gate: the APK installs on the Shield and passes the M1 dry run. Needs:
-  M1.2.
+- On a fresh sign-in, Home keeps changing and the journeys move its layout on their first passes: M1.4
+  repeats throwaway `--journey all` passes until one exits 0 before it takes UI numbers (log, 2026-11-28).
 - [M1.4][device][new-build] Baselines on the same journeys: UI for this branch's `benchmark` build and the
   upstream `com.nuvio.tv.test` release build; playback for the CI debug build of this branch and the upstream
   app. Record the build type of each. Gate: both tables in the log. Needs: M1.2, M1.1, M1.3.
