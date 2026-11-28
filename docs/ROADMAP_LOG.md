@@ -10,7 +10,7 @@ from the second. Line numbers are as of commit 8db45982c.
 From 2026-10-16, roadmap steps carry stable IDs (`<item>.<n>`, for example `R2.1`), and entries from then
 on name the step ID and the PR.
 
-## 2026-11-28: M1.3 benchmark build passes the M1 dry run
+## 2026-11-28: M1.3 Build the benchmark variant for the UI journeys (PR #103)
 
 - [M1.3][desk] Build the `benchmark` variant of this branch for the UI journeys (`:app:assembleFullBenchmark`;
   minified, shrunk, with the baseline profile, signed with the debug key). It installs as its own app with the
@@ -48,6 +48,7 @@ on name the step ID and the PR.
   first visit, and its first card swapped after the return from details). Before M1.4 takes UI numbers,
   repeat throwaway `--journey all` passes until one exits 0, with focus on the first Continue watching
   card and the TV on the Shield's input. These numbers are a dry run, not the M1.4 baseline.
+- **Resolution:** closed; the benchmark build of HEAD passed the M1 dry run on the Shield, and M1.4 can start.
 
 ## 2026-11-26: R2.3 Keep the content frame rate after playback (PR #102)
 
