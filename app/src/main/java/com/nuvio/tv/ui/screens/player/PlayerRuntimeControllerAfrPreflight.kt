@@ -149,7 +149,7 @@ internal suspend fun PlayerRuntimeController.runAfrCachePreflightIfEnabled(
     if (isStale()) return
 
     if (result != null) {
-        val switchedDisplayMode = initialDisplayModeId != null &&
+        val switchedDisplayMode = result.restoreLanded || initialDisplayModeId != null &&
             initialDisplayModeId != result.appliedMode.modeId
         mpvDelayStartAfterAfrSwitch = switchedDisplayMode
         exoDelayStartAfterAfrSwitch = switchedDisplayMode
@@ -260,7 +260,7 @@ internal suspend fun PlayerRuntimeController.runAfrPreflightIfEnabled(
             if (isStale()) return
 
             if (result != null) {
-                val switchedDisplayMode = initialDisplayModeId != null &&
+                val switchedDisplayMode = result.restoreLanded || initialDisplayModeId != null &&
                     initialDisplayModeId != result.appliedMode.modeId
                 mpvDelayStartAfterAfrSwitch = switchedDisplayMode
                 exoDelayStartAfterAfrSwitch = switchedDisplayMode
@@ -396,7 +396,7 @@ internal suspend fun PlayerRuntimeController.runAfrPreflightIfEnabled(
         if (isStale()) return
 
         if (result != null) {
-            val switchedDisplayMode = initialDisplayModeId != null &&
+            val switchedDisplayMode = result.restoreLanded || initialDisplayModeId != null &&
                 initialDisplayModeId != result.appliedMode.modeId
             mpvDelayStartAfterAfrSwitch = switchedDisplayMode
             exoDelayStartAfterAfrSwitch = switchedDisplayMode

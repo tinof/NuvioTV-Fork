@@ -53,7 +53,9 @@ object FrameRateUtils {
     private const val TIMESTAMP_REORDER_MARGIN = 16
 
     data class DisplayModeSwitchResult(
-        val appliedMode: Display.Mode
+        val appliedMode: Display.Mode,
+        /** The switch-back of the last playback reached the display while this call waited for it. */
+        val restoreLanded: Boolean = false
     )
 
     private var originalModeId: Int? = null
@@ -62,18 +64,22 @@ object FrameRateUtils {
     @Volatile var lastRequest: AfrRequest? = null
         private set
 
-    // Switch-back after Stop (scheduleRestoreOriginalDisplayMode). Main thread only.
+    // Switch-back after Stop (scheduleRestoreOriginalDisplayMode). Written on Main.
     //  - restoreToken: bumped when a new player attaches (cancelPendingRestore)
     //    and when a playback plans a mode, so a delayed restore posted under an
     //    older token stands down and originalModeId keeps the UI mode for the
     //    next restore.
     //  - restoreRequestedModeId: the mode a restore last asked the window for.
     //    A playback that starts before the display gets there records it as the
-    //    original, not the content mode the display is still leaving.
+    //    original, not the content mode the display is still leaving. Until the
+    //    display gets there, a new playback waits for it before planning
+    //    (AfrRestoreWait).
+    //  - restoreRequestedAtElapsed: when that restore was asked for.
     private const val RESTORE_DELAY_NVIDIA_MS = 750
     private const val RESTORE_DELAY_MAX_MS = 5_000
-    private var restoreToken = 0
-    private var restoreRequestedModeId: Int? = null
+    @Volatile private var restoreToken = 0
+    @Volatile private var restoreRequestedModeId: Int? = null
+    @Volatile private var restoreRequestedAtElapsed = 0L
 
     private const val FRAME_RATE_CACHE_SIZE = 64
     private val frameRateCache = object : LinkedHashMap<String, FrameRateDetection>(FRAME_RATE_CACHE_SIZE, 0.75f, true) {
@@ -700,6 +706,8 @@ object FrameRateUtils {
         if (frameRate < MIN_AFR_SWITCH_FPS) return false
         return runCatching {
             val display = activity.window?.decorView?.display ?: return null
+            // matchFrameRateAndWait waits for this switch-back first: a mode change either way.
+            if (restoreInFlight(activity.window, display) != null) return true
             val activeSpec = display.mode.toSpec()
             val choice = planDisplayMode(
                 modes = display.supportedModes.map { it.toSpec() },
@@ -743,12 +751,14 @@ object FrameRateUtils {
         // The Display the switch was requested on, for the poll below.
         var switchDisplay: Display? = null
         var switchRequestedAtMs = 0L
+        var restoreLanded = false
         val switchPlan = withContext(Dispatchers.Main) {
             // A new playback owns the display mode now: a switch-back still pending
             // from the last one must not land in the middle of it.
             restoreToken++
             val window = activity.window ?: return@withContext null
             val display = window.decorView.display ?: return@withContext null
+            restoreLanded = awaitRestoreInFlight(activity, window, display) ?: return@withContext null
             val activeMode = display.mode
             fromHz = activeMode.refreshRate
             fromModeId = activeMode.modeId
@@ -896,7 +906,7 @@ object FrameRateUtils {
             lastSwitchStableAtElapsed = android.os.SystemClock.elapsedRealtime()
             DisplayRefreshMeter.measure(stableMode.refreshRate, seamless, fromHz = fromHz)
             markRequest(expectedMode.modeId, AfrRequest.REACHED)
-            return DisplayModeSwitchResult(stableMode)
+            return DisplayModeSwitchResult(restoreLanded = restoreLanded, appliedMode = stableMode)
         }
 
         lastSwitchStableAtElapsed = android.os.SystemClock.elapsedRealtime()
@@ -910,7 +920,7 @@ object FrameRateUtils {
             "timed_out lastHz=${fallbackMode.refreshRate}"
         )
         markRequest(expectedMode.modeId, AfrRequest.TIMED_OUT)
-        return DisplayModeSwitchResult(fallbackMode)
+        return DisplayModeSwitchResult(restoreLanded = restoreLanded, appliedMode = fallbackMode)
     }
 
     /** Log parsers match the "Display mode switch stabilized at" prefix; keep it as is. */
@@ -1041,6 +1051,64 @@ object FrameRateUtils {
     /** True while no new player or switch-back has superseded [token]. Main thread. */
     internal fun isRestoreCurrent(token: Int): Boolean = token == restoreToken
 
+    /** The mode an issued switch-back still waits for on [display]; see [AfrRestoreWait.pendingModeId]. Main. */
+    private fun restoreInFlight(window: android.view.Window?, display: Display): Int? =
+        AfrRestoreWait.pendingModeId(
+            restoreModeId = restoreRequestedModeId,
+            windowModeId = window?.attributes?.preferredDisplayModeId ?: 0,
+            displayModeId = display.mode.modeId,
+            issuedAtElapsed = restoreRequestedAtElapsed,
+            nowElapsed = android.os.SystemClock.elapsedRealtime()
+        )
+
+    /** How long a playback planned now could wait for the switch-back; 0 when none is on its way. Main. */
+    fun pendingRestoreWaitMs(activity: Activity): Long {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return 0L
+        val window = activity.window ?: return 0L
+        val display = window.decorView.display ?: return 0L
+        if (restoreInFlight(window, display) == null) return 0L
+        return AfrRestoreWait.remainingMs(restoreRequestedAtElapsed, android.os.SystemClock.elapsedRealtime())
+    }
+
+    /**
+     * Called on Main from the plan block of [matchFrameRateAndWait], after it took the display over. Waits off
+     * the main thread for a switch-back that the display has not reached yet (B1). Null: stand down. True: the
+     * switch-back landed, a mode change the caller's settle hold must cover; the switch stamps are set for it.
+     * False: nothing was on its way, or the wait timed out; plan against the display as it is.
+     */
+    private suspend fun awaitRestoreInFlight(activity: Activity, window: android.view.Window, display: Display): Boolean? {
+        val modeId = restoreInFlight(window, display) ?: return false
+        val token = restoreToken
+        val issuedAt = restoreRequestedAtElapsed
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        val outcome = withContext(Dispatchers.IO) {
+            AfrRestoreWait.await(
+                modeId = modeId,
+                deadlineElapsed = issuedAt + AfrRestoreWait.TIMEOUT_MS,
+                readModeId = { runCatching { display.mode.modeId }.getOrNull() },
+                stoodDown = { activity.isDestroyed || restoreToken != token || restoreRequestedModeId != modeId },
+                nowElapsed = { android.os.SystemClock.elapsedRealtime() }
+            )
+        }
+        val now = android.os.SystemClock.elapsedRealtime()
+        val landed = AfrRestoreWait.conclude(outcome, stillOwner = restoreToken == token && !activity.isDestroyed)
+        val word = when (landed) {
+            null -> "stood_down"
+            true -> "reached"
+            false -> "timed_out"
+        }
+        Log.i(TAG, "AFR: waited ${now - startedAt}ms for the switch-back to modeId=$modeId: $word")
+        com.nuvio.tv.core.report.PlaybackRecorder.event(
+            com.nuvio.tv.core.report.RecorderEvent.DISPLAY_MODE,
+            "restore_wait $word ms=${now - startedAt}"
+        )
+        if (landed == true) {
+            lastSwitchRequestedAtElapsed = issuedAt
+            lastSwitchStableAtElapsed = now
+        }
+        return landed
+    }
+
     /** Elapsed-realtime of the last display mode request, for the settle wait. 0 before any. */
     @Volatile var lastSwitchRequestedAtElapsed: Long = 0L
         private set
@@ -1133,6 +1201,7 @@ object FrameRateUtils {
                 layoutParams.preferredDisplayModeId = targetModeId
                 window.attributes = layoutParams
                 restoreRequestedModeId = targetModeId
+                restoreRequestedAtElapsed = android.os.SystemClock.elapsedRealtime()
                 originalModeId = null
                 true
             }

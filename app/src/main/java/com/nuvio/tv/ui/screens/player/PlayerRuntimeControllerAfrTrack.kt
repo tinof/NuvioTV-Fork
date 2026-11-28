@@ -28,6 +28,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 // (AfrSettle cap, from the settle floor) and a margin. Timer-released, so it cannot deadlock startup.
 // On Nvidia the settle wait counts from the stabilized switch, not the request, so it can start
 // late in the switch wait; the larger margin keeps the deadline from cutting it short (B5).
+// A switch-back of the last playback still on its way adds its remaining wait (AfrRestoreWait).
 private const val TRACK_AFR_SWITCH_WAIT_MS = 4_000L
 private const val TRACK_AFR_MARGIN_MS = 1_000L
 private const val TRACK_AFR_MARGIN_NVIDIA_MS = 2_000L
@@ -376,7 +377,7 @@ internal fun PlayerRuntimeController.maybeRunTrackFormatAfr(rawFps: Float, forma
     } ?: true
     val userDelayMs = (settingsNow?.afrSettleDelaySeconds ?: 0) * 1000L
     val settleFloorMs = trackAfrSettleHoldMs(DebugSwitches.int("debug.nuvio.afr_settle_ms"))
-    val deadlineMs = trackAfrDeadlineMs(userDelayMs, settleFloorMs)
+    val deadlineMs = trackAfrDeadlineMs(userDelayMs, settleFloorMs) + FrameRateUtils.pendingRestoreWaitMs(activity)
 
     trackAfrAttemptedForCurrentStream = true
     afrTrackSwitchInFlight = needsSwitch
@@ -492,7 +493,7 @@ internal fun PlayerRuntimeController.maybeRunTrackFormatAfr(rawFps: Float, forma
                 )
 
                 if (result != null) {
-                    val switchedDisplayMode = initialDisplayModeId != null &&
+                    val switchedDisplayMode = result.restoreLanded || initialDisplayModeId != null &&
                         initialDisplayModeId != result.appliedMode.modeId
                     _uiState.update {
                         it.copy(
