@@ -125,6 +125,17 @@ class FrameRateKodiRulesTest {
     }
 
     @Test
+    fun `a film planned from the content mode keeps it, from the UI mode it asks for it (B1)`() {
+        val content = uhd.first { it.modeId == 8 }
+        val ui = uhd.first { it.modeId == 1 }
+        val fromContent = FrameRateUtils.selectDisplayMode(uhd, content, film, null, null, resolutionMatchingEnabled = false)
+        val fromUi = FrameRateUtils.selectDisplayMode(uhd, ui, film, null, null, resolutionMatchingEnabled = false)
+        assertEquals(content.modeId, fromContent?.modeId)
+        assertEquals(content.modeId, fromUi?.modeId)
+        assertTrue(fromUi?.modeId != ui.modeId)
+    }
+
+    @Test
     fun `the card says how often a frame repeats, or calls a far rate judder`() {
         assertEquals(42, DisplayRefreshMeter.repeatEverySeconds(24f, film))
         assertEquals(17, DisplayRefreshMeter.repeatEverySeconds(60f, 60000f / 1001f))
