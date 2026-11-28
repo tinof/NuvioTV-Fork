@@ -90,6 +90,7 @@ Newest first. One line per step. The full text is in [`docs/ROADMAP_LOG.md`](doc
 
 | Date | Step | Items | Where |
 |------|------|-------|-------|
+| 2026-11-28 | Q2.1 closed: a start planned while the switch-back after Stop is still on its way waits up to 4 s for the display to reach it, so a quick re-entry at the same frame rate no longer keeps the UI rate. | Q2 | [log](docs/ROADMAP_LOG.md), PR #104 |
 | 2026-11-28 | M1.3 closed: the cloud benchmark build of this branch installs beside the daily test build and passes all five M1 UI journeys on the Shield. | M1 | [log](docs/ROADMAP_LOG.md), PR #103 |
 | 2026-11-26 | R2.3 closed: upstream's Frame Rate Matching "On - start only" already keeps the content frame rate after playback and is saved per profile, so the fork adds no setting (owner). | R2 | [log](docs/ROADMAP_LOG.md), PR #102 |
 | 2026-11-25 | Q5.8 closed: the Dolby Vision UHD remux that filled the Java heap on 2026-11-17 kept it at 171–218 MB for 10 minutes on HEAD, without and with the frame-gap capture; the cause is not named, and the 2026-11-18 sync is the likely fix. | Q5 | [log](docs/ROADMAP_LOG.md), PR #100 |
@@ -326,12 +327,9 @@ the mode restore on every new player and HDR10 as Dolby Vision from a manifest a
 
 ### Q2: AFR plan and settle correctness
 
-- **Status:** Partial. Q2.5, Q2.2, Q2.8 and Q2.3 are done on Nvidia: a 600 ms settle floor, HDR and tunnel
-  flags kept, exact 25/30 fps first, a 2 s track-AFR deadline margin ([log](docs/ROADMAP_LOG.md)). Open: Q2.1,
-  Q2.4, Q2.6, Q2.7. Findings B1, B4, D1, D5.
-- [Q2.1][desk] Before planning a mode, wait off the main thread, with a timeout, for an issued restore that
-  the display has not reached yet, so a quick re-entry does not keep the UI rate (B1,
-  `FrameRateUtils.kt:681`). Gate: unit test of the plan.
+- **Status:** Partial. Q2.5, Q2.2, Q2.8, Q2.3 and Q2.1 are done: settle floor, kept flags, exact rates first,
+  deadline margin, and a start waits for an in-flight switch-back ([log](docs/ROADMAP_LOG.md)). Open: Q2.4,
+  Q2.6, Q2.7. Findings B4, D1, D5.
 - [Q2.4][device][new-build] Re-entry: Stop a title whose rate differs from the UI mode, then start another of
   the same rate while the restore to the UI mode is issued but not yet reached. Gate: the new title plays at
   its own rate. Needs: Q2.1.

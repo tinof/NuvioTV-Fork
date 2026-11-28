@@ -10,6 +10,30 @@ from the second. Line numbers are as of commit 8db45982c.
 From 2026-10-16, roadmap steps carry stable IDs (`<item>.<n>`, for example `R2.1`), and entries from then
 on name the step ID and the PR.
 
+## 2026-11-28: Q2.1 Wait for an issued restore before planning a mode (PR #104)
+
+- [Q2.1][desk] Before planning a mode, wait off the main thread, with a timeout, for an issued restore that
+  the display has not reached yet, so a quick re-entry does not keep the UI rate (B1,
+  `FrameRateUtils.kt:681`). Gate: unit test of the plan.
+
+- **Change:** `AfrRestoreWait.kt` (new) holds the pure wait. `FrameRateUtils.matchFrameRateAndWait` calls it
+  from its plan block once it owns the display: while a switch-back is issued, the window still asks for it
+  and the display reports another mode, it polls the display on `Dispatchers.IO` (60 ms, two stable reads)
+  until the display gets there, then plans. `wouldSwitchDisplayMode` reports a switch while one is pending,
+  so track AFR holds and quiesces. A landed switch-back sets the switch stamps and `restoreLanded`, which the
+  track and preflight callers count as a mode change for the settle hold. The track deadline grows by the
+  remaining wait.
+- **Owner decisions (2026-11-28):** timeout 4 s from the switch-back's issue; on timeout plan as before (no
+  keep-branch re-pin, see b91144c7f); wait on every in-flight switch-back, not only when the plan keeps.
+  The owner waived the Gemini plan check (agy quota exhausted).
+- **Evidence:** `AfrRestoreWaitTest` (14 cases: pending truth table, timeout age, reached, flicker, timed out,
+  past deadline, unreadable display, stood down, cancelled, conclude) and a `FrameRateKodiRulesTest` case for
+  the B1 mechanism; `:app:testFullDebugUnitTest` 10,912 tests, 0 failures; CodeRabbit review LGTM; CI on PR #104.
+- **Known limit:** a start whose wait times out still keeps the UI rate and logs `restore_wait timed_out`.
+  Q2.4 checks the re-entry on the Shield; look for the `restore_wait` DISPLAY_MODE event and the
+  `AFR: waited … for the switch-back` line.
+- **Resolution:** B1 fixed in code; device confirmation is Q2.4.
+
 ## 2026-11-28: M1.3 Build the benchmark variant for the UI journeys (PR #103)
 
 - [M1.3][desk] Build the `benchmark` variant of this branch for the UI journeys (`:app:assembleFullBenchmark`;
