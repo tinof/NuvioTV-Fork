@@ -10,6 +10,45 @@ from the second. Line numbers are as of commit 8db45982c.
 From 2026-10-16, roadmap steps carry stable IDs (`<item>.<n>`, for example `R2.1`), and entries from then
 on name the step ID and the PR.
 
+## 2026-11-28: M1.3 benchmark build passes the M1 dry run
+
+- [M1.3][desk] Build the `benchmark` variant of this branch for the UI journeys (`:app:assembleFullBenchmark`;
+  minified, shrunk, with the baseline profile, signed with the debug key). It installs as its own app with the
+  `.debug` suffix and needs one login. Gate: the APK installs on the Shield and passes the M1 dry run. Needs:
+  M1.2.
+
+- **Build:** `com.nuvio.tv.test.shield.debug`, version `1.1.0-nt.10.shield`, from 1c4c63cad in the private
+  build repo (cloud run 46026060388, 2026-11-27). APK SHA-256 `f1bd3d8d…`, debug certificate `c22ec9…`, the same row in
+  `.local/shield-builds.tsv`. The APK carries `assets/dexopt/baseline.prof`, and the Shield reports
+  `status=speed-profile [reason=bg-dexopt]`. It is not debuggable, but `DetailEntryTrace` (gated on
+  `Log.isLoggable`) logged all nine stages on it.
+- **Evidence:** dry run in `~/shield-snapshots/20261128-1500-m1-3-dry-run-go/`. M2 snapshot first;
+  `shield_restore.sh` verdict clean (drift 0, owner 0). The owner signed in once. No Watchdog or
+  `flush_work`.
+- **Cold start** (`start --force-cold`): 1605 ms (`am start -W` TotalTime, COLD). It ran before the
+  sign-in, so it measured the sign-in screen, not Home.
+- **UI** (`ui --journey all --shots --details-trace`, one repeat, exit 0). Each end check is at most
+  0.01 % change from the start frame (limit 2 %).
+
+  | Journey | Frames | Janky % | p50 ms | p90 ms | p99 ms | JANK lines |
+  |---|---|---|---|---|---|---|
+  | home-row | 486 | 0.0 | 8 | 11 | 17 | 0 |
+  | rows-down | 180 | 0.0 | 8 | 11 | 18 | 0 |
+  | sidebar | 138 | 10.14 | 10 | 20 | 32 | 0 |
+  | details | 119 | 19.33 | 8 | 53 | 97 | 15 |
+  | settings | 89 | 17.98 | 10 | 42 | 350 | 9 |
+
+  The details journey logged all nine `NuvioDetails` stages; `controls_focus` came at 216 ms.
+- **Not run:** playback. M1.4 measures playback on the debug build of this branch, not on this one.
+- **For M1.4:** Home on a fresh sign-in kept changing for about 15 minutes. Account sync rebuilt and
+  reordered the Continue watching row, and the row below it kept adding cards, once scrolled half off
+  its start. Six runs were refused before one fitted: one while the TV had put the Shield into standby
+  over HDMI-CEC, five on the end check. A still screen is not enough: two refusals came after 90 s
+  without change, because the journeys moved the layout themselves (the row below re-aligned on its
+  first visit, and its first card swapped after the return from details). Before M1.4 takes UI numbers,
+  repeat throwaway `--journey all` passes until one exits 0, with focus on the first Continue watching
+  card and the TV on the Shield's input. These numbers are a dry run, not the M1.4 baseline.
+
 ## 2026-11-26: R2.3 Keep the content frame rate after playback (PR #102)
 
 - [R2.3][desk] User setting "Keep the content frame rate after playback", backed by `afr_restore_skip`,
