@@ -145,7 +145,7 @@ Log tags and lines worth filtering:
 | Tag or line | What it shows |
 |---|---|
 | `NuvioCodecs` | Every video decoder once per app start: hardware or software, tunneled, secure, DV profiles |
-| `FrameRateUtils` | Display mode switches: `Switching display mode`, `Display mode switch stabilized at`, `Restoring display mode after` |
+| `FrameRateUtils` | Display mode switches: `Switching display mode`, `Display mode switch stabilized at`, `Restoring display mode after`, `AFR: waited … for the switch-back` |
 | `PlayerViewModel` | `Track AFR settle complete:`, `Preflight AFR settle complete`, `BACK_BUFFER_RESOLVED: … lowRam=` |
 | `TTFF_STAGE` | `PLAYBACK_TUNNELING: requested=… applied=…` and the other start-up stages |
 | `ThumbMem` | Seek-thumbnail memory decisions (`strongBox=`, heap) |
