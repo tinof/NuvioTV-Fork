@@ -618,8 +618,8 @@ decode index among the track's AUs since the extractor's last start, seek or res
 gives the matcher `ticks` as its `pts` and `laced` (lace count above 1); the matcher keeps its own
 decode index into the manifest's table, and refuses laced video.
 
-**Shot-list provider (DV4.1).** Opt-in with `debug.nuvio.dv_manifest_url` (an HTTP or `file://`
-folder); unset, nothing is looked up. When the extractor is created, `ShotListManifests` reads the
+**Shot-list provider (DV4.1).** Opt-in with `debug.nuvio.dv_manifest_url` (an HTTP or `file://` folder) or the saved
+manifest folder (DV4.8); with neither, nothing is looked up. When the extractor is created, `ShotListManifests` reads the
 file's identity through the playback's own `DataSource` stack (one read from the start for the size and
 the head, one range read of the last MiB), hashes the `lookup_key` and fetches
 `<lookup_key>.dvmanifest.json` without the stream's headers. Track init waits for it at most
@@ -647,8 +647,8 @@ HDR10+ provider itself. On, `ShotListDvRpuSource` also serves 8.1:
   decision of 2026-11-18; the owner may override it). Its Format waits for the lookup: track init asks
   the provider before the formats are published, so every PQ track without HDR10+ in its hvcC waits up
   to `debug.nuvio.dv_manifest_wait_ms`. A manifest that exists took 458 to 733 ms (DV4.5, DV4.9 logs). A
-  missing one answers in 0.1 to 0.2 s from a Mac on the LAN (2026-11-29, the HTTP request alone); on the
-  Shield it is not measured.
+  missing one answered in 0.10 to 0.17 s from a Mac (three requests, 2026-11-29, the HTTP request alone); on
+  the Shield it is not measured.
 - A drop is kept per file (`Pending.dropped`). A track that this extractor's provider gave the manifest
   is Dolby Vision already, so when it is prepared again it gets the static RPU alone. Any other track,
   and a new extractor for the same file, stays native.
