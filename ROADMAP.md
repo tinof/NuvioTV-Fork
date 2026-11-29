@@ -64,7 +64,7 @@ are in the log; they predate every sync since, so a claim needs a fresh M1 measu
   (Q1.3), and mono and stereo AAC can go out as DTS-HD MA (Q6, default off).
 - **Picture.** With the setting on, HLG plays as Dolby Vision 8.4 with per-shot L1 from an hdr-analyze
   manifest where one exists and static L1 elsewhere (DV4.9), and HDR10+ plays as 8.1 with L1 from its own
-  SEI (DV3.1, DV3.4). Plain HDR10 plays native unless `debug.nuvio.dv_manifest_hdr10` is on (DV4.10).
+  SEI (DV3.1, DV3.4). Plain HDR10 plays native unless "HDR10 from a manifest" is on and the title has one (DV4.13).
 - **Stutter.** The 4K stutter under memory pressure (Q5) has no closed step yet. The same memory limit
   rules out analysis on the Shield during playback (DV5).
 - **Incidents.** 02 (letterbox bars): the `opaque_window` default is reverted and the incident did not
@@ -90,6 +90,7 @@ Newest first. One line per step. The full text is in [`docs/ROADMAP_LOG.md`](doc
 
 | Date | Step | Items | Where |
 |------|------|-------|-------|
+| 2026-11-29 | DV4.13 closed: the player setting "HDR10 from a manifest", off by default, turns HDR10 manifests on and survives a reboot; the debug switch still wins when set. | DV4 | [log](docs/ROADMAP_LOG.md), PR #106 |
 | 2026-11-28 | Q2.1 closed: a start planned while the switch-back after Stop is still on its way waits up to 4 s for the display to reach it, so a quick re-entry at the same frame rate no longer keeps the UI rate. | Q2 | [log](docs/ROADMAP_LOG.md), PR #104 |
 | 2026-11-28 | M1.3 closed: the cloud benchmark build of this branch installs beside the daily test build and passes all five M1 UI journeys on the Shield. | M1 | [log](docs/ROADMAP_LOG.md), PR #103 |
 | 2026-11-26 | R2.3 closed: upstream's Frame Rate Matching "On - start only" already keeps the content frame rate after playback and is saved per profile, so the fork adds no setting (owner). | R2 | [log](docs/ROADMAP_LOG.md), PR #102 |
@@ -982,7 +983,7 @@ stays off. Every device session follows [M2](#m2-device-safety-protocol).
 
 #### DV4: T1, shot lists made on a PC
 
-- **Status:** Open. DV4.1, DV4.4 to DV4.10 are done (log): HLG and, opt-in, HDR10 tracks take per-shot L1
+- **Status:** Open. DV4.1, DV4.4 to DV4.10 and DV4.13 are done (log): HLG and, opt-in, HDR10 tracks take per-shot L1
   from the subtitles add-on's manifests. Open: DV4.11 (HDR10 on the TV), DV4.12, the DV4.2 server mode and
   DV4.3; P15.4 (`RPU.bin` import) is deferred (owner, 2026-11-05).
 - [DV4.2][desk] In hdr-analyze, a server mode: analyse a URL from a random-access point before a given
@@ -994,10 +995,6 @@ stays off. Every device session follows [M2](#m2-device-safety-protocol).
   reaches the injector before that shot's commitment deadline; other fixtures, including a seek inside
   a long uncut shot, keep the fallback until an eligible shot is ready, and the time to the first usable
   finished shot is recorded; no added dropped frames. Needs: DV4.1, DV4.2, DV4.5, DV5.1.
-- [DV4.13][desk] A saved setting for HDR10 manifests, "HDR10 from a manifest" under the manifest folder, off by
-  default, in place of `debug.nuvio.dv_manifest_hdr10`, which a Shield reboot clears (owner, 2026-11-29). Gate: unit
-  tests that the setting round-trips per profile and stays on the device, that it turns HDR10 manifests on, and
-  that a set switch wins over it both ways. Needs: DV4.10.
 - [DV4.11][device][owner][new-build] A full-length HDR10 title through the PC → add-on → Shield path, once
   the add-on's job accepts an HDR10 release. Gate: the release line shows every AU from the manifest and
   0 from the fallback; the dumped RPUs equal `mkvdovi`'s for the same source; no added dropped frames;
