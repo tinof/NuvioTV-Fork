@@ -1748,6 +1748,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                             context,
                             savedEnabled = playerSettings.dvManifestEnabled,
                             savedUrl = playerSettings.dvManifestUrl,
+                            savedHdr10 = playerSettings.dvManifestHdr10,
                         ) { PlayerPlaybackNetworking.createDataSourceFactory(context, headers) },
                         autoSyncObservesText = autoSyncObservesText
                     ).let { MkvFrameTimingExtractorsFactory(it, startMkvFrameTiming()) }

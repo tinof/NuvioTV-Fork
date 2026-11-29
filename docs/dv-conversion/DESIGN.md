@@ -459,7 +459,7 @@ metadata and the SPS in the initialization data.
 |---|---|
 | Track already carries Dolby Vision (dvcC or `dv*` codecs) | Existing path; no conversion |
 | Protected content, setting off, or no Dolby Vision display or decoder | Native playback |
-| HEVC Main10, PQ from the container or SPS VUI, no contradicting tag | Dolby Vision 8.1 when the hvcC or the first AU carries HDR10+ (DV3.1, 2.4), or with `debug.nuvio.dv_manifest_hdr10` 1 when the file's playback manifest passes every check (DV4.10, 2.8); native otherwise until DV3.3 |
+| HEVC Main10, PQ from the container or SPS VUI, no contradicting tag | Dolby Vision 8.1 when the hvcC or the first AU carries HDR10+ (DV3.1, 2.4), or with HDR10 manifests on (DV4.13, or `debug.nuvio.dv_manifest_hdr10` 1) when the file's playback manifest passes every check (DV4.10, 2.8); native otherwise until DV3.3 |
 | HEVC Main10, HLG from the container or SPS VUI, limited range, BT.2020 NCL matrix and BT.2020 primaries (untagged fields accepted with a log line) | Dolby Vision 8.4 |
 | HLG with a contradicting range, matrix or primaries tag | Native playback |
 | HLG in an alternative-transfer SEI (preferred transfer 18) of the hvcC or the first AU, over stated transfers that are HLG-compatible (1, 6, 14, 15) or unspecified, the other fields as in the HLG row (BBC broadcast HLG) | Dolby Vision 8.4 (DV2.10) |
@@ -633,9 +633,10 @@ playback. An AU whose provider differs from the previous AU of the generation is
 DV4.10 (below). Not checked: that the file has one video track, since the extractor decides each
 TrackEntry as it ends; the CodecPrivate digest and the AU checks stand in.
 
-**HDR10 manifests (DV4.10).** Opt-in with `debug.nuvio.dv_manifest_hdr10` = 1 on top of a manifest
-folder; off by default, read once per extractor, and unset the 8.1 source is the HDR10+ provider itself.
-With it, `ShotListDvRpuSource` also serves 8.1:
+**HDR10 manifests (DV4.10, DV4.13).** Opt-in with the player setting "HDR10 from a manifest", under the
+manifest folder's toggle and counted only with it; off by default, per profile, and not synced.
+`debug.nuvio.dv_manifest_hdr10` set to 1 or 0 wins over it, read once per extractor. Off, the 8.1 source is the
+HDR10+ provider itself. On, `ShotListDvRpuSource` also serves 8.1:
 
 - An HDR10+ track keeps its own RPUs and is not looked up.
 - Any other PQ track runs the source and track checks and `nativeManifestCheckProfile81`, which passes an
@@ -645,8 +646,9 @@ With it, `ShotListDvRpuSource` also serves 8.1:
 - A PQ track without a usable manifest stays native HDR10, not DV3.3's static conversion (agent's
   decision of 2026-11-18; the owner may override it). Its Format waits for the lookup: track init asks
   the provider before the formats are published, so every PQ track without HDR10+ in its hvcC waits up
-  to `debug.nuvio.dv_manifest_wait_ms`. A manifest that exists took 458 to 733 ms (DV4.5, DV4.9 logs);
-  a missing one is not measured.
+  to `debug.nuvio.dv_manifest_wait_ms`. A manifest that exists took 458 to 733 ms (DV4.5, DV4.9 logs). A
+  missing one answers in 0.1 to 0.2 s from a Mac on the LAN (2026-11-29, the HTTP request alone); on the
+  Shield it is not measured.
 - A drop is kept per file (`Pending.dropped`). A track that this extractor's provider gave the manifest
   is Dolby Vision already, so when it is prepared again it gets the static RPU alone. Any other track,
   and a new extractor for the same file, stays native.
