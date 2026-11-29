@@ -10,6 +10,23 @@ from the second. Line numbers are as of commit 8db45982c.
 From 2026-10-16, roadmap steps carry stable IDs (`<item>.<n>`, for example `R2.1`), and entries from then
 on name the step ID and the PR.
 
+## 2026-11-29: DV4.13 A saved setting for HDR10 manifests (PR #106)
+
+- [DV4.13][desk] A saved setting for HDR10 manifests, "HDR10 from a manifest" under the manifest folder, off by
+  default, in place of `debug.nuvio.dv_manifest_hdr10`, which a Shield reboot clears (owner, 2026-11-29). Gate: unit
+  tests that the setting round-trips per profile and stays on the device, that it turns HDR10 manifests on, and
+  that a set switch wins over it both ways. Needs: DV4.10.
+
+- **Owner decision (2026-11-29):** HDR10 converts from a measured manifest only. Static conversion of every
+  HDR10 title (DV3.3) and both together were the options not taken.
+- **Evidence:** `DvManifestSettingTest` (round-trip per profile), `DvManifestSyncPolicyTest` (not synced),
+  `ShotListDvRpuSourceTest` (the setting turns HDR10 manifests on; a set switch wins both ways) and
+  `ShotListManifestTest` (every file's fetch carries the setting). Full unit gate green, cold review on PR #106:
+  coderabbit LGTM. Not run on the Shield (DV4.11).
+- **Resolution:** the toggle sits under the manifest folder and counts only with its toggle. The switch
+  `debug.nuvio.dv_manifest_hdr10` stays as the override. The subtitles add-on makes HDR10 manifests from its
+  H1.24 on.
+
 ## 2026-11-28: Q2.1 Wait for an issued restore before planning a mode (PR #104)
 
 - [Q2.1][desk] Before planning a mode, wait off the main thread, with a timeout, for an issued restore that
