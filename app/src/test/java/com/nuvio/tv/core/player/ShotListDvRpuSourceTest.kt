@@ -53,8 +53,8 @@ class ShotListDvRpuSourceTest {
         if (target == p84) DvRpuSource.Prepared.Ready(fallbackRpus, "static 8.4") else DvRpuSource.Prepared.Unavailable("no static 8.1")
     }
 
-    private fun pending(fetched: FetchedManifest? = manifest) =
-        ShotListManifests.Pending(CompletableFuture.completedFuture(fetched), waitMs = 0)
+    private fun pending(fetched: FetchedManifest? = manifest, savedHdr10: Boolean = false) =
+        ShotListManifests.Pending(CompletableFuture.completedFuture(fetched), waitMs = 0, savedHdr10 = savedHdr10)
 
     private fun source(native: FakePlaybackManifestNative, fetched: FetchedManifest? = manifest, composer: HlgComposer = HlgComposer.BT2100) =
         ShotListDvRpuSource(fallback, composer, pending(fetched), native)
@@ -427,6 +427,24 @@ class ShotListDvRpuSourceTest {
             unmockkObject(DebugSwitches)
         }
         assertEquals("debug.nuvio.dv_manifest_hdr10", ShotListDvRpuSource.HDR10_SWITCH)
+    }
+
+    @Test
+    fun `the saved HDR10 setting turns HDR10 manifests on, and a set switch wins over it`() {
+        fun on(switch: Boolean?, saved: Boolean): Boolean {
+            every { DebugSwitches.flag(ShotListDvRpuSource.HDR10_SWITCH) } returns switch
+            return p81Source(hdr10PlusFallback, pending(savedHdr10 = saved), staticNative, seiStatic = true) is ShotListDvRpuSource
+        }
+        mockkObject(DebugSwitches)
+        try {
+            every { DebugSwitches.flag(any()) } returns null
+            assertTrue(on(switch = null, saved = true))
+            assertFalse(on(switch = null, saved = false))
+            assertFalse(on(switch = false, saved = true))
+            assertTrue(on(switch = true, saved = false))
+        } finally {
+            unmockkObject(DebugSwitches)
+        }
     }
 
     @Test
