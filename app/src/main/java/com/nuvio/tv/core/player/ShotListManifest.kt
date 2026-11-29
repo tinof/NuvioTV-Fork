@@ -133,6 +133,7 @@ internal class ShotListManifests(
     private val manifestDataSourceFactory: DataSource.Factory,
     private val waitMs: Long = DEFAULT_WAIT_MS,
     private val executor: ExecutorService = EXECUTOR,
+    private val savedHdr10: Boolean = false,
 ) {
     private var lastUri: String? = null
     private var last: Pending? = null
@@ -143,7 +144,7 @@ internal class ShotListManifests(
         val key = uri.toString()
         last?.let { if (key == lastUri) return it }
         val future = executor.submit<FetchedManifest?> { fetch(uri) }
-        return Pending(future, waitMs).also {
+        return Pending(future, waitMs, savedHdr10).also {
             lastUri = key
             last = it
         }
@@ -175,9 +176,13 @@ internal class ShotListManifests(
     /**
      * One file's fetch. Once a track drops the manifest ([markDropped]: a rejection or a native failure),
      * it is dropped for the rest of the playback: a track prepared again, or a new extractor for the same
-     * file, gets no manifest.
+     * file, gets no manifest. [savedHdr10] is the player setting for HDR10 manifests (DV4.13, [p81Source]).
      */
-    class Pending internal constructor(private val future: Future<FetchedManifest?>, private val waitMs: Long) {
+    class Pending internal constructor(
+        private val future: Future<FetchedManifest?>,
+        private val waitMs: Long,
+        val savedHdr10: Boolean = false,
+    ) {
         @Volatile
         var dropped = false
             private set
@@ -209,8 +214,8 @@ internal class ShotListManifests(
         /**
          * `adb shell setprop debug.nuvio.dv_manifest_url http://<host>:<port>/<folder>` (or a `file://`
          * folder): converted HLG tracks take their L1 from that folder's playback manifests, and with
-         * `debug.nuvio.dv_manifest_hdr10` 1 PQ tracks too (DV4.10). It wins over the saved player setting
-         * (DV4.8); with neither: no lookup, no request.
+         * the HDR10 setting (DV4.13) or `debug.nuvio.dv_manifest_hdr10` 1 PQ tracks too (DV4.10). It wins over
+         * the saved folder (DV4.8); with neither: no lookup, no request.
          */
         const val URL_SWITCH = "debug.nuvio.dv_manifest_url"
 
@@ -229,18 +234,26 @@ internal class ShotListManifests(
 
         /**
          * The manifests [URL_SWITCH] names, else the saved folder when [savedEnabled] ([DvManifestFolder]),
-         * or null when neither gives one ([playbackDataSourceFactory] is then not called).
+         * or null when neither gives one ([playbackDataSourceFactory] is then not called). [savedHdr10] is
+         * the HDR10 toggle under the folder's, so it counts only with [savedEnabled] (DV4.13).
          */
         fun fromSwitches(
             context: android.content.Context,
             savedEnabled: Boolean,
             savedUrl: String,
+            savedHdr10: Boolean,
             playbackDataSourceFactory: () -> DataSource.Factory,
         ): ShotListManifests? {
             val base = DvManifestFolder.resolve(DebugSwitches.property(URL_SWITCH), savedEnabled, savedUrl) ?: return null
             val wait = DebugSwitches.int(WAIT_SWITCH)?.takeIf { it >= 0 }?.toLong() ?: DEFAULT_WAIT_MS
             log("manifest folder from ${if (base.fromSetting) "the player setting" else URL_SWITCH}")
-            return ShotListManifests(base.url, playbackDataSourceFactory(), manifestFactory(context), waitMs = wait)
+            return ShotListManifests(
+                base.url,
+                playbackDataSourceFactory(),
+                manifestFactory(context),
+                waitMs = wait,
+                savedHdr10 = savedEnabled && savedHdr10,
+            )
         }
 
         internal fun manifestUrl(baseUrl: String, lookupKeyHex: String) =

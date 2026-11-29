@@ -117,8 +117,8 @@ internal class Static81DvRpuSource(
 
 /**
  * The 8.1 source of [defaultRpuSource] (ROADMAP DV4.10): [hdr10Plus] itself, unless [shotList] fetches the
- * file's playback manifest and [ShotListDvRpuSource.HDR10_SWITCH] is 1. Then a PQ track without HDR10+
- * also takes an 8.1 manifest, with a [Static81DvRpuSource] of [native] and [seiStatic] as its fallback.
+ * file's playback manifest and HDR10 manifests are on: [ShotListDvRpuSource.HDR10_SWITCH] when it is set,
+ * else the player setting (ROADMAP DV4.13). Then a PQ track without HDR10+ also takes an 8.1 manifest, with a [Static81DvRpuSource] of [native] and [seiStatic] as its fallback.
  */
 @UnstableApi
 internal fun p81Source(
@@ -128,7 +128,8 @@ internal fun p81Source(
     seiStatic: Boolean,
     manifestNative: PlaybackManifestNative = PlaybackManifestNative.Library,
 ): DvRpuSource {
-    if (shotList == null || DebugSwitches.flag(ShotListDvRpuSource.HDR10_SWITCH) != true) return hdr10Plus
+    if (shotList == null) return hdr10Plus
+    if (!(DebugSwitches.flag(ShotListDvRpuSource.HDR10_SWITCH) ?: shotList.savedHdr10)) return hdr10Plus
     // The composer is the 8.4 check; this source is asked for 8.1 only.
     return ShotListDvRpuSource(
         hdr10Plus,
