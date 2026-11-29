@@ -994,11 +994,16 @@ stays off. Every device session follows [M2](#m2-device-safety-protocol).
   reaches the injector before that shot's commitment deadline; other fixtures, including a seek inside
   a long uncut shot, keep the fallback until an eligible shot is ready, and the time to the first usable
   finished shot is recorded; no added dropped frames. Needs: DV4.1, DV4.2, DV4.5, DV5.1.
+- [DV4.13][desk] A saved setting for HDR10 manifests, "HDR10 from a manifest" under the manifest folder, off by
+  default, in place of `debug.nuvio.dv_manifest_hdr10`, which a Shield reboot clears (owner, 2026-11-29). Gate: unit
+  tests that the setting round-trips per profile and stays on the device, that it turns HDR10 manifests on, and
+  that a set switch wins over it both ways. Needs: DV4.10.
 - [DV4.11][device][owner][new-build] A full-length HDR10 title through the PC → add-on → Shield path, once
   the add-on's job accepts an HDR10 release. Gate: the release line shows every AU from the manifest and
   0 from the fallback; the dumped RPUs equal `mkvdovi`'s for the same source; no added dropped frames;
   and the owner's G-E A/B on the C9 against the same title as native HDR10, with the TV set as in daily
-  use, is in the log. The default follows that verdict. Needs: DV4.10.
+  use, is in the log. The default follows that verdict. The add-on accepts HDR10 releases from its H1.24 on.
+  Needs: DV4.10, DV4.13.
 - [DV4.12][desk] A manifest version that carries each shot's reshaping and its curve-mapped L1 and L3
   (hdr-analyze P14, per-shot dynamic contrast, 8.1 only), built into every AU's RPU by the injector.
   Version 1 cannot carry it. It starts when hdr-analyze's P14.2 has passed on the C9; the manifest
