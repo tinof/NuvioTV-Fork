@@ -23,6 +23,12 @@ import kotlinx.coroutines.flow.update
  * Lossless that the app would only re-encode is not lossless at the receiver: when the top
  * pick would be transcoded, a surround track of the same language that the output takes as it
  * is goes first.
+ *
+ * With a passthrough policy, a TrueHD or DTS-HD track the policy would decode to PCM
+ * (Atmos and DTS:X objects lost) ranks below a lower lossless tier the policy lets out,
+ * then below a lossy track it would bitstream, E-AC-3 JOC first. FLAC and PCM are always
+ * decoded and keep their rank. The policy is checked against the format's own mime when
+ * the engine reports one (ExoPlayer), else against the mime the label implies (mpv).
  */
 internal object LosslessAudioTrackDefault {
 
@@ -93,7 +99,8 @@ internal object LosslessAudioTrackDefault {
         tracks: List<TrackInfo>,
         preferredLanguages: List<String>,
         languageMatches: (String?, String) -> Boolean,
-        outputs: AudioTrackOutputs? = null
+        outputs: AudioTrackOutputs? = null,
+        passthroughPolicy: AudioPassthroughPolicy? = null
     ): Int? {
         if (tracks.isEmpty()) return null
 
@@ -107,21 +114,32 @@ internal object LosslessAudioTrackDefault {
         if (ranked.isEmpty()) return null
 
         // Highest tier that has a non-commentary member; a commentary track is never
-        // made the default, even when it is the only lossless one.
+        // made the default, even when it is the only lossless one. A pick the policy would
+        // decode is kept as the fallback while lower tiers are tried: a DTS-HD MA track that
+        // is bitstreamed beats a decoded TrueHD one, and FLAC/PCM are never denied.
         val byTierDesc = ranked.groupBy({ it.second }, { it.first })
             .toSortedMap(compareByDescending { it })
+        var decodedFallback: TrackInfo? = null
         for ((_, tierTracks) in byTierDesc) {
-            val clean = tierTracks.filterNot { isCommentary(it) }
-            if (clean.isNotEmpty()) {
-                val pick = mostChannels(clean)
-                val pickTrack = clean.first { it.index == pick }
-                if (outputs?.isTranscoded(pickTrack.codec) == true) {
-                    pickDirectSurround(pool, outputs)?.let { return it }
-                }
-                return pick
+            val clean = tierTracks
+                .filterNot { isCommentary(it) }
+                .sortedWith(
+                    compareByDescending<TrackInfo> { it.channelCount ?: 0 }
+                        .thenBy { it.index }
+                )
+            if (clean.isEmpty()) continue
+            val lossless = clean.firstOrNull { passthroughPolicy?.deniesPassthrough(it.policyMime()) != true }
+            if (lossless != null) {
+                if (outputs?.isTranscoded(lossless.codec) == true) pickDirectSurround(pool, outputs)?.let { return it }
+                return lossless.index
             }
+            if (decodedFallback == null) decodedFallback = clean.first()
         }
-        return null
+        val decoded = decodedFallback ?: return null
+        // Every lossless pick would be decoded: a lossy track the policy bitstreams wins.
+        passthroughPolicy?.let { policy -> bitstreamedLossy(pool, policy, outputs)?.let { return it.index } }
+        if (outputs?.isTranscoded(decoded.codec) == true) pickDirectSurround(pool, outputs)?.let { return it }
+        return decoded.index
     }
 
     private fun pickDirectSurround(pool: List<TrackInfo>, outputs: AudioTrackOutputs): Int? {
@@ -139,6 +157,58 @@ internal object LosslessAudioTrackDefault {
         "DTS" -> 2
         "AC-3" -> 1
         else -> 0
+    }
+
+    /** The format's own mime when the engine reports it (ExoPlayer), else the one the label implies (mpv). */
+    private fun TrackInfo.policyMime(): String? = sampleMimeType ?: passthroughMime(codec, name)
+
+    /** Lossy rank when bitstreamed, higher is better; null when the codec has no passthrough. */
+    private fun lossyBitstreamRank(mime: String?): Int? = when (mime) {
+        MimeTypes.AUDIO_E_AC3_JOC -> 4
+        MimeTypes.AUDIO_E_AC3 -> 3
+        MimeTypes.AUDIO_DTS -> 2
+        MimeTypes.AUDIO_AC3 -> 1
+        else -> null
+    }
+
+    /** Best non-commentary lossy track in [pool] that [policy] lets out as bitstream. */
+    private fun bitstreamedLossy(
+        pool: List<TrackInfo>,
+        policy: AudioPassthroughPolicy,
+        outputs: AudioTrackOutputs?
+    ): TrackInfo? =
+        pool.asSequence()
+            .filterNot { isCommentaryLike(it.name) || isCommentaryRole(it.role) }
+            .filter { losslessTier(it.codec, it.name) == null }
+            .filter { outputs?.isTranscoded(it.codec) != true }
+            .mapNotNull { track ->
+                val mime = track.policyMime()
+                val rank = lossyBitstreamRank(mime) ?: return@mapNotNull null
+                if (policy.deniesPassthrough(mime)) null else track to rank
+            }
+            .sortedWith(
+                compareByDescending<Pair<TrackInfo, Int>> { it.second }
+                    .thenByDescending { it.first.channelCount ?: 0 }
+                    .thenBy { it.first.index }
+            )
+            .firstOrNull()
+            ?.first
+
+    /**
+     * Passthrough mime for a track label: ExoPlayer names ("TrueHD", "DTS-HD", "E-AC-3-JOC",
+     * "AC-3") or FFmpeg names from mpv ("truehd", "dts", "eac3", "ac3"). Null otherwise.
+     */
+    internal fun passthroughMime(codec: String?, name: String?): String? {
+        val c = codec?.trim()?.lowercase().orEmpty()
+        return when (c) {
+            "truehd", "mlp" -> MimeTypes.AUDIO_TRUEHD
+            "dts-hd" -> MimeTypes.AUDIO_DTS_HD
+            "dts" -> if (losslessTier(codec, name) == TIER_DTS_HD_MA) MimeTypes.AUDIO_DTS_HD else MimeTypes.AUDIO_DTS
+            "e-ac-3-joc" -> MimeTypes.AUDIO_E_AC3_JOC
+            "e-ac-3", "eac3" -> MimeTypes.AUDIO_E_AC3
+            "ac-3", "ac3" -> MimeTypes.AUDIO_AC3
+            else -> null
+        }
     }
 
     /**
@@ -226,6 +296,7 @@ internal fun PlayerRuntimeController.applyLosslessAudioDefaultIfUnset(
 
     losslessAudioDefaultAppliedForStream = true
 
+    // The policy is ExoPlayer's sink policy; mpv has its own passthrough handling.
     val losslessPick = LosslessAudioTrackDefault.pickDefaultIndex(
         tracks = audioTracks,
         preferredLanguages = mpvPreferredAudioLanguages,
@@ -234,7 +305,8 @@ internal fun PlayerRuntimeController.applyLosslessAudioDefaultIfUnset(
         },
         outputs = lastAppliedSurroundResolve
             ?.takeUnless { isUsingMpvEngine() }
-            ?.let { AudioTrackOutputs(it.resolution.policy, it.deniedTranscodeMimes, it.forceAc3) }
+            ?.let { AudioTrackOutputs(it.resolution.policy, it.deniedTranscodeMimes, it.forceAc3) },
+        passthroughPolicy = if (isUsingMpvEngine()) null else currentAudioPassthroughPolicy
     )
     val selectedIndex = audioTracks.indexOfFirst { it.isSelected }
         .takeIf { it >= 0 } ?: _uiState.value.selectedAudioTrackIndex

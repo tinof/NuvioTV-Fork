@@ -21,7 +21,8 @@ class LosslessAudioTrackDefaultTest {
         name: String,
         language: String? = "en",
         channels: Int? = 6,
-        selected: Boolean = false
+        selected: Boolean = false,
+        mime: String? = null
     ) = TrackInfo(
         index = index,
         name = name,
@@ -29,7 +30,8 @@ class LosslessAudioTrackDefaultTest {
         trackId = index.toString(),
         codec = codec,
         channelCount = channels,
-        isSelected = selected
+        isSelected = selected,
+        sampleMimeType = mime
     )
 
     private val exactMatch: (String?, String) -> Boolean = { lang, target ->
@@ -344,5 +346,131 @@ class LosslessAudioTrackDefaultTest {
             track(2, "E-AC-3-JOC", "English (E-AC-3-JOC 5.1)")
         )
         assertEquals(1, pick(tracks))
+    }
+
+    // --- passthrough policy ---
+
+    private val trueHdDecoded = AudioPassthroughPolicy(allowTrueHd = false, allowDtsHd = false)
+
+    @Test
+    fun `decoded truehd ranks below bitstreamed eac3 joc`() {
+        val tracks = listOf(
+            track(0, "AC-3", "English (AC-3 5.1)", selected = true),
+            track(1, "TrueHD", "English (TrueHD 7.1)", channels = 8),
+            track(2, "E-AC-3", "English (E-AC-3 5.1)"),
+            track(3, "E-AC-3-JOC", "English (E-AC-3 Atmos)")
+        )
+        assertEquals(3, LosslessAudioTrackDefault.pickDefaultIndex(tracks, listOf("en"), exactMatch, passthroughPolicy = trueHdDecoded))
+    }
+
+    @Test
+    fun `bitstreamed truehd still wins`() {
+        val tracks = listOf(
+            track(0, "E-AC-3-JOC", "English (E-AC-3 Atmos)", selected = true),
+            track(1, "TrueHD", "English (TrueHD 7.1)", channels = 8)
+        )
+        assertEquals(
+            1,
+            LosslessAudioTrackDefault.pickDefaultIndex(tracks, listOf("en"), exactMatch, passthroughPolicy = AudioPassthroughPolicy.ALLOW_ALL)
+        )
+    }
+
+    @Test
+    fun `decoded truehd stays when no lossy track would be bitstreamed`() {
+        val tracks = listOf(
+            track(0, "AAC", "English (AAC Stereo)", channels = 2, selected = true),
+            track(1, "TrueHD", "English (TrueHD 7.1)", channels = 8),
+            track(2, "E-AC-3", "English (E-AC-3 5.1)")
+        )
+        val nothingBitstreamed = AudioPassthroughPolicy(
+            allowAc3 = false, allowEac3 = false, allowTrueHd = false, allowDts = false, allowDtsHd = false
+        )
+        assertEquals(1, LosslessAudioTrackDefault.pickDefaultIndex(tracks, listOf("en"), exactMatch, passthroughPolicy = nothingBitstreamed))
+    }
+
+    @Test
+    fun `flac keeps its rank under any policy`() {
+        val tracks = listOf(
+            track(0, "E-AC-3-JOC", "English (E-AC-3 Atmos)", selected = true),
+            track(1, "FLAC", "English (FLAC 5.1)")
+        )
+        assertEquals(1, LosslessAudioTrackDefault.pickDefaultIndex(tracks, listOf("en"), exactMatch, passthroughPolicy = trueHdDecoded))
+    }
+
+    private val trueHdDeniedDtsHdAllowed = AudioPassthroughPolicy(allowTrueHd = false, allowDtsHd = true)
+
+    @Test
+    fun `denied truehd falls to a bitstreamed dts-hd ma before a lossy track`() {
+        val tracks = listOf(
+            track(0, "TrueHD", "English (TrueHD 7.1)", channels = 8, selected = true),
+            track(1, "DTS-HD", "English (DTS-HD 7.1)", channels = 8),
+            track(2, "E-AC-3-JOC", "English (E-AC-3 Atmos)")
+        )
+        assertEquals(
+            1,
+            LosslessAudioTrackDefault.pickDefaultIndex(tracks, listOf("en"), exactMatch, passthroughPolicy = trueHdDeniedDtsHdAllowed)
+        )
+    }
+
+    @Test
+    fun `denied truehd with no other lossless track gives the bitstreamed lossy track`() {
+        val tracks = listOf(
+            track(0, "TrueHD", "English (TrueHD 7.1)", channels = 8, selected = true),
+            track(1, "E-AC-3-JOC", "English (E-AC-3 Atmos)")
+        )
+        assertEquals(
+            1,
+            LosslessAudioTrackDefault.pickDefaultIndex(tracks, listOf("en"), exactMatch, passthroughPolicy = trueHdDeniedDtsHdAllowed)
+        )
+    }
+
+    @Test
+    fun `denied truehd stays when there is no lossy track`() {
+        val tracks = listOf(
+            track(0, "AAC", "English (AAC Stereo)", channels = 2, selected = true),
+            track(1, "TrueHD", "English (TrueHD 7.1)", channels = 8)
+        )
+        assertEquals(
+            1,
+            LosslessAudioTrackDefault.pickDefaultIndex(tracks, listOf("en"), exactMatch, passthroughPolicy = trueHdDeniedDtsHdAllowed)
+        )
+    }
+
+    @Test
+    fun `denied truehd falls to flac before a bitstreamed lossy track`() {
+        val tracks = listOf(
+            track(0, "TrueHD", "English (TrueHD 7.1)", channels = 8, selected = true),
+            track(1, "FLAC", "English (FLAC 5.1)"),
+            track(2, "E-AC-3-JOC", "English (E-AC-3 Atmos)")
+        )
+        assertEquals(
+            1,
+            LosslessAudioTrackDefault.pickDefaultIndex(tracks, listOf("en"), exactMatch, passthroughPolicy = trueHdDeniedDtsHdAllowed)
+        )
+    }
+
+    @Test
+    fun `policy reads the format mime when the engine reports it`() {
+        // ExoPlayer can report a Matroska DTS-HD MA track as plain DTS; the sink then sees DTS.
+        val tracks = listOf(
+            track(0, "AC-3", "English (AC-3 5.1)", selected = true, mime = MimeTypes.AUDIO_AC3),
+            track(1, "DTS", "English DTS-HD MA 7.1 (DTS 7.1)", channels = 8, mime = MimeTypes.AUDIO_DTS)
+        )
+        val dtsCoreOnly = AudioPassthroughPolicy(allowDts = true, allowDtsHd = false)
+        assertEquals(1, LosslessAudioTrackDefault.pickDefaultIndex(tracks, listOf("en"), exactMatch, passthroughPolicy = dtsCoreOnly))
+
+        // Without the format mime (mpv) the label decides: DTS-HD is denied, so AC-3 is bitstreamed.
+        val labelOnly = tracks.map { it.copy(sampleMimeType = null) }
+        assertEquals(0, LosslessAudioTrackDefault.pickDefaultIndex(labelOnly, listOf("en"), exactMatch, passthroughPolicy = dtsCoreOnly))
+    }
+
+    @Test
+    fun `mpv names map to passthrough mimes`() {
+        assertEquals(MimeTypes.AUDIO_TRUEHD, LosslessAudioTrackDefault.passthroughMime("truehd", "English"))
+        assertEquals(MimeTypes.AUDIO_E_AC3, LosslessAudioTrackDefault.passthroughMime("eac3", "English"))
+        assertEquals(MimeTypes.AUDIO_DTS_HD, LosslessAudioTrackDefault.passthroughMime("dts", "DTS-HD MA 7.1"))
+        assertEquals(MimeTypes.AUDIO_DTS, LosslessAudioTrackDefault.passthroughMime("dts", "DTS 5.1"))
+        assertEquals(MimeTypes.AUDIO_E_AC3_JOC, LosslessAudioTrackDefault.passthroughMime("E-AC-3-JOC", "English"))
+        assertNull(LosslessAudioTrackDefault.passthroughMime("FLAC", "English"))
     }
 }
