@@ -138,7 +138,7 @@ class TrailerPlayerPool @Inject constructor(
         }
         deferredStop.cancel()
         return (_player ?: createPlayer().also { _player = it }).also {
-            it.setVideoChangeFrameRateStrategy(FrameRateHintPolicy.trailerStrategy(cachedPlayerSettings?.frameRateMatchingMode))
+            it.setVideoChangeFrameRateStrategy(ShieldTrailerRateHint.strategy(cachedPlayerSettings?.frameRateMatchingMode))
             this.owner = owner
             val pool = java.lang.ref.WeakReference(this)
             com.nuvio.tv.core.atmosphere.sound.AtmosSoundGate.hold(this, stillHolding = { pool.get()?.owner != null })
@@ -329,7 +329,7 @@ class TrailerPlayerPool @Inject constructor(
                     .setInitialBitrateEstimate(50_000_000L) // 50 Mbps – force highest HLS variant from start
                     .build()
             )
-            .setVideoChangeFrameRateStrategy(FrameRateHintPolicy.trailerStrategy(cachedPlayerSettings?.frameRateMatchingMode))
+            .setVideoChangeFrameRateStrategy(ShieldTrailerRateHint.strategy(cachedPlayerSettings?.frameRateMatchingMode))
             .build()
             .apply {
                 repeatMode = Player.REPEAT_MODE_OFF
