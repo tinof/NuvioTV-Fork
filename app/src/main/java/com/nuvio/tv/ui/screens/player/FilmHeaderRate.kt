@@ -188,9 +188,13 @@ internal fun PlayerRuntimeController.correctRate(correction: RateCorrection, fol
 }
 
 /** The wait for the TV, cut short when the film turns out to need another rate: that one waits in full. */
-internal suspend fun PlayerRuntimeController.settleOrCorrect(userDelayMs: Long) = coroutineScope {
+internal suspend fun PlayerRuntimeController.settleOrCorrect(
+    userDelayMs: Long,
+    requestedAtElapsed: Long = FrameRateUtils.lastSwitchRequestedAtElapsed,
+    floorMs: Long = AfrSettle.MIN_SETTLE_MS
+) = coroutineScope {
     val settle = launch {
-        AfrSettle.awaitSettled(context, FrameRateUtils.lastSwitchRequestedAtElapsed, userDelayMs)
+        AfrSettle.awaitSettled(context, requestedAtElapsed, userDelayMs, floorMs)
     }
     val correction = launch {
         rateCorrection.filterNotNull().first()

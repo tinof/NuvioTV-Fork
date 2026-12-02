@@ -86,12 +86,15 @@ internal fun croppedVideoBounds(frameWidth: Float, frameHeight: Float, videoAspe
     croppedVideoEdges(frameWidth, frameHeight, videoAspect)?.let { (l, t, r, b) -> RectF(l, t, r, b) }
 
 // Zoom, crop, stretch and a filled tunnelled surface cover the black bars the letterbox band is measured from.
+// HDR locked to Fit keeps the bars whatever mode is saved. Pass hdrVideo only for the Exo surface: mpv applies every mode.
 internal fun letterboxBandVisible(
     tunnelingEnabled: Boolean,
     tunneledSurfaceFill: Boolean,
-    aspectMode: AspectMode
+    aspectMode: AspectMode,
+    hdrVideo: Boolean = false,
+    hdrScaleAllowed: Boolean = true
 ): Boolean = !(tunnelingEnabled && tunneledSurfaceFill) &&
-    aspectModeAppliedToExoSurface(tunnelingEnabled, aspectMode) == AspectMode.ORIGINAL
+    aspectModeAppliedToExoSurface(tunnelingEnabled, aspectMode, hdrVideo, hdrScaleAllowed) == AspectMode.ORIGINAL
 
 /** HDR video on a box where [hdrViewScaleAllowed] is false always shows Fit on the Exo surface. */
 internal fun hdrFitLocked(hdrVideo: Boolean, hdrScaleAllowed: Boolean): Boolean = hdrVideo && !hdrScaleAllowed

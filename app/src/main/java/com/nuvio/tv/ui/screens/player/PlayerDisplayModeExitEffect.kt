@@ -11,13 +11,19 @@ import com.nuvio.tv.data.local.FrameRateMatchingMode
 
 /** Restores the original display mode when the player is left. */
 @Composable
-internal fun PlayerDisplayModeExitEffect(activity: Activity?, mode: FrameRateMatchingMode) {
+internal fun PlayerDisplayModeExitEffect(activity: Activity?, mode: FrameRateMatchingMode, modeLoaded: Boolean) {
     val currentMode by rememberUpdatedState(mode)
+    val currentModeLoaded by rememberUpdatedState(modeLoaded)
     DisposableEffect(activity) {
         onDispose {
             if (activity != null) {
-                if (currentMode == FrameRateMatchingMode.START_STOP || FrameRateUtils.switchedToOtherSize) {
-                    PlayerExitSlot.shared.afterRelease { FrameRateUtils.restoreOriginalDisplayModeAfterVideoRelease(activity) }
+                if (AfrUiModeRestore.onClose(currentMode, currentModeLoaded, FrameRateUtils.switchedToOtherSize) ==
+                    AfrUiModeRestore.OnClose.SCHEDULE_RESTORE
+                ) {
+                    PlayerExitSlot.shared.afterRelease {
+                        // Delayed on Nvidia until the player surface is gone (see the KDoc).
+                        FrameRateUtils.scheduleRestoreOriginalDisplayMode(activity)
+                    }
                 } else {
                     FrameRateUtils.cleanupDisplayListener()
                     FrameRateUtils.clearOriginalDisplayMode()

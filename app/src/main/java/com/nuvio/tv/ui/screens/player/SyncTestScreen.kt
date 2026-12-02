@@ -127,7 +127,7 @@ internal fun SyncTestScreen(viewModel: PlayerViewModel, clip: SyncTestClip, onFi
             }
         }
     }
-    PlayerDisplayModeExitEffect(activity, uiState.frameRateMatchingMode)
+    PlayerDisplayModeExitEffect(activity, uiState.frameRateMatchingMode, uiState.frameRateMatchingModeLoaded)
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -320,6 +320,7 @@ private fun SyncTestPicture(viewModel: PlayerViewModel, uiState: PlayerUiState, 
                 aspectMode = uiState.aspectMode,
                 tunnelingEnabled = uiState.tunnelingApplied,
                 tunneledSurfaceFill = uiState.tunneledSurfaceFill,
+                hdrVideo = uiState.isHdrVideo,
                 useLibass = false,
                 libassRenderMode = uiState.libassRenderMode,
                 libassOverlayHidden = true,
