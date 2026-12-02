@@ -17,6 +17,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.nuvio.tv.R
+import com.nuvio.tv.core.performance.DeviceProfile
 import com.nuvio.tv.data.local.AutoSkipSegmentType
 import com.nuvio.tv.data.local.InternalPlayerEngine
 import com.nuvio.tv.data.local.PlayerControlsHide
@@ -356,6 +357,8 @@ internal fun InternalPlayerEngineDialog(
     onEngineSelected: (InternalPlayerEngine) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val nvidia = remember { DeviceProfile.isNvidia() }
+    val mpvDescription = stringResource(R.string.playback_engine_mvplayer_desc)
     val options = listOf(
         SettingsPickerOption(
             InternalPlayerEngine.EXOPLAYER,
@@ -365,7 +368,7 @@ internal fun InternalPlayerEngineDialog(
         SettingsPickerOption(
             InternalPlayerEngine.MVP_PLAYER,
             stringResource(R.string.playback_engine_mvplayer),
-            stringResource(R.string.playback_engine_mvplayer_desc)
+            if (nvidia) "$mpvDescription $mpvShieldNote" else mpvDescription
         ),
         SettingsPickerOption(
             InternalPlayerEngine.AUTO,

@@ -121,6 +121,18 @@ class FrameRateKodiRulesTest {
     fun `the track path deadline covers the switch and the longest settle`() {
         assertEquals(10_000L, trackAfrDeadlineMs(0L))
         assertEquals(18_000L, trackAfrDeadlineMs(10_000L))
+        assertEquals(19_000L, trackAfrDeadlineMs(10_000L, nvidia = true))
+    }
+
+    @Test
+    fun `a film planned from the content mode keeps it, from the UI mode it asks for it (B1)`() {
+        val content = uhd.first { it.modeId == 8 }
+        val ui = uhd.first { it.modeId == 1 }
+        val fromContent = FrameRateUtils.selectDisplayMode(uhd, content, film, null, null, resolutionMatchingEnabled = false)
+        val fromUi = FrameRateUtils.selectDisplayMode(uhd, ui, film, null, null, resolutionMatchingEnabled = false)
+        assertEquals(content.modeId, fromContent?.modeId)
+        assertEquals(content.modeId, fromUi?.modeId)
+        assertTrue(fromUi?.modeId != ui.modeId)
     }
 
     @Test

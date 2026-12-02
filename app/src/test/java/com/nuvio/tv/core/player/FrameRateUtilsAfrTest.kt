@@ -605,6 +605,25 @@ class FrameRateUtilsAfrTest {
     }
 
     // ─────────────────────────────────────────────────────────────────────────
+    // Switch-stabilized log line
+    // ─────────────────────────────────────────────────────────────────────────
+
+    @Test
+    fun `stabilized log keeps the parser prefix and adds time and poll count`() {
+        val message = FrameRateUtils.switchStabilizedMessage(
+            refreshRate = 23.976f,
+            modeId = 7,
+            elapsedMs = 383L,
+            polls = 3
+        )
+        assertTrue(message.startsWith("Display mode switch stabilized at "))
+        assertEquals(
+            "Display mode switch stabilized at 23.976Hz (modeId=7) after 383ms polls=3",
+            message
+        )
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
     // originalModeId lifecycle (process-level singleton)
     // ─────────────────────────────────────────────────────────────────────────
 
@@ -620,6 +639,116 @@ class FrameRateUtilsAfrTest {
         val activity = mockk<Activity>(relaxed = true)
         // Either SDK gate or missing originalModeId — must not throw and must not claim success.
         assertFalse(FrameRateUtils.restoreOriginalDisplayMode(activity))
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Switch-back after Stop (displayModeRestorePlan)
+    // ─────────────────────────────────────────────────────────────────────────
+
+    private fun restorePlan(
+        skip: Boolean? = null,
+        delayMs: Int? = null,
+        nvidia: Boolean = true,
+        activityGone: Boolean = false
+    ) = FrameRateUtils.displayModeRestorePlan(skip, delayMs, nvidia, activityGone)
+
+    @Test
+    fun `nvidia waits 750 ms before the switch-back, other devices restore at once`() {
+        assertEquals(FrameRateUtils.DisplayModeRestorePlan.Delayed(750L), restorePlan())
+        assertEquals(FrameRateUtils.DisplayModeRestorePlan.Immediate, restorePlan(nvidia = false))
+    }
+
+    @Test
+    fun `afr_restore_skip=1 wins over every delay`() {
+        assertEquals(FrameRateUtils.DisplayModeRestorePlan.Skip, restorePlan(skip = true))
+        assertEquals(FrameRateUtils.DisplayModeRestorePlan.Skip, restorePlan(skip = true, delayMs = 2_000))
+        assertEquals(FrameRateUtils.DisplayModeRestorePlan.Skip, restorePlan(skip = true, activityGone = true))
+        assertEquals(FrameRateUtils.DisplayModeRestorePlan.Skip, restorePlan(skip = true, nvidia = false))
+        assertEquals(
+            FrameRateUtils.DisplayModeRestorePlan.Skip,
+            restorePlan(skip = true, nvidia = false, activityGone = true)
+        )
+        assertEquals(FrameRateUtils.DisplayModeRestorePlan.Delayed(750L), restorePlan(skip = false))
+    }
+
+    @Test
+    fun `afr_restore_delay_ms forces either side and is clamped`() {
+        assertEquals(FrameRateUtils.DisplayModeRestorePlan.Immediate, restorePlan(delayMs = 0))
+        assertEquals(FrameRateUtils.DisplayModeRestorePlan.Immediate, restorePlan(delayMs = -50))
+        assertEquals(FrameRateUtils.DisplayModeRestorePlan.Delayed(300L), restorePlan(delayMs = 300, nvidia = false))
+        assertEquals(FrameRateUtils.DisplayModeRestorePlan.Delayed(5_000L), restorePlan(delayMs = 9_000))
+    }
+
+    @Test
+    fun `a gone activity skips on nvidia and restores at once on other devices`() {
+        assertEquals(FrameRateUtils.DisplayModeRestorePlan.Skip, restorePlan(activityGone = true))
+        assertEquals(
+            FrameRateUtils.DisplayModeRestorePlan.Skip,
+            restorePlan(delayMs = 2_000, activityGone = true)
+        )
+        assertEquals(
+            FrameRateUtils.DisplayModeRestorePlan.Skip,
+            restorePlan(delayMs = 0, activityGone = true)
+        )
+        assertEquals(
+            FrameRateUtils.DisplayModeRestorePlan.Skip,
+            restorePlan(delayMs = -50, activityGone = true)
+        )
+        assertEquals(
+            FrameRateUtils.DisplayModeRestorePlan.Skip,
+            restorePlan(skip = false, activityGone = true)
+        )
+
+        assertEquals(
+            FrameRateUtils.DisplayModeRestorePlan.Immediate,
+            restorePlan(nvidia = false, activityGone = true)
+        )
+        assertEquals(
+            FrameRateUtils.DisplayModeRestorePlan.Immediate,
+            restorePlan(delayMs = 2_000, nvidia = false, activityGone = true)
+        )
+        assertEquals(
+            FrameRateUtils.DisplayModeRestorePlan.Immediate,
+            restorePlan(delayMs = 0, nvidia = false, activityGone = true)
+        )
+        assertEquals(
+            FrameRateUtils.DisplayModeRestorePlan.Immediate,
+            restorePlan(skip = false, nvidia = false, activityGone = true)
+        )
+    }
+
+    @Test
+    fun `isActivityGone is true when finishing, destroyed, or decor is detached`() {
+        assertFalse(FrameRateUtils.isActivityGone(isFinishing = false, isDestroyed = false, isDecorAttached = true))
+        assertTrue(FrameRateUtils.isActivityGone(isFinishing = true, isDestroyed = false, isDecorAttached = true))
+        assertTrue(FrameRateUtils.isActivityGone(isFinishing = false, isDestroyed = true, isDecorAttached = true))
+        assertTrue(FrameRateUtils.isActivityGone(isFinishing = false, isDestroyed = false, isDecorAttached = false))
+    }
+
+    @Test
+    fun `scheduleRestoreOriginalDisplayMode without a recorded mode does nothing`() {
+        FrameRateUtils.clearOriginalDisplayMode()
+        val activity = mockk<Activity>(relaxed = true)
+        FrameRateUtils.scheduleRestoreOriginalDisplayMode(activity)
+        assertFalse(FrameRateUtils.restoreOriginalDisplayMode(activity))
+    }
+
+    @Test
+    fun `a new player cancels a pending switch-back even without planning a mode`() {
+        val pending = FrameRateUtils.newRestoreToken()
+        assertTrue(FrameRateUtils.isRestoreCurrent(pending))
+        FrameRateUtils.cancelPendingRestore()
+        assertFalse(FrameRateUtils.isRestoreCurrent(pending))
+    }
+
+    @Test
+    fun `a later switch-back supersedes an earlier pending one`() {
+        val first = FrameRateUtils.newRestoreToken()
+        val second = FrameRateUtils.newRestoreToken()
+        assertFalse(FrameRateUtils.isRestoreCurrent(first))
+        assertTrue(FrameRateUtils.isRestoreCurrent(second))
+        FrameRateUtils.cancelPendingRestore()
+        assertFalse(FrameRateUtils.isRestoreCurrent(second))
     }
 
     @Test

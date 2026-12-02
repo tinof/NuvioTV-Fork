@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.*
 import coil3.compose.AsyncImage
+import com.nuvio.tv.data.local.InternalPlayerEngine
 import com.nuvio.tv.domain.model.PlayerChromeStyle
 import com.nuvio.tv.domain.model.VisualStyle
 import com.nuvio.tv.R
@@ -170,9 +171,16 @@ internal fun PlayerCustomControls(
     val band = bottomFraction?.takeIf { it > .5f && it < .995f && root.height > 0 }?.let {
         with(density) { ((1f - it) * root.height).toDp() }
     }
+    val hdrScaleAllowed = remember {
+        hdrViewScaleAllowed(com.nuvio.tv.core.util.DebugSwitches.flag("debug.nuvio.hdr_zoom"))
+    }
     val gap = if (band != null && band >= 64.dp && rowHeight > 0 &&
         state.resizeMode == androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT &&
-        letterboxBandVisible(state.tunnelingApplied, state.tunneledSurfaceFill, state.aspectMode)) {
+        letterboxBandVisible(
+            state.tunnelingApplied, state.tunneledSurfaceFill, state.aspectMode,
+            hdrVideo = state.isHdrVideo && state.internalPlayerEngine != InternalPlayerEngine.MVP_PLAYER,
+            hdrScaleAllowed = hdrScaleAllowed
+        )) {
         (band - with(density) { rowHeight.toDp() } - bottomPadding).coerceAtLeast(8.dp)
     } else 8.dp
     val panelVisible = state.showStreamInfoOverlay || state.showEpisodesPanel || state.showChaptersPanel ||
