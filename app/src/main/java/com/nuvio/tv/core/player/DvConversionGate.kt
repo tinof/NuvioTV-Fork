@@ -54,6 +54,15 @@ internal object DvConversionGate {
         dolbyVisionDecoderFailure: Boolean,
     ): Boolean = armed && convertedTarget != null && dolbyVisionDecoderFailure
 
+    /**
+     * Upstream rewrites no sample on ClearKey playback (895209966), so a gate that resolved on is
+     * disarmed there. [clearKeys] is the controller's key set of the playback; any non-null value,
+     * also an empty one, is ClearKey playback, the same test as upstream's own.
+     */
+    fun disarmedByClearKey(armed: Boolean, clearKeys: String?): Boolean = armed && clearKeys != null
+
+    const val CLEAR_KEY_LOG_LINE = "DV_CONVERT: off (ClearKey)"
+
     fun logLine(result: Result): String =
         if (result.enabled) "DV_CONVERT: on" else "DV_CONVERT: off (${result.reason})"
 }
