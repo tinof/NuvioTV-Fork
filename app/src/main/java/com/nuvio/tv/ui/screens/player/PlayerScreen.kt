@@ -776,23 +776,28 @@ fun PlayerScreen(
             viewModel.attachHostActivity(null)
         }
     }
-    LaunchedEffect(uiState.frameRateMatchingMode) {
+    LaunchedEffect(uiState.frameRateMatchingMode, uiState.frameRateMatchingModeLoaded) {
         if (activity != null &&
-            uiState.frameRateMatchingMode == com.nuvio.tv.data.local.FrameRateMatchingMode.OFF
+            AfrUiModeRestore.restoreWhileOpen(uiState.frameRateMatchingMode, uiState.frameRateMatchingModeLoaded)
         ) {
             com.nuvio.tv.core.player.FrameRateUtils.restoreOriginalDisplayMode(activity)
         }
     }
     // Restore original display mode when leaving the player
     val currentFrameRateMatchingMode by rememberUpdatedState(uiState.frameRateMatchingMode)
+    val currentFrameRateMatchingModeLoaded by rememberUpdatedState(uiState.frameRateMatchingModeLoaded)
     DisposableEffect(activity) {
         onDispose {
             if (activity != null) {
-                if (currentFrameRateMatchingMode == com.nuvio.tv.data.local.FrameRateMatchingMode.START_STOP ||
-                    com.nuvio.tv.core.player.FrameRateUtils.switchedToOtherSize
+                if (AfrUiModeRestore.onClose(
+                        currentFrameRateMatchingMode,
+                        currentFrameRateMatchingModeLoaded,
+                        com.nuvio.tv.core.player.FrameRateUtils.switchedToOtherSize
+                    ) == AfrUiModeRestore.OnClose.SCHEDULE_RESTORE
                 ) {
                     com.nuvio.tv.core.player.PlayerExitSlot.shared.afterRelease {
-                        com.nuvio.tv.core.player.FrameRateUtils.restoreOriginalDisplayModeAfterVideoRelease(activity)
+                        // Delayed on Nvidia until the player surface is gone (see the KDoc).
+                        com.nuvio.tv.core.player.FrameRateUtils.scheduleRestoreOriginalDisplayMode(activity)
                     }
                 } else {
                     com.nuvio.tv.core.player.FrameRateUtils.cleanupDisplayListener()
@@ -1861,6 +1866,7 @@ fun PlayerScreen(
                                 aspectMode = uiState.aspectMode,
                                 tunnelingEnabled = uiState.tunnelingApplied,
                                 tunneledSurfaceFill = uiState.tunneledSurfaceFill,
+                                hdrVideo = uiState.isHdrVideo,
                                 useLibass = uiState.useLibass,
                                 libassRenderMode = uiState.libassRenderMode,
                                 libassOverlayHidden = postPlayRecommendationState.isVisible,
@@ -3058,6 +3064,7 @@ private fun ExoPlayerSurface(
     aspectMode: AspectMode,
     tunnelingEnabled: Boolean,
     tunneledSurfaceFill: Boolean,
+    hdrVideo: Boolean,
     useLibass: Boolean,
     libassRenderMode: LibassRenderMode,
     libassOverlayHidden: Boolean,
@@ -3071,9 +3078,14 @@ private fun ExoPlayerSurface(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    // Read once: the surface layout sync below runs on every layout pass.
+    val hdrScaleAllowed = remember {
+        hdrViewScaleAllowed(com.nuvio.tv.core.util.DebugSwitches.flag("debug.nuvio.hdr_zoom"))
+    }
     val latestAspectMode by rememberUpdatedState(aspectMode)
     val latestTunnelingEnabled by rememberUpdatedState(tunnelingEnabled)
     val latestTunneledSurfaceFill by rememberUpdatedState(tunneledSurfaceFill)
+    val latestHdrVideo by rememberUpdatedState(hdrVideo)
     val latestBindSubtitleView by rememberUpdatedState(onBindSubtitleView)
     val latestSubtitleStyle by rememberUpdatedState(subtitleStyle)
     val latestSubtitleLiftPx by rememberUpdatedState(subtitleLiftPx)
@@ -3146,7 +3158,9 @@ private fun ExoPlayerSurface(
                     playerView.syncExoSurfaceLayout(
                         tunnelingEnabled = latestTunnelingEnabled,
                         tunneledSurfaceFill = latestTunneledSurfaceFill,
-                        aspectMode = latestAspectMode
+                        aspectMode = latestAspectMode,
+                        hdrVideo = latestHdrVideo,
+                        hdrScaleAllowed = hdrScaleAllowed
                     )
                     controller.refreshVideoBottomFraction()
                 }
@@ -3157,7 +3171,9 @@ private fun ExoPlayerSurface(
                     playerView.syncExoSurfaceLayout(
                         tunnelingEnabled = latestTunnelingEnabled,
                         tunneledSurfaceFill = latestTunneledSurfaceFill,
-                        aspectMode = latestAspectMode
+                        aspectMode = latestAspectMode,
+                        hdrVideo = latestHdrVideo,
+                        hdrScaleAllowed = hdrScaleAllowed
                     )
                     controller.refreshVideoBottomFraction()
                 }
@@ -3186,7 +3202,9 @@ private fun ExoPlayerSurface(
             playerView.syncExoSurfaceLayout(
                 tunnelingEnabled = latestTunnelingEnabled,
                 tunneledSurfaceFill = latestTunneledSurfaceFill,
-                aspectMode = latestAspectMode
+                aspectMode = latestAspectMode,
+                hdrVideo = latestHdrVideo,
+                hdrScaleAllowed = hdrScaleAllowed
             )
         }
         onDispose {
@@ -3230,7 +3248,9 @@ private fun ExoPlayerSurface(
                 playerView.syncExoSurfaceLayout(
                     tunnelingEnabled = latestTunnelingEnabled,
                     tunneledSurfaceFill = latestTunneledSurfaceFill,
-                    aspectMode = latestAspectMode
+                    aspectMode = latestAspectMode,
+                    hdrVideo = latestHdrVideo,
+                    hdrScaleAllowed = hdrScaleAllowed
                 )
             }
         }
@@ -3244,11 +3264,13 @@ private fun ExoPlayerSurface(
         holdScreenOn(isPlaying || isBuffering, { playerView.keepScreenOn }, { playerView.keepScreenOn = it })
     }
 
-    LaunchedEffect(playerView, player, aspectMode, tunnelingEnabled, tunneledSurfaceFill) {
+    LaunchedEffect(playerView, player, aspectMode, tunnelingEnabled, tunneledSurfaceFill, hdrVideo) {
         playerView.syncExoSurfaceLayout(
             tunnelingEnabled = tunnelingEnabled,
             tunneledSurfaceFill = tunneledSurfaceFill,
-            aspectMode = aspectMode
+            aspectMode = aspectMode,
+            hdrVideo = hdrVideo,
+            hdrScaleAllowed = hdrScaleAllowed
         )
     }
 
@@ -3298,11 +3320,15 @@ private fun PlayerView.applyExoAspectMode(mode: AspectMode) {
 private fun PlayerView.syncExoSurfaceLayout(
     tunnelingEnabled: Boolean,
     tunneledSurfaceFill: Boolean,
-    aspectMode: AspectMode
+    aspectMode: AspectMode,
+    hdrVideo: Boolean,
+    hdrScaleAllowed: Boolean
 ) {
     val exoPlayer = player as? ExoPlayer
+    val appliedAspectMode = aspectModeAppliedToExoSurface(tunnelingEnabled, aspectMode, hdrVideo, hdrScaleAllowed)
+    // The applied mode, not the saved one: HDR locked to Fit must not be cropped by the decoder either.
     val cropAtDecoder = exoCropsAtDecoder(
-        tunnelingEnabled, aspectMode, exoPlayer?.videoSize?.pixelWidthHeightRatio ?: 1f
+        tunnelingEnabled, appliedAspectMode, exoPlayer?.videoSize?.pixelWidthHeightRatio ?: 1f
     )
     val targetResizeMode = PlayerDisplayModeUtils.exoSurfaceResizeMode(
         tunnelingEnabled = tunnelingEnabled,
@@ -3321,7 +3347,6 @@ private fun PlayerView.syncExoSurfaceLayout(
         exoPlayer.videoScalingMode = scalingMode
         exoPlayer.redrawPausedFrameForScaling()
     }
-    val appliedAspectMode = aspectModeAppliedToExoSurface(tunnelingEnabled, aspectMode)
     applyExoAspectMode(if (cropAtDecoder) AspectMode.ORIGINAL else appliedAspectMode)
     setTag(
         R.id.player_view_libass_geometry_context_tag,
@@ -3909,9 +3934,16 @@ private fun PlayerControlsOverlay(
             null
         }
     }
+    val hdrScaleAllowed = remember {
+        hdrViewScaleAllowed(com.nuvio.tv.core.util.DebugSwitches.flag("debug.nuvio.hdr_zoom"))
+    }
     val letterboxActive = bandDp != null && bandDp >= 64.dp &&
         uiState.resizeMode == AspectRatioFrameLayout.RESIZE_MODE_FIT &&
-        letterboxBandVisible(uiState.tunnelingApplied, uiState.tunneledSurfaceFill, uiState.aspectMode)
+        letterboxBandVisible(
+            uiState.tunnelingApplied, uiState.tunneledSurfaceFill, uiState.aspectMode,
+            hdrVideo = uiState.isHdrVideo && uiState.internalPlayerEngine != InternalPlayerEngine.MVP_PLAYER,
+            hdrScaleAllowed = hdrScaleAllowed
+        )
     var belowBarHeightPx by remember { mutableStateOf(0) }
     val shade = com.nuvio.tv.ui.v2.components.arcPageColor(Color.Black)
 
