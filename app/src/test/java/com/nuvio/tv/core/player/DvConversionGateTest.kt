@@ -57,6 +57,18 @@ class DvConversionGateTest {
     }
 
     @Test
+    fun `ClearKey playback disarms a gate that resolved on`() {
+        assertEquals(true, DvConversionGate.disarmedByClearKey(armed = true, clearKeys = "kid:key"))
+        // An empty key set is still ClearKey playback: upstream tests for null only.
+        assertEquals(true, DvConversionGate.disarmedByClearKey(armed = true, clearKeys = ""))
+        assertEquals(false, DvConversionGate.disarmedByClearKey(armed = true, clearKeys = null))
+        // A gate that is off stays off without a second log line.
+        assertEquals(false, DvConversionGate.disarmedByClearKey(armed = false, clearKeys = "kid:key"))
+        assertEquals(false, DvConversionGate.disarmedByClearKey(armed = false, clearKeys = null))
+        assertEquals("DV_CONVERT: off (ClearKey)", DvConversionGate.CLEAR_KEY_LOG_LINE)
+    }
+
+    @Test
     fun `the log line`() {
         assertEquals("DV_CONVERT: on", DvConversionGate.logLine(resolve()))
         assertEquals("DV_CONVERT: off (no Dolby Vision decoder)", DvConversionGate.logLine(resolve(decoder = false)))
