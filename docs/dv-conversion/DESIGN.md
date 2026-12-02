@@ -338,7 +338,7 @@ L1"), and what the extractor's decode order changes in them:
 - **HDR10+ SEIs stay in the stream**, as `dovi_tool inject-rpu` leaves them. The HDR10+ strip mode still
   runs after the injection when it is on. The provider reads the payload before that.
 - **Revert.** `debug.nuvio.dv_hdr10plus` = 0 keeps every PQ track native, read once per extractor, apart
-  from one an HDR10 playback manifest converts (DV4.10, opt-in, 2.8). The setting, now "Convert HLG and
+  from one an HDR10 playback manifest converts (DV4.10, its own setting, 2.8). The setting, now "Convert HLG and
   HDR10+ to Dolby Vision", covers both.
 
 **Implemented in DV3.1 (Matroska).** `DvRpuSources` asks `StaticDvRpuSource` for 8.4 and
@@ -633,8 +633,9 @@ playback. An AU whose provider differs from the previous AU of the generation is
 DV4.10 (below). Not checked: that the file has one video track, since the extractor decides each
 TrackEntry as it ends; the CodecPrivate digest and the AU checks stand in.
 
-**HDR10 manifests (DV4.10, DV4.13).** Opt-in with the player setting "HDR10 from a manifest", under the
-manifest folder's toggle and counted only with it; off by default, per profile, and not synced.
+**HDR10 manifests (DV4.10, DV4.13).** The player setting "HDR10 from a manifest", under the
+manifest folder's toggle and counted only with it; on by default since DV4.11 (the owner judged 8.1 from a
+manifest better than native HDR10 on the C9), per profile, and not synced. A profile that switched it off keeps that.
 `debug.nuvio.dv_manifest_hdr10` set to 1 or 0 wins over it, read once per extractor. Off, the 8.1 source is the
 HDR10+ provider itself. On, `ShotListDvRpuSource` also serves 8.1:
 

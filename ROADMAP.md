@@ -1001,6 +1001,10 @@ stays off. Every device session follows [M2](#m2-device-safety-protocol).
   and the owner's G-E A/B on the C9 against the same title as native HDR10, with the TV set as in daily
   use, is in the log. The default follows that verdict. The add-on accepts HDR10 releases from its H1.24 on.
   Needs: DV4.10, DV4.13.
+  Trial 2026-12-02 on Sweetpea S01E01 (dOwn BluRay remux, 24.2 GB): the add-on's Modal job made an 8.1
+  manifest in 11 minutes, the release line read 1600 AUs from the manifest and 0 from the fallback, 0 dropped
+  frames across a seek, and the owner judged it better than native HDR10, so the setting is on by default
+  (owner, 2026-12-02). Open: the RPU dump comparison with `mkvdovi`.
 - [DV4.12][desk] A manifest version that carries each shot's reshaping and its curve-mapped L1 and L3
   (hdr-analyze P14, per-shot dynamic contrast, 8.1 only), built into every AU's RPU by the injector.
   Version 1 cannot carry it. It starts when hdr-analyze's P14.2 has passed on the C9; the manifest
