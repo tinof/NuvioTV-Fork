@@ -400,6 +400,9 @@ data class PlayerSettings(
     // debug.nuvio.dv_manifest_url setprop wins over it (DvManifestFolder). The folder starts at the add-on's.
     val dvManifestEnabled: Boolean = false,
     val dvManifestUrl: String = DvManifestFolder.DEFAULT_URL,
+    // DV4.13: HDR10 tracks take a manifest from that folder too. The debug.nuvio.dv_manifest_hdr10 setprop wins.
+    // On unless the profile switched it off: the owner judged 8.1 from a manifest better than native HDR10 (DV4.11).
+    val dvManifestHdr10: Boolean = true,
     val mpvHi10pGnextSoftwareFallbackEnabled: Boolean = false,
     val mpvHardwareDecodeMode: MpvHardwareDecodeMode = MpvHardwareDecodeMode.AUTO_SAFE,
     val mpvDirectDecodeMode: MpvDirectDecodeMode = MpvDirectDecodeMode.AUTOMATIC,
@@ -968,6 +971,7 @@ class PlayerSettingsDataStore @Inject constructor(
     private val convertHdrToDolbyVisionKey = booleanPreferencesKey("convert_hdr_to_dolby_vision")
     private val dvManifestEnabledKey = booleanPreferencesKey("dv_manifest_enabled")
     private val dvManifestUrlKey = stringPreferencesKey("dv_manifest_url")
+    private val dvManifestHdr10Key = booleanPreferencesKey("dv_manifest_hdr10")
     private val mpvHi10pGnextSoftwareFallbackEnabledKey =
         booleanPreferencesKey("mpv_hi10p_gnext_software_fallback_enabled")
     private val mpvHardwareDecodeModeKey = stringPreferencesKey("mpv_hardware_decode_mode")
@@ -1502,6 +1506,7 @@ class PlayerSettingsDataStore @Inject constructor(
                 convertHdrToDolbyVision = prefs[convertHdrToDolbyVisionKey] ?: false,
                 dvManifestEnabled = prefs[dvManifestEnabledKey] ?: false,
                 dvManifestUrl = prefs[dvManifestUrlKey] ?: DvManifestFolder.DEFAULT_URL,
+                dvManifestHdr10 = prefs[dvManifestHdr10Key] ?: true,
                 mpvHi10pGnextSoftwareFallbackEnabled =
                     prefs.typed(mpvHi10pGnextSoftwareFallbackEnabledKey) ?: false,
                 mpvHardwareDecodeMode = parseMpvHardwareDecodeMode(prefs.typed(mpvHardwareDecodeModeKey)),
@@ -2621,6 +2626,10 @@ class PlayerSettingsDataStore @Inject constructor(
 
     suspend fun setDvManifestEnabled(enabled: Boolean) {
         store().edit { it[dvManifestEnabledKey] = enabled }
+    }
+
+    suspend fun setDvManifestHdr10(enabled: Boolean) {
+        store().edit { it[dvManifestHdr10Key] = enabled }
     }
 
     /** Saves [url] normalised; a blank one restores the default folder. False, and nothing saved, for an invalid one. */

@@ -1495,7 +1495,9 @@ internal fun PlayerRuntimeController.initializePlayer(
                 Log.i(PlayerRuntimeController.TAG, DvConversionGate.logLine(dvConversionGate))
             }
             // Upstream rewrites no sample on ClearKey playback (895209966), so conversion stays off there.
+            if (DvConversionGate.disarmedByClearKey(isDvConversionArmedForCurrentPlayback, currentClearKeys)) {
                 isDvConversionArmedForCurrentPlayback = false
+                Log.i(PlayerRuntimeController.TAG, DvConversionGate.CLEAR_KEY_LOG_LINE)
             }
             // Key this off the effective mode, not the AUTO policy
             // result. dv7AutoResult is null in every manual mode, so gating on it
@@ -1827,6 +1829,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                             context,
                             savedEnabled = playerSettings.dvManifestEnabled,
                             savedUrl = playerSettings.dvManifestUrl,
+                            savedHdr10 = playerSettings.dvManifestHdr10,
                         ) { PlayerPlaybackNetworking.createDataSourceFactory(context, headers) },
                         autoSyncObservesText = autoSyncObservesText,
                         zeroDoviLevel5 = rewritesAllowed && zeroDoviLevel5

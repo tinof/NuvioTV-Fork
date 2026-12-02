@@ -79,6 +79,19 @@ class DvManifestSettingTest {
     }
 
     @Test
+    fun `HDR10 manifests are on until switched off, stored per profile`() = withSettings { settings, stores, active ->
+        // DV4.11: the owner judged 8.1 from a manifest better than native HDR10, so an unset profile is on.
+        assertTrue(PlayerSettings().dvManifestHdr10)
+        assertTrue(settings.playerSettings.first().dvManifestHdr10)
+        settings.setDvManifestHdr10(false)
+        assertEquals(false, stores[0].data.value[booleanPreferencesKey("dv_manifest_hdr10")])
+        assertFalse(settings.playerSettings.first().dvManifestHdr10)
+        assertFalse("the folder toggle is its own setting", settings.playerSettings.first().dvManifestEnabled)
+        active.value = 1
+        assertTrue("another profile keeps the default", settings.playerSettings.first().dvManifestHdr10)
+    }
+
+    @Test
     fun `an invalid folder is refused and the saved one stays`() = withSettings { settings, stores, _ ->
         assertTrue(settings.setDvManifestUrl("https://subs.example/dv/"))
         assertFalse(settings.setDvManifestUrl("ftp://subs.example/dv"))

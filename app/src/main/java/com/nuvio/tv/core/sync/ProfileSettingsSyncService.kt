@@ -130,6 +130,7 @@ internal val localOnlyPlayerProfileSettingsKeys = setOf(
     "subtitle_font_id",
     "dv_manifest_enabled",
     "dv_manifest_url",
+    "dv_manifest_hdr10",
     "mpv_hardware_decode_mode",
     "mpv_direct_decode_mode",
     "frame_rate_matching",

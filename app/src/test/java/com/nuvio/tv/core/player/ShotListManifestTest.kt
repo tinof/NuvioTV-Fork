@@ -217,6 +217,15 @@ class ShotListManifestTest {
     }
 
     @Test
+    fun `every file's fetch carries the HDR10 setting`() {
+        fun manifests(savedHdr10: Boolean) = ShotListManifests(
+            "http://oracle/m", Files(emptyMap()), Files(emptyMap()), 0, Executors.newSingleThreadExecutor(), savedHdr10,
+        )
+        assertEquals(true, manifests(savedHdr10 = true).forUri(Uri.parse("a")).savedHdr10)
+        assertEquals(false, manifests(savedHdr10 = false).forUri(Uri.parse("a")).savedHdr10)
+    }
+
+    @Test
     fun `a manifest longer than the library takes is not downloaded whole`() {
         val tooLong = object : DataSource.Factory {
             override fun createDataSource(): DataSource = object : BaseDataSource(false) {
