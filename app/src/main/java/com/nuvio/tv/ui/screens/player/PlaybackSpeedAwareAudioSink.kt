@@ -209,6 +209,8 @@ internal class PlaybackSpeedAwareAudioSink(
     /** The track's underruns and route for the stats panel, read off the screen thread (see [NativeAudioReads]). */
     fun statsNativeReading(): NativeAudioReads.Reading? = statsReads.latest()
 
+    fun routedDevice(): android.media.AudioDeviceInfo? = monitor.routedDevice()
+
     fun platformOutputTimestamp(): AudioOutputTimestamp? = monitor.platformOutputTimestamp()
 
     fun demandsNonTunnelledVideo(format: Format): Boolean = iecSink?.claimsHbr(format) == true
