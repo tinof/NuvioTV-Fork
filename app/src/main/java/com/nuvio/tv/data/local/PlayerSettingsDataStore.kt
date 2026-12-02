@@ -398,7 +398,8 @@ data class PlayerSettings(
     val dvManifestEnabled: Boolean = false,
     val dvManifestUrl: String = DvManifestFolder.DEFAULT_URL,
     // DV4.13: HDR10 tracks take a manifest from that folder too. The debug.nuvio.dv_manifest_hdr10 setprop wins.
-    val dvManifestHdr10: Boolean = false,
+    // On unless the profile switched it off: the owner judged 8.1 from a manifest better than native HDR10 (DV4.11).
+    val dvManifestHdr10: Boolean = true,
     val mpvHi10pGnextSoftwareFallbackEnabled: Boolean = false,
     val mpvHardwareDecodeMode: MpvHardwareDecodeMode = MpvHardwareDecodeMode.AUTO_SAFE,
     val mpvDirectDecodeMode: MpvDirectDecodeMode = MpvDirectDecodeMode.AUTOMATIC,
@@ -1497,7 +1498,7 @@ class PlayerSettingsDataStore @Inject constructor(
                 convertHdrToDolbyVision = prefs[convertHdrToDolbyVisionKey] ?: false,
                 dvManifestEnabled = prefs[dvManifestEnabledKey] ?: false,
                 dvManifestUrl = prefs[dvManifestUrlKey] ?: DvManifestFolder.DEFAULT_URL,
-                dvManifestHdr10 = prefs[dvManifestHdr10Key] ?: false,
+                dvManifestHdr10 = prefs[dvManifestHdr10Key] ?: true,
                 mpvHi10pGnextSoftwareFallbackEnabled =
                     prefs.typed(mpvHi10pGnextSoftwareFallbackEnabledKey) ?: false,
                 mpvHardwareDecodeMode = parseMpvHardwareDecodeMode(prefs.typed(mpvHardwareDecodeModeKey)),

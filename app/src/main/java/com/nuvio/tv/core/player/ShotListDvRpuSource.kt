@@ -165,7 +165,7 @@ internal class ShotListDvRpuSource(
 
         /**
          * `adb shell setprop debug.nuvio.dv_manifest_hdr10 1` (DV4.10): PQ tracks take a playback manifest
-         * too ([p81Source]), 0: they do not. Set, it wins over the player setting (DV4.13, off by default);
+         * too ([p81Source]), 0: they do not. Set, it wins over the player setting (DV4.13, on by default since DV4.11);
          * read once per extractor.
          */
         const val HDR10_SWITCH = "debug.nuvio.dv_manifest_hdr10"
