@@ -557,9 +557,17 @@ internal fun PlayerRuntimeController.tryAudioTrackPcmFallback(
 }
 
 internal fun PlayerRuntimeController.audioTrackPcmFallbackAvailable(): Boolean =
+    _uiState.value.audioPcmFallbackAvailable(pcmTried = hasTriedAudioPcmFallback)
+
+/**
+ * Fork: the PCM fallback asks what the player applied, not the tunnelling preference. A stream the fork
+ * demoted out of tunnelling (lossless audio, a stall ledger entry) plays untunnelled with the preference
+ * still on, and must keep its PCM fallback.
+ */
+internal fun PlayerUiState.audioPcmFallbackAvailable(pcmTried: Boolean): Boolean =
     AudioInitPcmRule.pcmFallbackAvailable(
-        pcmTried = hasTriedAudioPcmFallback,
-        tunnelingEnabled = _uiState.value.tunnelingApplied
+        pcmTried = pcmTried,
+        tunnelingEnabled = tunnelingApplied
     )
 
 /**
