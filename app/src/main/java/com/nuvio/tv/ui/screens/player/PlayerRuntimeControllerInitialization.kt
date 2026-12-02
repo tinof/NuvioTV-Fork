@@ -561,7 +561,23 @@ internal fun PlayerRuntimeController.initializePlayer(
                 )
             }
             val tunnelingActive = playerSettings.effectiveTunnelingEnabled && !tunnelingBlockedByUsbAudio
-            if (rememberAudioDelayPerDeviceEnabled) {
+            // Below API 33 the detector ranks a listed Bluetooth sink first. When this stream's
+            // track was seen playing on HDMI under the Bluetooth pin, keep that HDMI route for the
+            // rebuild it asked for, once: a later wrong pin is caught again after the first frame.
+            val hdmiRouteOverride = hdmiRouteUnderBluetoothPin?.takeIf { it.first == url }?.second
+            hdmiRouteUnderBluetoothPin = null
+            // The HDMI route holds for this stream while detect() still names the same idle sink;
+            // every other build starts from what detect() reports, as the sink is built from it.
+            hdmiRouteUnderIdleBluetooth = null
+            val idleBluetoothRoute = currentAudioOutputRoute?.takeIf { it.isBluetooth }
+            if (hdmiRouteOverride != null && idleBluetoothRoute != null) {
+                val hdmiRoute = AudioOutputRouteDetector.routeOf(hdmiRouteOverride)
+                currentAudioOutputRoute = hdmiRoute
+                hdmiRouteUnderIdleBluetooth = HdmiRouteUnderIdleBluetooth(url, hdmiRoute, idleBluetoothRoute.key)
+                if (rememberAudioDelayPerDeviceEnabled) {
+                    applyStoredAudioDelayForCurrentRouteIfEnabled(hdmiRoute)
+                }
+            } else if (rememberAudioDelayPerDeviceEnabled) {
                 applyStoredAudioDelayForCurrentRouteIfEnabled()
             }
             currentAudioOutputRoute?.let { route ->
@@ -1184,6 +1200,7 @@ internal fun PlayerRuntimeController.initializePlayer(
             requestedLibassRenderMode = playerSettings.effectiveLibassRenderMode
             // ── Track Selector Setup ──
             // Read once per build: the selector runs on the playback thread for every reselection.
+            val hbrTunnelOn = hbrTunnelAllowed(DebugSwitches.flag("debug.nuvio.hbr_tunnel"))
             val dvTunnelDropped = dropsDolbyVisionTunneling(
                 DebugSwitches.flag("debug.nuvio.dv_no_tunnel"),
                 Build.MANUFACTURER
@@ -1233,8 +1250,11 @@ internal fun PlayerRuntimeController.initializePlayer(
                             predictTunnelVideoDecoderNames(
                                 mappedTrackInfo,
                                 rendererFormatSupports,
+                                tunnelPredictionCodecSelector,
+                                displayDv = capsForDiagnostics.displayDv
                             )
                         },
+                        hbrTunnelAllowed = hbrTunnelOn
                     )
                     if (isHls) {
                         for (rendererIndex in 0 until mappedTrackInfo.rendererCount) {
@@ -1456,7 +1476,7 @@ internal fun PlayerRuntimeController.initializePlayer(
             // Bluetooth media sink (A2DP / LE Audio): Media3 only advertises PCM. Do not attempt
             // optical/HDMI passthrough — decode to PCM and let the BT stack encode SBC/AAC/aptX/LDAC.
             val isBluetoothAudioOutput = currentAudioOutputRoute?.isBluetooth == true ||
-                AudioOutputRouteDetector.isBluetoothMediaOutput(context)
+                (hdmiRouteOverride == null && AudioOutputRouteDetector.isBluetoothMediaOutput(context))
             // Force-optical must never win over Bluetooth: AC3/DTS AudioTrack to A2DP fails hard.
             val isForcePassthroughActive = AudioInitPcmRule.forcedDolbyDigitalActive(
                 settingOn = playerSettings.forceOpticalPassthrough,
@@ -1636,6 +1656,10 @@ internal fun PlayerRuntimeController.initializePlayer(
                 bluetoothForcePcm = isBluetoothAudioOutput,
                 manualAddedEncodings = silentBox.added,
                 iecCheckOnSpeaker = silentBox.probeIec,
+                hdmiRoutedDevice = hdmiRouteOverride?.takeIf { !isBluetoothAudioOutput },
+                // Read on the playback thread. The stream can change while this sink lives on (source
+                // switch, reused player), and a pin is written for the current stream.
+                outputRouteKey = sinkOutputRouteKey(),
                 nativeFelActive = nativeFelActive,
                 onNativeSelectionChanged = { selected -> nativeVideoSelection.update(nativeSelectionOwner, selected) },
                 nativeMelEnabled = am9SystemProperty("debug.nuvio.native_dv7_mel") != "0",
@@ -2552,6 +2576,7 @@ internal fun PlayerRuntimeController.initializePlayer(
 
                         if (isFirstFrame) {
                             currentDiagnostics = recordFirstFrameDiagnostics(this@apply, currentDiagnostics, playerSettings)
+                            scheduleHdmiRouteUnderBluetoothPinCheck("first frame")
                         }
                     }
 
@@ -3857,6 +3882,31 @@ internal fun videoCodecQueueing(switch: Boolean?, manufacturer: String?, sdkInt:
     }
 
 /**
+ * Whether the fork's IEC61937 packer may claim TrueHD/DTS-HD. Optical, a Bluetooth route
+ * and a stream whose IEC path already failed always keep it off. debug.nuvio.hbr_iec=1/0
+ * forces it on or off; unset, the "System passthrough" setting decides. It is off unless
+ * saved, so the packer is the default on every box: on the Shield the platform path
+ * restarted a DTS-HD track after a seek and a pause, the packer did not (Q1.2).
+ */
+internal fun hbrIecEnabled(
+    switch: Boolean?,
+    useSystemPassthrough: Boolean,
+    forceOpticalPassthrough: Boolean,
+    bluetoothForcePcm: Boolean,
+    iecOff: Boolean
+): Boolean {
+    if (forceOpticalPassthrough || bluetoothForcePcm || iecOff) return false
+    return switch ?: !useSystemPassthrough
+}
+
+/**
+ * Whether a TrueHD/DTS-HD track the platform sink plays directly keeps tunnelling instead of
+ * the hbr-format demotion. debug.nuvio.hbr_tunnel=1/0 forces it; unset, on for Nvidia only.
+ */
+internal fun hbrTunnelAllowed(switch: Boolean?, manufacturer: String? = Build.MANUFACTURER): Boolean =
+    switch ?: DeviceProfile.isNvidia(manufacturer)
+
+/**
  * Stats HUD text for [mode]. Media3's default is async from API 31, and on Fire TV from API 28
  * (Amazon manufacturer stands in for its Fire TV feature check).
  */
@@ -3899,6 +3949,10 @@ private class SubtitleOffsetRenderersFactory(
     private val bluetoothForcePcm: Boolean = false,
     private val manualAddedEncodings: Set<Int> = emptySet(),
     private val iecCheckOnSpeaker: Boolean = false,
+    /** HDMI device the output was seen on under a wrong Bluetooth pin; media3 judges it instead of the device list. */
+    private val hdmiRoutedDevice: android.media.AudioDeviceInfo? = null,
+    /** The media route key for the IEC sink's route gate: detect(), corrected by the idle-Bluetooth HDMI pin. */
+    private val outputRouteKey: () -> String?,
     /** Native FEL: put [com.nuvio.tv.core.player.amlfel.AmlDvFelVideoRenderer] first (claims DV P7 only). */
     private val nativeFelActive: Boolean = false,
     private val onNativeSelectionChanged: (Boolean) -> Unit = {},
@@ -4043,7 +4097,7 @@ private class SubtitleOffsetRenderersFactory(
                     .setAudioCapabilities(pinned)
             }
             isTelevision -> {
-                val pinned = SilentHdmiBox.widen(PassthroughOutputReturn.capabilities(context), manualAddedEncodings)
+                val pinned = SilentHdmiBox.widen(PassthroughOutputReturn.capabilities(context, hdmiRoutedDevice), manualAddedEncodings)
                 pinnedOutputEncodings = PassthroughOutputReturn.encodingsOf(pinned)
                 DefaultAudioSink.Builder()
                     .setAudioCapabilities(pinned)
@@ -4077,14 +4131,19 @@ private class SubtitleOffsetRenderersFactory(
             android.provider.Settings.Global.getString(context.contentResolver, "nuvio_reduced_start_threshold")
         }.getOrNull()?.trim()?.toIntOrNull() ?: defaultStartThresholdFrames
         if (reducedStartThresholdFrames > 0) {
-            Log.w(PlayerRuntimeController.TAG, "STHRESH: DIRECT start threshold -> $reducedStartThresholdFrames frames")
         }
         var speedAwareSink: PlaybackSpeedAwareAudioSink? = null
         val smallBox = BufferSizing.isSmallBox(NuvioExoPlayerPerformanceHelper.getDevicePhysicalRamBytes(context))
         val iecAudioSink = IecPassthroughAudioSink(
             sink = AudioSyncTaps.wrapAudioSink(baseAudioSink),
             trueHdBufferTargetMs = com.nuvio.tv.ui.screens.player.iec.IecStallMargin.trueHdBufferMs(smallBox),
-            hbrIecEnabled = !useSystemPassthrough && !forceOpticalPassthrough && !bluetoothForcePcm && !iecOff,
+            hbrIecEnabled = hbrIecEnabled(
+                switch = DebugSwitches.flag("debug.nuvio.hbr_iec"),
+                useSystemPassthrough = useSystemPassthrough,
+                forceOpticalPassthrough = forceOpticalPassthrough,
+                bluetoothForcePcm = bluetoothForcePcm,
+                iecOff = iecOff
+            ),
             onIecBecameReady = {
                 Handler(Looper.getMainLooper()).post {
                     speedAwareSink?.notifyAudioProcessingRequirementChanged()
@@ -4095,7 +4154,7 @@ private class SubtitleOffsetRenderersFactory(
             audioOutputReady = { PassthroughOutputReturn.outputReadyNow(context) },
             probeOnSpeakerRoute = isTelevision && iecCheckOnSpeaker,
             dtsHdIecEnabled = !dtsHdTvPassthrough,
-            outputRouteKey = { AudioOutputRouteDetector.detect(context)?.key },
+            outputRouteKey = outputRouteKey,
             // Small boxes keep the full DTS queue: the keep-alive's short queue cannot ride out their long GC pauses.
             dtsKeepAliveEnabled = !smallBox,
             stallMemory = com.nuvio.tv.ui.screens.player.iec.IecOutputStallWatch.SharedMemory,
@@ -4814,6 +4873,8 @@ private fun demoteVideoTunnelingWhereFramesNeedTheApp(
 private fun predictTunnelVideoDecoderNames(
     mappedTrackInfo: androidx.media3.exoplayer.trackselection.MappingTrackSelector.MappedTrackInfo,
     rendererFormatSupports: Array<out Array<out IntArray>>,
+    codecSelector: MediaCodecSelector?,
+    displayDv: Boolean?
 ): Set<String>? {
     codecSelector ?: return null
     for (rendererIndex in 0 until mappedTrackInfo.rendererCount) {
@@ -4828,6 +4889,7 @@ private fun predictTunnelVideoDecoderNames(
                 val mime = format.sampleMimeType ?: continue
                 val secure = format.drmInitData != null
                 return runCatching {
+                    PlayerTunnelAvSyncPolicy.tunnelDecoderCandidateMimes(mime, displayDv)
                         .flatMap { candidateMime -> codecSelector.getDecoderInfos(candidateMime, secure, true) }
                         .map { it.name }
                         .toSet()
@@ -4869,17 +4931,15 @@ internal val cappedPassthroughBufferSizeProvider =
         maxOf(minBuffer, minOf(size, capBytes))
     }
 
-private fun passthroughBufferCapBytes(encoding: Int): Int {
-    return when (encoding) {
-        C.ENCODING_DOLBY_TRUEHD -> 2 * 61_440
-        C.ENCODING_DTS_HD, C.ENCODING_DTS_UHD_P2 -> 4 * 30_720
-        C.ENCODING_DTS -> 16 * 2_012
-        C.ENCODING_E_AC3, C.ENCODING_E_AC3_JOC -> 2 * 10_752
-        C.ENCODING_AC3 -> 1_536 * 8
-        C.ENCODING_AC4 -> 16_384
-        else -> 16_384
-    }
-}
+// Read at each track open, so `adb shell setprop debug.nuvio.hbr_buffer_scale <n>` applies to the next one.
+// Unset, Nvidia doubles the TrueHD / DTS-HD caps (PassthroughBufferCaps.hbrScale).
+private fun passthroughBufferCapBytes(encoding: Int): Int =
+    com.nuvio.tv.core.player.PassthroughBufferCaps.capBytes(
+        encoding,
+        com.nuvio.tv.core.player.PassthroughBufferCaps.hbrScale(
+            com.nuvio.tv.core.util.DebugSwitches.int("debug.nuvio.hbr_buffer_scale")
+        )
+    )
 
 private fun DefaultRenderersFactory.applyMapDv7ToHevcIfSupported(enabled: Boolean): DefaultRenderersFactory {
     return runCatching {
@@ -4889,10 +4949,7 @@ private fun DefaultRenderersFactory.applyMapDv7ToHevcIfSupported(enabled: Boolea
     }.getOrElse { this }
 }
 
-@Suppress("unused")
-// Retained for reference only: Builder.setAudioCapabilities is discarded when the
-// builder has a Context, so this never reaches the sink. The force-AC3 path lives
-// in PlaybackSpeedAwareAudioSink.
+// The force-optical sink branch in buildAudioSink pins these capabilities.
 private fun buildStableAudioCapabilities(context: Context, forceOpticalPassthrough: Boolean = false): AudioCapabilities {
     val detected = AudioCapabilities.getCapabilities(context, AudioAttributes.DEFAULT, null)
     val supportedEncodings = mutableListOf<Int>()
