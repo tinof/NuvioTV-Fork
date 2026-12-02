@@ -7,7 +7,10 @@ import android.util.Log
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.Tracks
+import com.nuvio.tv.core.performance.DeviceProfile
 import com.nuvio.tv.core.player.FrameRateUtils
+import com.nuvio.tv.core.util.DebugSwitches
 import com.nuvio.tv.data.local.FrameRateMatchingMode
 import com.nuvio.tv.data.local.InternalPlayerEngine
 import kotlinx.coroutines.Dispatchers
@@ -22,12 +25,152 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 // Absolute ceiling on the whole track-AFR step: the mode switch wait (up to 4 s), the settle wait
-// (AfrSettle cap) and a margin. Timer-released, so it cannot deadlock startup.
+// (AfrSettle cap, from the settle floor) and a margin. Timer-released, so it cannot deadlock startup.
+// On Nvidia the settle wait counts from the stabilized switch, not the request, so it can start
+// late in the switch wait; the larger margin keeps the deadline from cutting it short (B5).
+// A switch-back of the last playback still on its way adds its remaining wait (AfrRestoreWait).
 private const val TRACK_AFR_SWITCH_WAIT_MS = 4_000L
 private const val TRACK_AFR_MARGIN_MS = 1_000L
+private const val TRACK_AFR_MARGIN_NVIDIA_MS = 2_000L
 
-internal fun trackAfrDeadlineMs(userDelayMs: Long): Long =
-    TRACK_AFR_SWITCH_WAIT_MS + com.nuvio.tv.core.player.AfrSettle.capMs(userDelayMs) + TRACK_AFR_MARGIN_MS
+internal fun trackAfrDeadlineMs(
+    userDelayMs: Long,
+    floorMs: Long = com.nuvio.tv.core.player.AfrSettle.MIN_SETTLE_MS,
+    nvidia: Boolean = DeviceProfile.isNvidia()
+): Long =
+    TRACK_AFR_SWITCH_WAIT_MS + com.nuvio.tv.core.player.AfrSettle.capMs(userDelayMs, floorMs) +
+        if (nvidia) TRACK_AFR_MARGIN_NVIDIA_MS else TRACK_AFR_MARGIN_MS
+
+// Shorter hold on Nvidia boxes, so the Shield starts sooner after a switch. 600 and
+// 1200 ms both started a 25 fps DTS-HD title cleanly three times; 600 starts sooner (Q2.5).
+private const val TRACK_AFR_SETTLE_HOLD_NVIDIA_MS = 600L
+
+// Ceiling for the debug.nuvio.afr_settle_ms test switch. trackAfrDeadlineMs grows with the
+// floor, so the deadline still covers the mode-switch wait and the whole settle wait.
+private const val TRACK_AFR_SETTLE_HOLD_MAX_MS = 4_000L
+
+/**
+ * Minimum settle hold after a real switch (the [com.nuvio.tv.core.player.AfrSettle] floor), on
+ * this path and the preflight one (beginAfrSettleHold): 0.6 s on Nvidia, upstream's 2 s elsewhere.
+ * `adb shell setprop debug.nuvio.afr_settle_ms <ms>` overrides it for A/B tests.
+ */
+internal fun trackAfrSettleHoldMs(overrideMs: Int?, manufacturer: String? = Build.MANUFACTURER): Long =
+    overrideMs?.toLong()?.coerceIn(0L, TRACK_AFR_SETTLE_HOLD_MAX_MS)
+        ?: if (DeviceProfile.isNvidia(manufacturer)) {
+            TRACK_AFR_SETTLE_HOLD_NVIDIA_MS
+        } else {
+            com.nuvio.tv.core.player.AfrSettle.MIN_SETTLE_MS
+        }
+
+/**
+ * Where the settle hold counts from. On Nvidia, with no debug.nuvio.afr_settle_ms set, from the
+ * stabilized switch (as measured in Q2.5); otherwise from the request, as upstream does.
+ */
+internal fun afrSettleAnchorElapsed(
+    fromStable: Boolean = DeviceProfile.isNvidia() && DebugSwitches.int("debug.nuvio.afr_settle_ms") == null
+): Long = if (fromStable) {
+    maxOf(FrameRateUtils.lastSwitchStableAtElapsed, FrameRateUtils.lastSwitchRequestedAtElapsed)
+} else {
+    FrameRateUtils.lastSwitchRequestedAtElapsed
+}
+
+/** What the track-AFR step takes down across the display-mode switch. */
+internal enum class TrackAfrQuiesce {
+    NONE,
+    /** Audio only: the live AudioTrack is released before HDMI tears the output down. */
+    AUDIO,
+    /** Audio and video in one step: both renderers leave the tunnel and rejoin it together. */
+    AUDIO_AND_VIDEO
+}
+
+/**
+ * What to quiesce across a track-AFR display-mode switch. Without tunnelling, audio alone.
+ * Under tunnelling, audio alone would move the video renderer out of the tunnel and back, so
+ * nothing is touched, except a TrueHD / DTS-HD track on Nvidia, where audio and video go down
+ * together. A stream already playing without audio is never touched.
+ *
+ * debug.nuvio.afr_quiesce_av=1 takes audio and video down for any TrueHD / DTS-HD track,
+ * tunnelled or not (on the Shield tunnelling may never apply). =0 turns the Nvidia
+ * default off; without tunnelling that still leaves the audio-only quiesce.
+ */
+internal fun trackAfrQuiesce(
+    audioDisabled: Boolean,
+    tunnelingApplied: Boolean,
+    losslessAudio: Boolean,
+    avSwitch: Boolean?,
+    manufacturer: String? = Build.MANUFACTURER
+): TrackAfrQuiesce = when {
+    audioDisabled -> TrackAfrQuiesce.NONE
+    losslessAudio && avSwitch == true -> TrackAfrQuiesce.AUDIO_AND_VIDEO
+    !tunnelingApplied -> TrackAfrQuiesce.AUDIO
+    losslessAudio && (avSwitch ?: DeviceProfile.isNvidia(manufacturer)) -> TrackAfrQuiesce.AUDIO_AND_VIDEO
+    else -> TrackAfrQuiesce.NONE
+}
+
+/** Sample MIME type of the selected audio track, or null. */
+internal fun selectedAudioMimeType(tracks: Tracks): String? {
+    for (group in tracks.groups) {
+        if (group.type != C.TRACK_TYPE_AUDIO) continue
+        for (i in 0 until group.length) {
+            if (group.isTrackSelected(i)) return group.getTrackFormat(i).sampleMimeType
+        }
+    }
+    return null
+}
+
+/**
+ * True while track-AFR has audio and video both off. Track and READY callbacks in that
+ * window see a player without its A/V renderers and must not act on it.
+ */
+internal val PlayerRuntimeController.afrAvQuiesceInFlight: Boolean
+    get() = afrQuiesce == TrackAfrQuiesce.AUDIO_AND_VIDEO
+
+/**
+ * Sets the UI flags a track change reports, except while audio and video are both off for a
+ * track-AFR mode switch ([avQuiesceInFlight]): that selection has no video and no tunnelling,
+ * so the flags keep the values of the real selection, which returns when the quiesce ends (B4).
+ */
+internal fun PlayerUiState.withTrackSelectionFlags(
+    avQuiesceInFlight: Boolean,
+    isHdrVideo: Boolean = this.isHdrVideo,
+    tunnelingApplied: Boolean = this.tunnelingApplied
+): PlayerUiState =
+    if (avQuiesceInFlight) this else copy(isHdrVideo = isHdrVideo, tunnelingApplied = tunnelingApplied)
+
+/** Forgets the quiesce without touching the player (its track parameters are being rebuilt). */
+internal fun PlayerRuntimeController.dropTrackAfrQuiesce() {
+    afrQuiesce = TrackAfrQuiesce.NONE
+    afrQuiescePlayer = null
+    afrQuiesceGeneration = -1
+}
+
+/**
+ * Re-enables what the track-AFR quiesce disabled, on the player it was disabled on; with
+ * [generation], only when that stream's coroutine set it. After an audio-and-video quiesce,
+ * [reseek] seeks to the current position: the renderers rejoin from a clean position and the
+ * player passes through BUFFERING to a READY that the start path can act on. Main thread.
+ */
+internal fun PlayerRuntimeController.endTrackAfrQuiesce(generation: Int? = null, reseek: Boolean = true) {
+    val mode = afrQuiesce
+    if (mode == TrackAfrQuiesce.NONE) return
+    if (generation != null && generation != afrQuiesceGeneration) return
+    val player = afrQuiescePlayer
+    if (player == null || _exoPlayer !== player) {
+        dropTrackAfrQuiesce()
+        return
+    }
+    val builder = player.trackSelectionParameters
+        .buildUpon()
+        .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+    if (mode == TrackAfrQuiesce.AUDIO_AND_VIDEO) builder.setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
+    player.trackSelectionParameters = builder.build()
+    // The seek's callbacks run inside seekTo, while the player still reports the both-off
+    // selection (no video track, no tunnelling); the quiesce stays marked until it returns
+    // so they stand down. Without tunnelling, the re-enabled video renderer draws a new first
+    // frame after the seek, so onRenderedFirstFrame still starts held playback.
+    if (mode == TrackAfrQuiesce.AUDIO_AND_VIDEO && reseek) player.seekTo(player.currentPosition)
+    dropTrackAfrQuiesce()
+}
 
 // How long playback waits to learn the rate of an MKV or TS that declares none.
 private const val UNDECLARED_RATE_PROBE_TIMEOUT_MS = 6_000L
@@ -233,6 +376,8 @@ internal fun PlayerRuntimeController.maybeRunTrackFormatAfr(rawFps: Float, forma
         )
     } ?: true
     val userDelayMs = (settingsNow?.afrSettleDelaySeconds ?: 0) * 1000L
+    val settleFloorMs = trackAfrSettleHoldMs(DebugSwitches.int("debug.nuvio.afr_settle_ms"))
+    val deadlineMs = trackAfrDeadlineMs(userDelayMs, settleFloorMs) + FrameRateUtils.pendingRestoreWaitMs(activity)
 
     trackAfrAttemptedForCurrentStream = true
     afrTrackSwitchInFlight = needsSwitch
@@ -246,16 +391,16 @@ internal fun PlayerRuntimeController.maybeRunTrackFormatAfr(rawFps: Float, forma
     // Stamp this attempt with the current stream's generation; the
     // finally block stands down if a per-stream reset happened meanwhile.
     val startGeneration = afrTrackGeneration
-    // Set true only if we actually disable audio for the switch, so
-    // the finally re-enables exactly what was disabled and can never latch a
-    // muted state on an unrelated exit path.
-    var audioQuiesced = false
+    // What was disabled for the switch, for the settle log. afrQuiesce holds
+    // the same for the finally, which re-enables exactly that and can never
+    // latch a muted state on an unrelated exit path.
+    var quiesced = TrackAfrQuiesce.NONE
     var displayModeSwitched = false
     var switchStartElapsedMs = 0L
 
     scope.launch {
         try {
-            withTimeoutOrNull(trackAfrDeadlineMs(userDelayMs)) {
+            withTimeoutOrNull(deadlineMs) {
                 val playerSettings = playerSettingsDataStore.playerSettings.first()
                 val snapped = FrameRateUtils.snapToStandardRate(rawFps)
                 val prefer23976TrackBias = FrameRateUtils.prefers23976(rawFps)
@@ -305,20 +450,39 @@ internal fun PlayerRuntimeController.maybeRunTrackFormatAfr(rawFps: Float, forma
                 // before the switch removes the live-track teardown entirely.
                 // Skip under an already-audio-disabled stream (don't fight the
                 // existing state machine) and under tunneling (the tunnel
-                    withContext(Dispatchers.Main) {
-                        _exoPlayer?.let { p ->
-                            p.trackSelectionParameters = p.trackSelectionParameters
-                                .buildUpon()
-                                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
-                                .build()
-                        }
                 // clock is the audio track). The player's applied state, not the
                 // preference: track selection can turn tunneling off for a stream.
+                // Tunnelled TrueHD / DTS-HD on Nvidia, or any TrueHD / DTS-HD with
+                // debug.nuvio.afr_quiesce_av=1, takes audio and video down together
+                // instead (trackAfrQuiesce).
+                quiesced = withContext(Dispatchers.Main) {
+                    // Nothing to quiesce when the display already shows the best mode (needsSwitch).
+                    if (!needsSwitch) return@withContext TrackAfrQuiesce.NONE
+                    val p = _exoPlayer ?: return@withContext TrackAfrQuiesce.NONE
+                    val mode = trackAfrQuiesce(
+                        audioDisabled = isAudioDisabledForCurrentPlayback,
+                        tunnelingApplied = p.isTunnelingEnabled,
+                        losslessAudio = PassthroughWaterLevelPacer.isHbrMime(selectedAudioMimeType(p.currentTracks)),
+                        avSwitch = DebugSwitches.flag("debug.nuvio.afr_quiesce_av")
+                    )
+                    if (mode == TrackAfrQuiesce.NONE || afrTrackGeneration != startGeneration) {
+                        return@withContext TrackAfrQuiesce.NONE
                     }
-                    audioQuiesced = true
+                    afrQuiesce = mode
+                    afrQuiescePlayer = p
+                    afrQuiesceGeneration = startGeneration
+                    val builder = p.trackSelectionParameters
+                        .buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+                    if (mode == TrackAfrQuiesce.AUDIO_AND_VIDEO) builder.setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
+                    p.trackSelectionParameters = builder.build()
+                    mode
+                }
+                if (quiesced != TrackAfrQuiesce.NONE) {
                     switchStartElapsedMs = android.os.SystemClock.elapsedRealtime()
                 }
 
+                val switchRequestedAtMs = android.os.SystemClock.elapsedRealtime()
                 val result = FrameRateUtils.matchFrameRateAndWait(
                     activity = activity,
                     frameRate = targetFrameRate,
@@ -329,7 +493,7 @@ internal fun PlayerRuntimeController.maybeRunTrackFormatAfr(rawFps: Float, forma
                 )
 
                 if (result != null) {
-                    val switchedDisplayMode = initialDisplayModeId != null &&
+                    val switchedDisplayMode = result.restoreLanded || initialDisplayModeId != null &&
                         initialDisplayModeId != result.appliedMode.modeId
                     _uiState.update {
                         it.copy(
@@ -343,11 +507,17 @@ internal fun PlayerRuntimeController.maybeRunTrackFormatAfr(rawFps: Float, forma
                     }
                     if (switchedDisplayMode) {
                         displayModeSwitched = true
-                        Log.d(PlayerRuntimeController.TAG, "Track AFR: display mode switched; holding playback until the TV settles")
+                        val switchToStableMs = android.os.SystemClock.elapsedRealtime() - switchRequestedAtMs
+                        Log.d(
+                            PlayerRuntimeController.TAG,
+                            "Track AFR: display mode switched; switchToStableMs=$switchToStableMs " +
+                                "holding playback until the TV settles (floor ${settleFloorMs}ms)"
+                        )
                         com.nuvio.tv.core.player.AfrSettle.awaitSettled(
                             context,
-                            FrameRateUtils.lastSwitchRequestedAtElapsed,
-                            playerSettings.afrSettleDelaySeconds * 1000L
+                            afrSettleAnchorElapsed(),
+                            playerSettings.afrSettleDelaySeconds * 1000L,
+                            settleFloorMs
                         )
                         val sinceSwitchMs = if (switchStartElapsedMs > 0L) {
                             android.os.SystemClock.elapsedRealtime() - switchStartElapsedMs
@@ -357,14 +527,14 @@ internal fun PlayerRuntimeController.maybeRunTrackFormatAfr(rawFps: Float, forma
                         Log.d(
                             PlayerRuntimeController.TAG,
                             "Track AFR settle complete: elapsedSinceSwitchMs=" + sinceSwitchMs +
-                                " audioQuiesced=" + audioQuiesced +
+                                " quiesced=" + quiesced +
                                 " firstFrame=" + hasRenderedFirstFrame
                         )
                     }
                 }
             } ?: Log.w(
                 PlayerRuntimeController.TAG,
-                "Track AFR exceeded absolute deadline (${trackAfrDeadlineMs(userDelayMs)}ms); releasing start gate"
+                "Track AFR exceeded absolute deadline (${deadlineMs}ms); releasing start gate"
             )
         } finally {
             StartSteps.end("frame_rate_switch")
@@ -374,18 +544,12 @@ internal fun PlayerRuntimeController.maybeRunTrackFormatAfr(rawFps: Float, forma
             if (afrTrackGeneration == startGeneration) {
                 afrTrackSwitchInFlight = false
                 if (displayModeSwitched) noteOutputChangeForTunnelWatch()
-                // Symmetric re-enable. Only touch audio if we disabled
-                // it above; runs on every exit path (success, deadline, reset).
-                if (audioQuiesced) {
-                    withContext(Dispatchers.Main) {
-                        _exoPlayer?.let { p ->
-                            p.trackSelectionParameters = p.trackSelectionParameters
-                                .buildUpon()
-                                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
-                                .build()
-                        }
-                    }
-                }
+                // Symmetric re-enable. Only touch the tracks we disabled
+                // above (afrQuiesce, set together with the disable, so a
+                // deadline between the two cannot leave them off); runs on every
+                // exit path (success, deadline, reset). A per-stream reset
+                // already dropped or ended the quiesce.
+                withContext(Dispatchers.Main) { endTrackAfrQuiesce(startGeneration) }
                 resumePlaybackAfterTrackAfrIfHeld()
             }
         }

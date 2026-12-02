@@ -9,6 +9,8 @@ import android.os.Build
 import android.util.Log
 import android.view.Display
 import androidx.media3.common.MimeTypes
+import com.nuvio.tv.core.performance.DeviceProfile
+import com.nuvio.tv.core.util.DebugSwitches
 import io.github.anilbeesetti.nextlib.mediainfo.MediaInfo
 import io.github.anilbeesetti.nextlib.mediainfo.MediaInfoBuilder
 import kotlinx.coroutines.Dispatchers
@@ -51,7 +53,9 @@ object FrameRateUtils {
     private const val TIMESTAMP_REORDER_MARGIN = 16
 
     data class DisplayModeSwitchResult(
-        val appliedMode: Display.Mode
+        val appliedMode: Display.Mode,
+        /** The switch-back of the last playback reached the display while this call waited for it. */
+        val restoreLanded: Boolean = false
     )
 
     private var originalModeId: Int? = null
@@ -59,6 +63,23 @@ object FrameRateUtils {
     /** The mode Arc last asked for the film on screen; null when nothing was asked or the original mode is back. */
     @Volatile var lastRequest: AfrRequest? = null
         private set
+
+    // Switch-back after Stop (scheduleRestoreOriginalDisplayMode). Written on Main.
+    //  - restoreToken: bumped when a new player attaches (cancelPendingRestore)
+    //    and when a playback plans a mode, so a delayed restore posted under an
+    //    older token stands down and originalModeId keeps the UI mode for the
+    //    next restore.
+    //  - restoreRequestedModeId: the mode a restore last asked the window for.
+    //    A playback that starts before the display gets there records it as the
+    //    original, not the content mode the display is still leaving. Until the
+    //    display gets there, a new playback waits for it before planning
+    //    (AfrRestoreWait).
+    //  - restoreRequestedAtElapsed: when that restore was asked for.
+    private const val RESTORE_DELAY_NVIDIA_MS = 750
+    private const val RESTORE_DELAY_MAX_MS = 5_000
+    @Volatile private var restoreToken = 0
+    @Volatile private var restoreRequestedModeId: Int? = null
+    @Volatile private var restoreRequestedAtElapsed = 0L
 
     private const val FRAME_RATE_CACHE_SIZE = 64
     private val frameRateCache = object : LinkedHashMap<String, FrameRateDetection>(FRAME_RATE_CACHE_SIZE, 0.75f, true) {
@@ -381,10 +402,15 @@ object FrameRateUtils {
         return weight
     }
 
-    private fun recordOriginalMode(display: Display) {
+    /** [windowRequestedModeId]: the window's preferredDisplayModeId (0 when unset). */
+    private fun recordOriginalMode(display: Display, windowRequestedModeId: Int) {
         if (originalModeId == null) {
-            originalModeId = display.mode.modeId
+            // A restore this window still asks for is the UI mode, even while the
+            // display is still at the content mode it is leaving.
+            originalModeId = restoreRequestedModeId?.takeIf { it == windowRequestedModeId }
+                ?: display.mode.modeId
         }
+        restoreRequestedModeId = null
     }
 
     /**
@@ -470,7 +496,7 @@ object FrameRateUtils {
         // 25 and 29.97/30 fps play at 50 and 59.94/60 Hz when the display has them: the same clean cadence,
         // with menus, subtitles and the TV's motion handling at their usual rate. Interlaced sources show up
         // here as 25/29.97 and need the field rate anyway.
-        if (!allowLowRates && prefersDoubleRate(frameRate)) {
+        if (!allowLowRates && prefersDoubleRate(frameRate) && !AfrExactFirst.enabled()) {
             pickBestForTarget(modes, frameRate * 2f)?.let {
                 return ModeChoice(it, ModeMatchQuality.DOUBLE)
             }
@@ -680,6 +706,8 @@ object FrameRateUtils {
         if (frameRate < MIN_AFR_SWITCH_FPS) return false
         return runCatching {
             val display = activity.window?.decorView?.display ?: return null
+            // matchFrameRateAndWait waits for this switch-back first: a mode change either way.
+            if (restoreInFlight(activity.window, display) != null) return true
             val activeSpec = display.mode.toSpec()
             val choice = planDisplayMode(
                 modes = display.supportedModes.map { it.toSpec() },
@@ -720,9 +748,17 @@ object FrameRateUtils {
         var seamless: Boolean? = null
         var fromHz: Float? = null
         var fromModeId: Int? = null
+        // The Display the switch was requested on, for the poll below.
+        var switchDisplay: Display? = null
+        var switchRequestedAtMs = 0L
+        var restoreLanded = false
         val switchPlan = withContext(Dispatchers.Main) {
+            // A new playback owns the display mode now: a switch-back still pending
+            // from the last one must not land in the middle of it.
+            restoreToken++
             val window = activity.window ?: return@withContext null
             val display = window.decorView.display ?: return@withContext null
+            restoreLanded = awaitRestoreInFlight(activity, window, display) ?: return@withContext null
             val activeMode = display.mode
             fromHz = activeMode.refreshRate
             fromModeId = activeMode.modeId
@@ -759,7 +795,7 @@ object FrameRateUtils {
                     DisplayModeSwitchResult(activeMode)
                 )
             }
-            recordOriginalMode(display)
+            recordOriginalMode(display, window.attributes.preferredDisplayModeId)
             lastRequest = AfrRequest(
                 modeId = modeBest.modeId,
                 refreshHz = modeBest.refreshRate,
@@ -811,6 +847,8 @@ object FrameRateUtils {
             layoutParams.preferredDisplayModeId = modeBest.modeId
             window.attributes = layoutParams
             lastSwitchRequestedAtElapsed = android.os.SystemClock.elapsedRealtime()
+            switchDisplay = display
+            switchRequestedAtMs = System.currentTimeMillis()
             Pair(modeBest, null)
         } ?: return null
 
@@ -821,38 +859,57 @@ object FrameRateUtils {
         }
 
         val expectedMode = switchPlan.first ?: return null
-        var stablePolls = 0
+        val display = switchDisplay ?: return null
         var lastMode: Display.Mode? = null
-        val start = System.currentTimeMillis()
 
-        while (System.currentTimeMillis() - start < SWITCH_TIMEOUT_MS) {
-            val mode = withContext(Dispatchers.Main) {
-                activity.window?.decorView?.display?.mode
-            } ?: break
-
-            lastMode = mode
-            val modeStable = switchReported(mode.modeId, mode.refreshRate, expectedMode.modeId, expectedMode.refreshRate, fromModeId)
-            if (modeStable) {
-                stablePolls += 1
-                if (stablePolls >= SWITCH_REQUIRED_STABLE_POLLS) {
-                    Log.d(
-                        TAG,
-                        "Display mode switch stabilized at ${mode.refreshRate}Hz (modeId=${mode.modeId})"
-                    )
-                    com.nuvio.tv.core.report.PlaybackRecorder.event(
-                        com.nuvio.tv.core.report.RecorderEvent.DISPLAY_MODE,
-                        "android_reports hz=${mode.refreshRate}"
-                    )
-                    DisplayRefreshMeter.measure(mode.refreshRate, seamless, fromHz = fromHz)
-                    markRequest(expectedMode.modeId, AfrRequest.REACHED)
-                    return DisplayModeSwitchResult(mode)
+        // Poll off the main thread. Each Main hop queues behind startup work: on the
+        // Shield that made "stabilized" land ~2 s after the request while
+        // DisplayManager had the new mode after ~400 ms. Display.getMode() needs no
+        // Looper: on Android 11 it is synchronized on the Display and refreshes
+        // DisplayInfo from DisplayManagerGlobal (under its lock, through a cache the
+        // system invalidates on every display change), so each read is current.
+        val stableMode = withContext(Dispatchers.IO) {
+            var stablePolls = 0
+            var polls = 0
+            while (System.currentTimeMillis() - switchRequestedAtMs < SWITCH_TIMEOUT_MS) {
+                if (activity.isDestroyed) break
+                val mode = display.mode
+                polls += 1
+                lastMode = mode
+                val modeStable = switchReported(mode.modeId, mode.refreshRate, expectedMode.modeId, expectedMode.refreshRate, fromModeId)
+                if (modeStable) {
+                    stablePolls += 1
+                    if (stablePolls >= SWITCH_REQUIRED_STABLE_POLLS) {
+                        Log.d(
+                            TAG,
+                            switchStabilizedMessage(
+                                refreshRate = mode.refreshRate,
+                                modeId = mode.modeId,
+                                elapsedMs = System.currentTimeMillis() - switchRequestedAtMs,
+                                polls = polls
+                            )
+                        )
+                        return@withContext mode
+                    }
+                } else {
+                    stablePolls = 0
                 }
-            } else {
-                stablePolls = 0
+                delay(SWITCH_POLL_INTERVAL_MS)
             }
-            delay(SWITCH_POLL_INTERVAL_MS)
+            null
+        }
+        if (stableMode != null) {
+            com.nuvio.tv.core.report.PlaybackRecorder.event(
+                com.nuvio.tv.core.report.RecorderEvent.DISPLAY_MODE,
+                "android_reports hz=${stableMode.refreshRate}"
+            )
+            lastSwitchStableAtElapsed = android.os.SystemClock.elapsedRealtime()
+            DisplayRefreshMeter.measure(stableMode.refreshRate, seamless, fromHz = fromHz)
+            markRequest(expectedMode.modeId, AfrRequest.REACHED)
+            return DisplayModeSwitchResult(restoreLanded = restoreLanded, appliedMode = stableMode)
         }
 
+        lastSwitchStableAtElapsed = android.os.SystemClock.elapsedRealtime()
         val fallbackMode = lastMode ?: expectedMode
         Log.w(
             TAG,
@@ -863,8 +920,12 @@ object FrameRateUtils {
             "timed_out lastHz=${fallbackMode.refreshRate}"
         )
         markRequest(expectedMode.modeId, AfrRequest.TIMED_OUT)
-        return DisplayModeSwitchResult(fallbackMode)
+        return DisplayModeSwitchResult(restoreLanded = restoreLanded, appliedMode = fallbackMode)
     }
+
+    /** Log parsers match the "Display mode switch stabilized at" prefix; keep it as is. */
+    internal fun switchStabilizedMessage(refreshRate: Float, modeId: Int, elapsedMs: Long, polls: Int): String =
+        "Display mode switch stabilized at ${refreshRate}Hz (modeId=$modeId) after ${elapsedMs}ms polls=$polls"
 
     fun cleanupDisplayListener() {
         // Kept for API compatibility with existing call sites.
@@ -873,6 +934,7 @@ object FrameRateUtils {
     fun clearOriginalDisplayMode() {
         originalModeId = null
         lastRequest = null
+        restoreRequestedModeId = null
     }
 
     private fun markRequest(modeId: Int, result: String) {
@@ -880,8 +942,202 @@ object FrameRateUtils {
         if (request.modeId == modeId) lastRequest = request.copy(result = result)
     }
 
+    /** What the switch-back after Stop does; see [displayModeRestorePlan]. */
+    internal sealed interface DisplayModeRestorePlan {
+        /** Leave the display at the content mode and forget the original. */
+        data object Skip : DisplayModeRestorePlan
+        data object Immediate : DisplayModeRestorePlan
+        data class Delayed(val delayMs: Long) : DisplayModeRestorePlan
+    }
+
+    /**
+     * debug.nuvio.afr_restore_skip=1 skips the switch-back. Otherwise, if the activity is
+     * gone (finishing, destroyed, or its window is detached), Nvidia skips the switch-back
+     * and clears the original mode while other devices restore at once. Otherwise the delay is
+     * debug.nuvio.afr_restore_delay_ms, or 750 ms on Nvidia and 0 elsewhere, clamped to
+     * 0..5000 ms; 0 ms restores at once.
+     */
+    internal fun displayModeRestorePlan(
+        skipSwitch: Boolean?,
+        delaySwitchMs: Int?,
+        isNvidia: Boolean,
+        activityGone: Boolean
+    ): DisplayModeRestorePlan {
+        if (skipSwitch == true) return DisplayModeRestorePlan.Skip
+        if (activityGone) {
+            return if (isNvidia) DisplayModeRestorePlan.Skip else DisplayModeRestorePlan.Immediate
+        }
+        val delayMs = (delaySwitchMs ?: if (isNvidia) RESTORE_DELAY_NVIDIA_MS else 0)
+            .coerceIn(0, RESTORE_DELAY_MAX_MS)
+        if (delayMs == 0) return DisplayModeRestorePlan.Immediate
+        return DisplayModeRestorePlan.Delayed(delayMs.toLong())
+    }
+
+    internal fun isActivityGone(
+        isFinishing: Boolean,
+        isDestroyed: Boolean,
+        isDecorAttached: Boolean
+    ): Boolean = isFinishing || isDestroyed || !isDecorAttached
+
+    /**
+     * The switch-back when the player closes (START_STOP). On the Shield a switch-back in
+     * the same frames that destroy the player SurfaceView and resume the previous screen
+     * once hung the NVIDIA composer HAL, so Nvidia waits until the video surface is gone,
+     * and skips the switch-back (clearing the original mode) if the activity is already
+     * finishing, destroyed, or its window is detached. Non-Nvidia devices restore at once
+     * when the activity is gone. A new player that attaches before the delay ends cancels
+     * the restore (see [cancelPendingRestore]) and keeps the original UI mode for its own.
+     * After the delay the mode change also waits for the film's video decoder to finish its
+     * release, as upstream's switch-back does ([restoreOriginalDisplayModeAfterVideoRelease]).
+     * While a decoder is still releasing, that wait ends without a mode change when the activity
+     * is gone by then, on every device, as in upstream.
+     * debug.nuvio.afr_restore_decoder_wait=0 goes back to the plain restore. Main thread.
+     */
+    fun scheduleRestoreOriginalDisplayMode(activity: Activity) {
+        val skipSwitch = DebugSwitches.flag("debug.nuvio.afr_restore_skip")
+        val waitForDecoder = restoreWaitsForDecoder(DebugSwitches.flag("debug.nuvio.afr_restore_decoder_wait"))
+        val plan = displayModeRestorePlan(
+            skipSwitch = skipSwitch,
+            delaySwitchMs = DebugSwitches.int("debug.nuvio.afr_restore_delay_ms"),
+            isNvidia = DeviceProfile.isNvidia(),
+            activityGone = isActivityGone(
+                isFinishing = activity.isFinishing,
+                isDestroyed = activity.isDestroyed,
+                isDecorAttached = activity.window?.decorView?.isAttachedToWindow == true
+            )
+        )
+        val token = newRestoreToken()
+        when (plan) {
+            DisplayModeRestorePlan.Skip -> {
+                if (originalModeId != null) {
+                    val reason = if (skipSwitch == true) {
+                        "debug.nuvio.afr_restore_skip"
+                    } else {
+                        "activity finishing/destroyed or window detached"
+                    }
+                    Log.i(TAG, "Leaving the display at the content mode ($reason)")
+                }
+                clearOriginalDisplayMode()
+            }
+            DisplayModeRestorePlan.Immediate -> {
+                if (originalModeId != null) Log.i(TAG, "Restoring display mode after 0ms")
+                restoreAfterStop(activity, token, waitForDecoder)
+            }
+            is DisplayModeRestorePlan.Delayed -> {
+                if (originalModeId == null) return
+                val decorView = activity.window?.decorView
+                if (decorView == null) {
+                    Log.i(TAG, "Restoring display mode after 0ms")
+                    restoreAfterStop(activity, token, waitForDecoder)
+                    return
+                }
+                decorView.postDelayed({
+                    if (isRestoreCurrent(token)) {
+                        Log.i(TAG, "Restoring display mode after ${plan.delayMs}ms")
+                        restoreAfterStop(activity, token, waitForDecoder)
+                    }
+                }, plan.delayMs)
+            }
+        }
+    }
+
+    /** debug.nuvio.afr_restore_decoder_wait: unset or 1 waits for the decoder release, 0 restores at once. */
+    internal fun restoreWaitsForDecoder(switch: Boolean?): Boolean = switch != false
+
+    /**
+     * The switch-back itself, once [scheduleRestoreOriginalDisplayMode] decided it is due. With the decoder
+     * wait it stands down when a new player attached in the meantime ([token] is stale). Main thread.
+     */
+    private fun restoreAfterStop(activity: Activity, token: Int, waitForDecoder: Boolean) {
+        if (waitForDecoder) {
+            restoreOriginalDisplayModeAfterVideoRelease(activity, stillCurrent = { isRestoreCurrent(token) })
+        } else {
+            restoreOriginalDisplayMode(activity)
+        }
+    }
+
+    /**
+     * A new player attaches: a delayed switch-back still pending from the last player stands
+     * down, whether or not the new one plans a mode, so it cannot land in the middle of the
+     * new playback. originalModeId keeps the UI mode for the next restore. Main thread.
+     */
+    fun cancelPendingRestore() {
+        restoreToken++
+    }
+
+    /** The token a switch-back is posted under; any later token makes it stale. Main thread. */
+    internal fun newRestoreToken(): Int = ++restoreToken
+
+    /** True while no new player or switch-back has superseded [token]. Main thread. */
+    internal fun isRestoreCurrent(token: Int): Boolean = token == restoreToken
+
+    /** The mode an issued switch-back still waits for on [display]; see [AfrRestoreWait.pendingModeId]. Main. */
+    private fun restoreInFlight(window: android.view.Window?, display: Display): Int? =
+        AfrRestoreWait.pendingModeId(
+            restoreModeId = restoreRequestedModeId,
+            windowModeId = window?.attributes?.preferredDisplayModeId ?: 0,
+            displayModeId = display.mode.modeId,
+            issuedAtElapsed = restoreRequestedAtElapsed,
+            nowElapsed = android.os.SystemClock.elapsedRealtime()
+        )
+
+    /** How long a playback planned now could wait for the switch-back; 0 when none is on its way. Main. */
+    fun pendingRestoreWaitMs(activity: Activity): Long {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return 0L
+        val window = activity.window ?: return 0L
+        val display = window.decorView.display ?: return 0L
+        if (restoreInFlight(window, display) == null) return 0L
+        return AfrRestoreWait.remainingMs(restoreRequestedAtElapsed, android.os.SystemClock.elapsedRealtime())
+    }
+
+    /**
+     * Called on Main from the plan block of [matchFrameRateAndWait], after it took the display over. Waits off
+     * the main thread for a switch-back that the display has not reached yet (B1). Null: stand down. True: the
+     * switch-back landed, a mode change the caller's settle hold must cover; the switch stamps are set for it.
+     * False: nothing was on its way, or the wait timed out; plan against the display as it is.
+     */
+    private suspend fun awaitRestoreInFlight(activity: Activity, window: android.view.Window, display: Display): Boolean? {
+        val modeId = restoreInFlight(window, display) ?: return false
+        val token = restoreToken
+        val issuedAt = restoreRequestedAtElapsed
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        val outcome = withContext(Dispatchers.IO) {
+            AfrRestoreWait.await(
+                modeId = modeId,
+                deadlineElapsed = issuedAt + AfrRestoreWait.TIMEOUT_MS,
+                readModeId = { runCatching { display.mode.modeId }.getOrNull() },
+                stoodDown = { activity.isDestroyed || restoreToken != token || restoreRequestedModeId != modeId },
+                nowElapsed = { android.os.SystemClock.elapsedRealtime() }
+            )
+        }
+        val now = android.os.SystemClock.elapsedRealtime()
+        val landed = AfrRestoreWait.conclude(outcome, stillOwner = restoreToken == token && !activity.isDestroyed)
+        val word = when (landed) {
+            null -> "stood_down"
+            true -> "reached"
+            false -> "timed_out"
+        }
+        Log.i(TAG, "AFR: waited ${now - startedAt}ms for the switch-back to modeId=$modeId: $word")
+        com.nuvio.tv.core.report.PlaybackRecorder.event(
+            com.nuvio.tv.core.report.RecorderEvent.DISPLAY_MODE,
+            "restore_wait $word ms=${now - startedAt}"
+        )
+        if (landed == true) {
+            lastSwitchRequestedAtElapsed = issuedAt
+            lastSwitchStableAtElapsed = now
+        }
+        return landed
+    }
+
     /** Elapsed-realtime of the last display mode request, for the settle wait. 0 before any. */
     @Volatile var lastSwitchRequestedAtElapsed: Long = 0L
+        private set
+
+    /**
+     * Elapsed-realtime when the last requested mode was reported stable (or the poll timed out),
+     * for the Nvidia settle anchor. 0 before any.
+     */
+    @Volatile var lastSwitchStableAtElapsed: Long = 0L
         private set
 
     /**
@@ -913,7 +1169,8 @@ object FrameRateUtils {
      */
     fun restoreOriginalDisplayModeAfterVideoRelease(
         activity: Activity,
-        gate: VideoCodecReleaseGate = VideoCodecReleaseGate.shared
+        gate: VideoCodecReleaseGate = VideoCodecReleaseGate.shared,
+        stillCurrent: () -> Boolean = { true }
     ) {
         if (gate.pendingCount() == 0) {
             Log.i(TAG, "AFR_RESTORE: order=decoder_released_first waitMs=0")
@@ -927,6 +1184,11 @@ object FrameRateUtils {
             val released = gate.awaitPending(RESTORE_AFTER_DECODER_WAIT_MS, who = "afr")
             val waitedMs = android.os.SystemClock.elapsedRealtime() - startedAt
             main.post {
+                // A new player attached during the wait, whether or not it planned a mode (cancelPendingRestore).
+                if (!stillCurrent()) {
+                    Log.i(TAG, "AFR_RESTORE: skipped, superseded by a new player waitMs=$waitedMs")
+                    return@post
+                }
                 if (!restoreStillWanted(askedAt, lastSwitchRequestedAtElapsed, activity.isFinishing || activity.isDestroyed)) {
                     Log.i(TAG, "AFR_RESTORE: skipped, another film asked for a mode waitMs=$waitedMs")
                     return@post
@@ -964,6 +1226,8 @@ object FrameRateUtils {
                 val layoutParams = window.attributes
                 layoutParams.preferredDisplayModeId = targetModeId
                 window.attributes = layoutParams
+                restoreRequestedModeId = targetModeId
+                restoreRequestedAtElapsed = android.os.SystemClock.elapsedRealtime()
                 originalModeId = null
                 true
             }

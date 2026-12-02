@@ -184,8 +184,12 @@ internal fun PlayerRuntimeController.updateAvailableTracks(tracks: Tracks) {
     val effectiveVideoFormat = selectedVideoFormat ?: firstVideoFormat
     val chapters = chaptersFor(tracks)
     _uiState.update {
-        it.copy(
-            isHdrVideo = isHdrVideoFormat(selectedVideoFormat),
+        it.withTrackSelectionFlags(
+            // maybeRunTrackFormatAfr above can start the quiesce; only the both-off
+            // selection, which has no selected video, is held back.
+            avQuiesceInFlight = selectedVideoFormat == null && afrAvQuiesceInFlight,
+            isHdrVideo = isHdrVideoFormat(selectedVideoFormat)
+        ).copy(
             chapters = chapters,
             showChaptersPanel = it.showChaptersPanel && chapters.isNotEmpty()
         )
@@ -245,7 +249,9 @@ internal fun PlayerRuntimeController.updateAvailableTracks(tracks: Tracks) {
         }
         if (currentVideoTrackIsLikelyVc1 &&
             !currentVideoTrackSelected &&
-            !isVc1TrackSelectionBypassActiveForCurrentPlayback
+            !isVc1TrackSelectionBypassActiveForCurrentPlayback &&
+            // Unselected only while track-AFR has video off for the mode switch.
+            !afrAvQuiesceInFlight
         ) {
             val currentPosition = _exoPlayer?.currentPosition ?: 0L
             vc1TrackSelectionBypassStreamUrls.add(currentStreamUrl)
@@ -466,7 +472,8 @@ internal fun PlayerRuntimeController.maybeAdjustLibassPipelineForTracks(tracks: 
         requestedLibassRenderMode == com.nuvio.tv.data.local.LibassRenderMode.VIDEO_EFFECT &&
         !hasDetectedDolbyVisionForCurrentStream &&
         !isTunnelingActiveForCurrentPlayback &&
-        !isNativeFelActiveForCurrentPlayback
+        !isNativeFelActiveForCurrentPlayback &&
+        !afrAvQuiesceInFlight
 
     // Don't rebuild just to drop libass, except when it's holding the MKV extractor on a DV
     // file and blocking conversion; then drop it so the DV extractor runs.
