@@ -47,6 +47,8 @@ import com.nuvio.tv.ui.components.NuvioDialog
 import com.nuvio.tv.ui.theme.NuvioTheme
 import com.nuvio.tv.ui.v2.components.arcSurfaceColor
 
+// ROADMAP DV4.8: the saved manifest folder for converted HLG tracks, next to the conversion setting; DV4.13: the
+// HDR10 toggle under it.
 
 /** The manifest rows work only where the conversion row works and with the conversion on. */
 internal fun dvManifestRowsEnabled(parentEnabled: Boolean, stripMode: Boolean, convertOn: Boolean): Boolean =
@@ -84,6 +86,13 @@ internal fun DvManifestRows(
         value = settings.dvManifestUrl.ifBlank { stringResource(R.string.playback_dv_manifest_url_not_set) },
         enabled = enabled && settings.dvManifestEnabled,
         onClick = { onOpenDialog(PlaybackDialog.DV_MANIFEST_URL) }
+    )
+    SettingsToggleRow(
+        title = stringResource(R.string.playback_dv_manifest_hdr10_title),
+        subtitle = stringResource(R.string.playback_dv_manifest_hdr10_sub),
+        checked = settings.dvManifestHdr10,
+        onToggle = { onUpdate { setDvManifestHdr10(!settings.dvManifestHdr10) } },
+        enabled = enabled && settings.dvManifestEnabled
     )
 }
 

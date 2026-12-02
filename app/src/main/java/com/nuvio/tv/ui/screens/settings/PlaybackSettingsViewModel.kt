@@ -436,6 +436,10 @@ class PlaybackSettingsViewModel @Inject constructor(
         playerSettingsDataStore.setDvManifestEnabled(enabled)
     }
 
+    suspend fun setDvManifestHdr10(enabled: Boolean) {
+        playerSettingsDataStore.setDvManifestHdr10(enabled)
+    }
+
     suspend fun setDvManifestUrl(url: String) {
         playerSettingsDataStore.setDvManifestUrl(url)
     }
