@@ -987,10 +987,15 @@ object FrameRateUtils {
      * finishing, destroyed, or its window is detached. Non-Nvidia devices restore at once
      * when the activity is gone. A new player that attaches before the delay ends cancels
      * the restore (see [cancelPendingRestore]) and keeps the original UI mode for its own.
-     * Main thread.
+     * After the delay the mode change also waits for the film's video decoder to finish its
+     * release, as upstream's switch-back does ([restoreOriginalDisplayModeAfterVideoRelease]).
+     * While a decoder is still releasing, that wait ends without a mode change when the activity
+     * is gone by then, on every device, as in upstream.
+     * debug.nuvio.afr_restore_decoder_wait=0 goes back to the plain restore. Main thread.
      */
     fun scheduleRestoreOriginalDisplayMode(activity: Activity) {
         val skipSwitch = DebugSwitches.flag("debug.nuvio.afr_restore_skip")
+        val waitForDecoder = restoreWaitsForDecoder(DebugSwitches.flag("debug.nuvio.afr_restore_decoder_wait"))
         val plan = displayModeRestorePlan(
             skipSwitch = skipSwitch,
             delaySwitchMs = DebugSwitches.int("debug.nuvio.afr_restore_delay_ms"),
@@ -1016,23 +1021,38 @@ object FrameRateUtils {
             }
             DisplayModeRestorePlan.Immediate -> {
                 if (originalModeId != null) Log.i(TAG, "Restoring display mode after 0ms")
-                restoreOriginalDisplayMode(activity)
+                restoreAfterStop(activity, token, waitForDecoder)
             }
             is DisplayModeRestorePlan.Delayed -> {
                 if (originalModeId == null) return
                 val decorView = activity.window?.decorView
                 if (decorView == null) {
                     Log.i(TAG, "Restoring display mode after 0ms")
-                    restoreOriginalDisplayMode(activity)
+                    restoreAfterStop(activity, token, waitForDecoder)
                     return
                 }
                 decorView.postDelayed({
                     if (isRestoreCurrent(token)) {
                         Log.i(TAG, "Restoring display mode after ${plan.delayMs}ms")
-                        restoreOriginalDisplayMode(activity)
+                        restoreAfterStop(activity, token, waitForDecoder)
                     }
                 }, plan.delayMs)
             }
+        }
+    }
+
+    /** debug.nuvio.afr_restore_decoder_wait: unset or 1 waits for the decoder release, 0 restores at once. */
+    internal fun restoreWaitsForDecoder(switch: Boolean?): Boolean = switch != false
+
+    /**
+     * The switch-back itself, once [scheduleRestoreOriginalDisplayMode] decided it is due. With the decoder
+     * wait it stands down when a new player attached in the meantime ([token] is stale). Main thread.
+     */
+    private fun restoreAfterStop(activity: Activity, token: Int, waitForDecoder: Boolean) {
+        if (waitForDecoder) {
+            restoreOriginalDisplayModeAfterVideoRelease(activity, stillCurrent = { isRestoreCurrent(token) })
+        } else {
+            restoreOriginalDisplayMode(activity)
         }
     }
 
@@ -1149,7 +1169,8 @@ object FrameRateUtils {
      */
     fun restoreOriginalDisplayModeAfterVideoRelease(
         activity: Activity,
-        gate: VideoCodecReleaseGate = VideoCodecReleaseGate.shared
+        gate: VideoCodecReleaseGate = VideoCodecReleaseGate.shared,
+        stillCurrent: () -> Boolean = { true }
     ) {
         if (gate.pendingCount() == 0) {
             Log.i(TAG, "AFR_RESTORE: order=decoder_released_first waitMs=0")
@@ -1163,6 +1184,11 @@ object FrameRateUtils {
             val released = gate.awaitPending(RESTORE_AFTER_DECODER_WAIT_MS, who = "afr")
             val waitedMs = android.os.SystemClock.elapsedRealtime() - startedAt
             main.post {
+                // A new player attached during the wait, whether or not it planned a mode (cancelPendingRestore).
+                if (!stillCurrent()) {
+                    Log.i(TAG, "AFR_RESTORE: skipped, superseded by a new player waitMs=$waitedMs")
+                    return@post
+                }
                 if (!restoreStillWanted(askedAt, lastSwitchRequestedAtElapsed, activity.isFinishing || activity.isDestroyed)) {
                     Log.i(TAG, "AFR_RESTORE: skipped, another film asked for a mode waitMs=$waitedMs")
                     return@post
