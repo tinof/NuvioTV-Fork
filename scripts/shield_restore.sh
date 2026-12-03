@@ -1,0 +1,1 @@
+      echo "     no APK copy (snapshot without --pull-apk). To rebuild it: check out ${row:-the commit it was built from (not in .local/shield-builds.tsv)} and run scripts/shield_build_install.sh --suffix $suffix --install (add --local when that commit is not on origin), with the --benchmark or --debuggable flag it was built with" >>"$out"
