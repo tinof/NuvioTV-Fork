@@ -124,7 +124,7 @@ class WorkflowStaticTest(unittest.TestCase):
 
     def test_a_run_is_never_cancelled_by_a_later_one(self):
         self.assertIn("cancel-in-progress: false", self.TEXT)
-        self.assertIn("timeout-minutes: 90", self.TEXT)
+        self.assertIn("timeout-minutes: 45", self.TEXT)
 
     def test_the_input_defaults_are_the_local_scripts(self):
         local = (SCRIPTS / "shield_build_install.sh").read_text()
@@ -253,6 +253,15 @@ elif name == "gradlew":
     names = ("USE_LOCAL_FFMPEG_DECODER", "FFMPEG_SOURCE_DIR", "FFMPEG_BUILD_DIR", "NUVIO_DEBUG_STORE_FILE",
              "GH_TOKEN", "GITHUB_TOKEN")
     Path("gradle-env.json").write_text(json.dumps({n: os.environ.get(n) for n in names}))
+    # The GC log the Gradle JVM writes when the user-home properties name one.
+    props = Path(os.environ["HOME"], ".gradle/gradle.properties")
+    jvmargs = next((l for l in props.read_text().splitlines() if l.startswith("org.gradle.jvmargs=")), "")
+    log = next((a[len("-Xlog:gc:file="):] for a in jvmargs.split() if a.startswith("-Xlog:gc:file=")), None)
+    if log and os.environ.get("FAKE_GC_LOG", "yes") == "yes":
+        Path(log.replace("%p", str(os.getpid()))).write_text(
+            "[0.6s][info][gc] GC(0) Pause Young (Normal) (G1 Evacuation Pause) 24M->3M(256M) 2.1ms\n"
+            "[95.2s][info][gc] GC(41) Pause Young (Normal) (G1 Evacuation Pause) 4410M->3980M(5500M) 41.0ms\n"
+            "[96.0s][info][gc] GC(42) Pause Young (Concurrent Start) (G1 Evacuation Pause) 4120M->3990M(5376M) 30.3ms\n")
     task = next(a for a in args if a.startswith(":app:assembleFull"))
     lower = task[len(":app:assembleFull"):].lower()
     apk = Path(f"app/build/outputs/apk/full/{lower}/app-full-arm64-v8a-{lower}.apk")
@@ -508,10 +517,38 @@ class CiBuildTest(unittest.TestCase):
     def test_gradle_gets_a_heap_for_8_gb_and_no_build_cache(self):
         self.assert_ok(self.ci_build())
         props = (self.home / ".gradle/gradle.properties").read_text()
-        self.assertIn("org.gradle.jvmargs=-Xmx5g", props)
+        jvmargs = re.search(r"^org.gradle.jvmargs=(.*)$", props, re.M).group(1).split()
+        self.assertIn("-Xmx5500m", jvmargs)
+        # G1, the JDK default: ParallelGC's fixed young share left the compile's 3.9 GB no room at 5 GB.
+        self.assertFalse([a for a in jvmargs if a.startswith("-XX:+Use") and a.endswith("GC")])
+        self.assertIn("-XX:+ExitOnOutOfMemoryError", jvmargs)
+        self.assertEqual(1, len([a for a in jvmargs if a.startswith("-Xlog:gc:file=") and a.endswith("/gc-%p.log")]))
         self.assertIn("kotlin.compiler.execution.strategy=in-process\n", props)
         self.assertIn("org.gradle.caching=false\n", props)
         self.assertIn("org.gradle.workers.max=2\n", props)
+
+    def test_the_benchmark_build_gets_6_gb_and_one_worker(self):
+        self.assert_ok(self.ci_build(CLOUD_VARIANT="Benchmark"))
+        props = (self.home / ".gradle/gradle.properties").read_text()
+        self.assertIn(" -Xmx6g ", re.search(r"^org.gradle.jvmargs=(.*)$", props, re.M).group(0).replace("=", "= ") + " ")
+        self.assertIn("org.gradle.workers.max=1\n", props)
+
+    def test_the_peak_heap_from_the_gc_log_goes_into_build_info_and_the_summary(self):
+        summary = self.tmp / "step-summary.md"
+        result = self.ci_build(GITHUB_STEP_SUMMARY=str(summary))
+        self.assert_ok(result)
+        info = json.loads((self.out / "build-info.json").read_text())
+        self.assertEqual({"max": "5500m", "peak_used_mb": 4410, "peak_after_gc_mb": 3990, "peak_committed_mb": 5500,
+                          "gcs": 3, "full_gcs": 0}, info["gradle_heap"])
+        self.assertIn("Gradle heap: peak 4410 MB used", result.stdout)
+        self.assertIn("Gradle heap: peak 4410 MB used", summary.read_text())
+
+    def test_a_build_without_a_gc_log_still_stages_and_says_so(self):
+        result = self.ci_build(FAKE_GC_LOG="no")
+        self.assert_ok(result)
+        info = json.loads((self.out / "build-info.json").read_text())
+        self.assertIsNone(info["gradle_heap"]["peak_used_mb"])
+        self.assertEqual(0, info["gradle_heap"]["gcs"])
 
     # --- local.properties: stripping and masking ---
 
@@ -625,6 +662,9 @@ class CiBuildTest(unittest.TestCase):
         result = self.ci_build(FAKE_GRADLE_EXIT="1")
         self.assertEqual(1, result.returncode, result.stdout + result.stderr)
         self.assertFalse(self.out.exists())
+        # The heap is still reported: an out-of-memory end is the failure it is for.
+        self.assertIn("Gradle heap: peak 4410 MB used", result.stdout)
+        self.assertIn("Gradle failed with exit 1", result.stderr)
 
     # --- the same Gradle arguments as the local script ---
 

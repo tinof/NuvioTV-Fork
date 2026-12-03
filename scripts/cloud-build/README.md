@@ -88,12 +88,15 @@ gh run download <run-id> -R tinof/NuvioTV-Builds -n "shield-apk-$id" -D ".local/
 Other inputs: `-f variant=Benchmark`; `-f debuggable=true -f suffix=.shielddbg` (Debug only);
 `-f version_code=… -f version_name=…`. The defaults are those of `scripts/shield_build_install.sh`.
 `build-info.json` names the commit, the request id, the inputs, the APK's sha256, package and
-certificate, the FFmpeg asset, the property key names (never values), the toolchain and the minutes.
+certificate, the FFmpeg asset, the property key names (never values), the toolchain, the minutes and
+the Gradle JVM's peak heap from its GC log (`gradle_heap`, also in the job summary).
 
 ## Limits
 
-- Runner: 2 vCPU, 8 GB RAM, about 14 GB free disk. Gradle gets `-Xmx5g` with the Kotlin compiler in process, and
-  the runner 6 GB of extra swap; the workflow frees disk when less than 20 GB is free. Timeout 90 minutes.
+- Runner: 2 vCPU, 8 GB RAM, about 14 GB free disk. Gradle gets a 5500 MB G1 heap (6 GB and one worker for the
+  benchmark build) with the Kotlin compiler in process, exits on out-of-memory, and the runner 6 GB of extra
+  swap; the workflow frees disk when less than 20 GB is free. Timeout 45 minutes. Since the sync of 2026-12-02
+  the app's Kotlin compile holds about 3.9 GB: watch `gradle_heap` after each upstream sync.
 - Caches hold downloads only: Gradle dependencies (setup-java), Cargo crates keyed on `Cargo.lock`, and
   cargo-ndk. No build output is cached.
 - The FFmpeg asset goes stale when the FFmpeg tag, the configure flags in
