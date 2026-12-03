@@ -674,7 +674,7 @@ class CloudBuildTest(CloudTree, unittest.TestCase):
 
 
 class InstallScriptTest(CloudTree, unittest.TestCase):
-    """shield_build_install.sh in its default mode over the real shield_cloud_build.py. Never --install."""
+    """shield_build_install.sh in its default mode over the real shield_cloud_build.py. --install only over a fake adb."""
 
     RPU = b"..Java_.. built in the cloud"
     FFMPEG = b"..dcaxll.. linked in the cloud"
@@ -730,6 +730,35 @@ class InstallScriptTest(CloudTree, unittest.TestCase):
         self.assertIn("hlg-to-dv: libnuvio_rpu.so is the stamped build", result.stdout)
         self.assertIn(f"libavcodec.a sha256 {self.pin['libs']['arm64-v8a/libavcodec.a']}", result.stdout)
         self.assertNotIn("installing", result.stdout)  # no --install: the script never reaches adb
+
+    def test_the_install_runs_adb_under_timeout_on_a_host_without_a_command_executable(self):
+        # GNU timeout execs its program by PATH, as this fake does over the fake bin alone. Many hosts have no
+        # external `command` (it is a shell builtin), so `timeout 60 command adb` exits 127 there.
+        adb_dir = self.tmp / "adb"
+        adb_dir.mkdir()
+        (self.bin / "gtimeout").write_text('#!/bin/sh\nshift\nexec /usr/bin/env PATH="$FAKE_EXEC_PATH" "$@"\n')
+        (self.bin / "gtimeout").chmod(0o755)
+        (self.bin / "adb").write_text(
+            '#!/bin/sh\n'
+            'PATH=/usr/bin:/bin\n'  # the device side of the fake; timeout gave it only the fake bin
+            'echo "$*" >> "$FAKE_ADB_DIR/calls"\n'
+            'shift 2\n'
+            'case "$*" in\n'
+            '  "shell getprop ro.product.device") echo mdarcy ;;\n'
+            '  "shell pm path "*) [ -e "$FAKE_ADB_DIR/installed" ] || exit 1; echo package:/data/app/x/base.apk ;;\n'
+            '  "install -r "*) shasum -a 256 "$3" | cut -d" " -f1 > "$FAKE_ADB_DIR/installed"; echo Success ;;\n'
+            '  "shell sha256sum "*) echo "$(cat "$FAKE_ADB_DIR/installed")  /data/app/x/base.apk" ;;\n'
+            '  *) exit 2 ;;\n'
+            'esac\n')
+        (self.bin / "adb").chmod(0o755)
+        self.assertFalse((self.bin / "command").exists())
+        self.env.update(ANDROID_SERIAL="192.0.2.1:5555", FAKE_EXEC_PATH=str(self.bin), FAKE_ADB_DIR=str(adb_dir))
+        result = self.install_script("--install")
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn("== installed hash matches", result.stdout)
+        calls = (adb_dir / "calls").read_text().splitlines()
+        self.assertEqual("-s 192.0.2.1:5555 shell getprop ro.product.device", calls[0])
+        self.assertTrue(any(c.startswith("-s 192.0.2.1:5555 install -r ") for c in calls))
 
     def test_a_dirty_tree_is_refused_with_the_local_hint(self):
         self.write("notes.txt", "x\n")
