@@ -10,6 +10,92 @@ from the second. Line numbers are as of commit 8db45982c.
 From 2026-10-16, roadmap steps carry stable IDs (`<item>.<n>`, for example `R2.1`), and entries from then
 on name the step ID and the PR.
 
+## 2026-12-03: U1.5 sync of 2026-12-02 onto upstream 1.2.0-arc.4 (PR #109)
+
+- [U1.5][desk] Rebased `perf/shield-pass` from `cecc9f7a0` onto `5a207a796` (tag 1.2.0-arc.4, which merges
+  official NuvioTV 1.2.0-beta.4 and official dev `9ce2f22b6`): 646 upstream commits behind (14 first-parent, two
+  official merges), 433 fork commits, the largest sync so far. All 433 were replayed, none dropped, and two
+  upstream test fixes were added (`910f39b57`, `8defc0c75`). The new tip is `e090321dc`. Tags:
+  `sync/2026-12-02/old-{perf,main,base}`. Published on 2026-12-03 with one atomic leased push: `main` `90fd0be71` →
+  `5a207a796`, `perf/shield-pass` `cecc9f7a0` → `e090321dc`. Upstream had not moved, and drift issue #105 closed.
+
+**Classify (tier `fanout`, 9 analysts and a critic):** 22 files conflicted in the trial merge, among them
+`PlayerRuntimeControllerInitialization.kt` (upstream changed it by 525 lines; 22 protected commits touch it),
+`PlayerRuntimeControllerErrorRecovery.kt`, `DolbyVisionCodecFallback.kt`, `TrailerPlayerPool.kt`, the Matroska
+transformer and extractors factory, and several locale files. 126 fork commits touched files upstream changed.
+Verdicts: 0 drops, 0 protected asks, 21 keep-resolve, 5 adapts, 100 keep-clean; 307 commits touched nothing
+upstream changed. The adapt evidence was checked by hand against `upstream/main`. Gemini 4 Neon (high) checked
+the sync plan; it had no terminal, so each of its ten findings was checked in the main session and four were
+taken over. A silent-break check (8 agents) found no break of either protected feature; its three low-confidence
+DTS edge cases became Q6.14 to Q6.16.
+
+**Dry-run (U1.12):** 32 predicted stops, 22 real: 21 predicted and one unpredicted (`9ff337c11`); 11 predicted
+stops applied clean. 14 predicted stops were on protected commits. rerere pre-resolved nothing.
+
+**Cost (U1.17):** the rebase ran in one fresh subagent for about 114 minutes, about 5 minutes per real stop. Wall
+time of the other stages and tokens were not recorded.
+
+**Owner's decisions:**
+
+1. ClearKey: Dolby Vision conversion does not arm on ClearKey playback, because upstream now rewrites no sample
+   there (895209966). Added after the gate in `37b3206ef`; PR #108 made it `DvConversionGate.disarmedByClearKey`.
+2. Codec release: forced async or sync video queueing runs inside upstream's `LeavingScreenCodecAdapterFactory`
+   (`a6edfd954`, `9ff337c11`), so it keeps upstream's background decoder release.
+3. Dolby Vision decoder scan: one `StableScanCache` per secure and tunnelled pair (`669f2674a`), so the feature
+   check still filters the cached scan.
+4. Packaging: take upstream's `useLegacyPackaging = arcBuiltInUsenet` (native libraries unpack at install).
+5. Switch-back after Stop: Nvidia adds upstream's decoder wait after its 750 ms, with a revert switch (PR #108).
+6. IEC head-rate check: take upstream as it is, also for the DTS-HD MA transcode, and check on the device.
+7. Trailers stay silent on Nvidia: no frame-rate hint, with a revert switch (PR #108).
+8. The Shield check comes before the publish.
+
+Also decided during the sync: unit tests and the APK build run on GitHub and local compiles are throttled; the
+sync model changes U1.18 to U1.22; the Modal builder U1.23 (plan approved 2026-12-03).
+
+Settled by repo rules, with no owner question: the other upstream defaults, listed in `docs/shield-todo.md`;
+the DTS-HD MA label moved into upstream's `refreshAudioPathRow` (`14f0cdba0`) and the RPU dump recorder passed by
+name (`b4158f622`), both with every protected line kept verbatim.
+
+**Evidence**
+
+- `verify` (`--allow-new 910f39b57,8defc0c75`, no waiver flag): 396 identical, 37 changed, 0 dropped, 2 new.
+  Protected lines: aac-to-dts 50 commits, 6190 lines, 1 reported lost; hlg-to-dv 121 commits, 19110 lines, 0
+  lost. The one line, `playerSettings.decoderPriority != 0` under `4c8edf532`, is upstream's own text (966b58186,
+  in the old base), which upstream rewrote into `AudioInitPcmRule.forcedDolbyDigitalActive(...)`. The fork's line
+  `playerSettings.decoderPriority != 0 &&` (`88aa47b65`) survives. `verify` exits 1 on it; the owner saw it at the
+  publish question, and U1.21 fixes the attribution.
+- `judgement`: 22 paths differ from the mechanical merge, all declared.
+- Independent review: one Opus (high) reviewer accounted for every fork hunk in the 89 files both sides changed,
+  the order of the fallbacks in `onPlayerError` and the constructor call sites: no P0 or P1, three P2 notes. A
+  Gemini 4 Neon pass on the protected files: LGTM.
+- CI: `Checks` run 46972714152 on `216c2d3a9` failed in the compare job on `AtmosSoundStuckTest`, which saw the
+  closed line before the engine wrote its log line. `910f39b57` waits for both; an injected delay failed the old
+  test (run 46977247590) and passed the new one. Run 46977319003 on `59398c2fc` failed on
+  `ThumbnailCopyDebridTest`, whose `withContext` can return without suspending; `8defc0c75` repeats such a try, and
+  forcing that path failed the old test at the same line (run 46981638766). Run 46981632961 on `e090321dc` is
+  green: no new failures, both runs complete. Upstream tests that failed once in eight runs and are not fixed:
+  `AddonManagerViewModelReorderTest`, `ParallelRangeChunkLeaseTest`, `ServerResumeAfterAccountPullTest`.
+- APK: the cloud build of the follow-up branch (sync tip plus PR #108's first commits) passed `protected-apk` for
+  `libffmpegJNI.so` and `libnuvio_rpu.so`. The first cloud build of it hit its 90-minute limit inside the Kotlin
+  compile; PR #108 moved the build to G1 at 5500 MB (peak 5409 MB).
+- Shield, 2026-12-03 (capture in `~/shield-snapshots/20261203-sync-device-check/`): an HDR10 title with a manifest
+  played as Dolby Vision 8.1, 1202 AUs from the manifest and 0 from the fallback; the switch-back after Stop took
+  the new decoder wait (`AFR_RESTORE: order=decoder_released_first`); `iec_head_rate … off=0`; no crash. The owner
+  marked the other checks passed: HLG to Dolby Vision, stereo AAC to DTS-HD MA, TrueHD or DTS-HD passthrough,
+  the Start/Stop switch-back, Home and trailers, and a 4K remux.
+
+**Follow-ups:** PR #108 (the two Nvidia keeps, two tests, the cloud build's memory, the install step's timeout)
+and this pull request (docs and roadmap).
+
+**Open, for the owner**
+
+- U1.18, the fold, before the next sync; its leased force-push of the default branch needs the owner.
+- U1.23, the Modal builder; writing its Modal Secret needs the owner.
+- Q6.14 to Q6.16, proposed; the owner ranks them.
+
+**Resolution:** level with upstream 1.2.0-arc.4, with both protected features verified line by line, reviewed,
+and checked on the Shield.
+
 ## 2026-11-29: DV4.13 A saved setting for HDR10 manifests (PR #106)
 
 - [DV4.13][desk] A saved setting for HDR10 manifests, "HDR10 from a manifest" under the manifest folder, off by

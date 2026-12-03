@@ -637,6 +637,10 @@ objects across calls, flushes and resets. Counting is stateless, and the IEC sin
 - **Audio path row** (`PlayerRuntimeControllerInitialization.kt:2670-2682`): add a branch before the
   others, `encoding == C.ENCODING_DTS_HD && isDtsTranscode(sourceMime, AUDIO_DTS_HD)` →
   `"DTS-HD MA transcode"`. It reads, for example, "AAC → DTS-HD MA transcode (48 kHz, 2ch)".
+  Since the sync of 2026-12-02 the row is written by upstream's `refreshAudioPathRow`
+  (`PlayerRuntimeControllerInitialization.kt:5482`) at playback start and when the own IEC route takes over. It
+  names a transcode before the IEC check (`transcodeSinkPathLabelForMime`), and a transcode on the own IEC route
+  counts as an IEC row.
 - **Stats** (`AudioRoutingSnapshot.kt:49-71`):
   - move the `isTranscodingDts` branch above `isIecActive` (F6);
   - pick the label from `sinkMime`: `"transcode DTS-HD MA"` or `"transcode DTS"`;
