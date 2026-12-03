@@ -22,3 +22,8 @@ known name. Use the other tools in these cases:
   diagnostics come from generated resources it does not index.
 - Local builds stop the server first (`scripts/stop_kotlin_lsp.sh`); the next
   LSP call starts it again.
+
+Setup on a new machine: `.claude/settings.json` names the plugin marketplace
+and enables `kotlin-lsp`; Claude Code asks to install it when the folder is
+trusted. The server itself comes from `brew install JetBrains/utils/kotlin-lsp`.
+Without both, the LSP cases above fall back to `rg -w`.

@@ -1,4 +1,12 @@
 {
+  "extraKnownMarketplaces": {
+    "claude-code-lsps": {
+      "source": {
+        "source": "github",
+        "repo": "Piebald-AI/claude-code-lsps"
+      }
+    }
+  },
   "enabledPlugins": {
     "kotlin-lsp@claude-code-lsps": true
   }
