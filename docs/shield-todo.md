@@ -62,7 +62,7 @@ lists). Restart playback, or the app for the rows marked *app*.
 | Full swap refuses a single thumbnail decode even with MemAvailable 200 MB above the decode floor (`mdarcy` only). NuvioTV 1.1.0-nt.7.1 (4f7c16200) allows that on 3 GB boxes; the fork's device data from round 3 says no on this box. The refusal also covers the small-box room of upstream's e8cec44a6 (SwapFree 48 MB or more, floor + 300 MB), and the lift after a 4K hardware decoder closes from upstream's f28fb06c6 (sync of 2026-11-03), which needs a low-RAM box and so never runs on `mdarcy`. Other boxes now log `swapRoom=true`. | `thumb_swap_room` (`1` = allow; `0` turns it off on every box) *app* | Logcat `ThumbMem init … swapRoom=false`, refusals `SwapFree … MB < 64` |
 | AV1 trailers need a hardware decoder, so the Shield takes H.264 or VP9, or the HLS or progressive source when YouTube offers only AV1. NuvioTV 1.1.0-beta.7 accepts any decoder that claims the format, Android's software AV1 one included. | `trailer_av1_hw` (`0`) *app* | Logcat `Trailer adaptive: …/<height>p/<codec>` never shows AV1 |
 | Trailers give no frame-rate hint, so only the film player's frame-rate matching switches the HDMI mode. Upstream's seamless hint is a plain rate request on Android 11. | `trailer_rate_hint` (`1` = upstream's hint) | No HDMI mode switch while a Home trailer plays |
-| Low-RAM tier comes from device RAM when buffers are off-heap | `lowram_from_ram` (`0`) *app* | Logcat `BACK_BUFFER_RESOLVED: … lowRam=` |
+| Low-RAM tier comes from device RAM when buffers are off-heap. Since the sync of 2026-12-02 this also keeps upstream's cut of the DV7 back buffer (2cd82e788) off the Shield | `lowram_from_ram` (`0`) *app* | Logcat `BACK_BUFFER_RESOLVED: … lowRam=` |
 | Video codec queueing is async (from the first pass) | `async_codec` (`0`) | HUD dropped-frame row on 4K60 HEVC and an 80+ Mbit/s DV remux |
 | Auto frame-rate matching starts in Start/Stop mode (from the first pass) | Setting "Frame Rate Matching" | Turn off the Shield's own "Match frame rate" while Nuvio AFR is on |
 | The switch back after Stop waits 750 ms, until the player surface is gone (round 3), then waits for the film's video decoder release, as upstream does | `afr_restore_delay_ms` (`0` = at once; up to 5000); `afr_restore_skip` (`1` = stay on the content rate); `afr_restore_decoder_wait` (`0` = plain restore, no decoder wait) | Logcat `Restoring display mode after 750ms`; no black screen or ANR after Stop |
@@ -83,9 +83,11 @@ These are not Nvidia defaults. They are test and repair switches that work the s
 Changes for every device in this round:
 - Controller buttons in the player get default jobs: L1/R1 seek, X play/pause, Y subtitles. They can be
   rebound on the remote-buttons page.
-- Native libraries load straight from the APK (`useLegacyPackaging = false`). This saves eMMC space; the APK
-  download is larger. Upstream ships this itself since the sync of 2026-10-26 (1929fe0d7, aa9ef82d1), so the
-  fork's commit for it was dropped. Device check: mpv playback and seek thumbnails still work.
+- Native libraries unpack at install again since the sync of 2026-12-02 (`useLegacyPackaging = arcBuiltInUsenet`,
+  true by default, merge 773ce22d7): upstream's built-in Usenet engine runs as a program from `nativeLibraryDir`.
+  From the sync of 2026-10-26 until then they loaded straight from the APK (1929fe0d7, aa9ef82d1). The owner took
+  upstream's value (2026-12-02); a build with `-ParcBuiltInUsenet=false` loads them from the APK, without the
+  Usenet engine.
 - `libnuviothumb` is tuned for Cortex-A57 on arm64.
 - Localhost streams report the real HTTP status, so expired links (404/410) and 416 retries are handled (fix on fork
   main). NuvioTV 1.1.0-beta.7 ships its own rebuild of the class that still reports 404/410 as 400; the fork's
@@ -132,7 +134,9 @@ has no setting, upstream's new default applies on the Shield too, with no fork s
   25 and 29.97/30 fps (d14c13cbc); see that section.
 - Buffer sizing keeps a 28 MB margin instead of 100 + 40 MB (47d1c5834), so about 112 MB more buffer can be sized
   at start. Chunk sizes gain a 12 MB step (5ff59fca0). Seek thumbnails fetch with up to 4 lanes while playing
-  instead of 3 (5ea64a68c).
+  instead of 3 (5ea64a68c). Since the sync of 2026-12-02 a box of up to 3.2 GB whose swap is used up (under 50 MB
+  free) at a film's start keeps 164 MB (100 + 64) instead (`BufferSizing.sizingMarginMb`), so the Shield with full
+  swap starts a film with a smaller buffer.
 - The image disk cache follows upstream's rule (126b4b389). The Nvidia `image_cache_tier` row was retired with
   the sync of 2026-11-16, when upstream's rule gave every box 500 MB with 4 GB or more free.
   Pictures are decoded at most at screen size.
@@ -347,6 +351,40 @@ was retired. These apply on the Shield too, with no fork switch unless a row say
   switch yet; S4.2 plans one.
 
 Measurements taken before 2026-11-18 predate these defaults.
+
+### Upstream defaults taken with the sync of 2026-12-02
+
+`perf/shield-pass` was rebased onto ysosrs123's 1.2.0-arc.4 (`5a207a796`), which merges official NuvioTV
+1.2.0-beta.4 and official dev `9ce2f22b6`. Upstream touched three values of this pass: the switch-back after Stop
+(its row now also waits for the decoder release), the trailers' frame-rate hint (Nvidia keeps none, new row) and
+native library packaging (taken from upstream, see the every-box list). These apply on the Shield too, with no
+fork switch unless a row says so:
+- The film player gives Media3 no frame-rate hint at all (`FrameRateHintPolicy.PLAYER_STRATEGY`, 31e0fa1a8). With
+  Frame Rate Matching Off it used to ask for seamless-only switches. Trailers on other devices get the
+  seamless-only hint while matching is on (`trailerStrategy`).
+- The own IEC track checks its play head rate (66b2ddad0). A TrueHD or DTS-HD track, the DTS-HD MA transcode
+  included, that plays below 85 % of its rate for three 2.5 s windows reopens as MAT (TrueHD) or falls back to
+  Android's output. There is no switch. Device check on 2026-12-03: `iec_head_rate rate=0.99..1.005 … off=0` on
+  the own IEC route.
+- A finished film's video decoder is released off the player thread (31e0fa1a8). The Nvidia async codec queueing
+  runs inside upstream's `LeavingScreenCodecAdapterFactory`, so it keeps that release.
+- Dolby Vision conversion stays off on ClearKey playback, because upstream rewrites no sample there (895209966).
+  Logcat `DV_CONVERT: off (ClearKey)`.
+- "Ignore Dolby Vision letterbox metadata (L5)" is a new device-local setting, off by default (`zero_dovi_level5`,
+  4d7bf07bd), taken as is.
+- Strong boxes pace 4K thumbnail decodes 2 s apart while the film plays (31e0fa1a8, `STRONG_4K_PLAYING_PACE_MS`).
+  The Shield counts as strong: 2,946 MB against the 2,560 MB line.
+- A film's start sizing reads free swap on boxes of up to 3.2 GB, the Shield included: with swap used up the
+  margin is 164 MB instead of 28 MB (see the 2026-10-26 list). Not in the device log of 2026-12-03.
+- The assessment advises the VOD disk cache only after a stall or a varying connection (0acbd903b).
+- The built-in Usenet engine is packaged by default (`arcBuiltInUsenet`, ed2b409e2), and the audio-based subtitle
+  sync bundles sherpa-onnx 1.13.8 (2defc5246); builds download both, SHA-checked.
+- Engine 0.1.7 and mpv-android-lib 0.2.2 (3c14893c1); the owner plays only through ExoPlayer.
+- Upstream ships a new extractor AAR (f9d2357b6, `app/libs/README.md`); the fork never changed it.
+- Upstream's cut of the DV7 back buffer (2cd82e788) runs only on the low-RAM tier, which `lowram_from_ram` keeps
+  off the Shield (row above).
+
+Measurements taken before 2026-12-02 predate these defaults.
 
 ## History
 

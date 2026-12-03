@@ -527,7 +527,9 @@ contract, for HEVC tracks without a dvcC or `dv*` codecs, and keeps the result o
   on Nvidia since DV2.7, as "Convert HLG and HDR10+ to Dolby Vision" since DV3.1; greyed out in
   the strip and HDR10 base-layer modes), the revert switch `debug.nuvio.dv_convert` (0 turns it off, nothing turns it on),
   Nvidia, a Dolby Vision decoder and display, `DoviRpuBuilder.isAvailable()`, and neither the strip,
-  HDR10 base-layer nor map-to-HEVC mode. A Dolby Vision decoder failure of a playback that signalled a
+  HDR10 base-layer nor map-to-HEVC mode. Since the sync of 2026-12-02 a playback with ClearKey keys is disarmed
+  after the gate (`DvConversionGate.disarmedByClearKey`, log `DV_CONVERT: off (ClearKey)`), because upstream
+  rewrites no sample on ClearKey playback (895209966). A Dolby Vision decoder failure of a playback that signalled a
   converted track adds the stream to `dvConvertDisabledStreamUrls` and replays it native through
   `retryCurrentStreamWithDolbyVisionFallback`.
 

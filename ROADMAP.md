@@ -90,6 +90,7 @@ Newest first. One line per step. The full text is in [`docs/ROADMAP_LOG.md`](doc
 
 | Date | Step | Items | Where |
 |------|------|-------|-------|
+| 2026-12-03 | U1.5: rebased onto upstream 1.2.0-arc.4 (official 1.2.0-beta.4), 646 commits behind; both protected features verified line by line and checked on the Shield; two flaky upstream tests fixed; the Nvidia keeps for the switch-back and trailers landed in PR #108. | U1 | [log](docs/ROADMAP_LOG.md), PR #109 |
 | 2026-11-29 | DV4.13 closed: the player setting "HDR10 from a manifest", off by default, turns HDR10 manifests on and survives a reboot; the debug switch still wins when set. | DV4 | [log](docs/ROADMAP_LOG.md), PR #106 |
 | 2026-11-28 | Q2.1 closed: a start planned while the switch-back after Stop is still on its way waits up to 4 s for the display to reach it, so a quick re-entry at the same frame rate no longer keeps the UI rate. | Q2 | [log](docs/ROADMAP_LOG.md), PR #104 |
 | 2026-11-28 | M1.3 closed: the cloud benchmark build of this branch installs beside the daily test build and passes all five M1 UI journeys on the Shield. | M1 | [log](docs/ROADMAP_LOG.md), PR #103 |
@@ -423,7 +424,9 @@ the mode restore on every new player and HDR10 as Dolby Vision from a manifest a
     `BufferMemoryKeeper.tendGrowth`), and `spareMb` lost the 32 MB arena reserve. This step and Q5.5 must cover
     that path, and the Q5.2 baseline needs a build with it. Line references here predate that sync.
   - Count the parallel chunk window inside the budget (`BufferSizing.kt:81`). Since the sync of 2026-10-26,
-    `spareMb` keeps a 28 MB margin (47d1c5834) instead of 100 + 40 MB, so measure the baseline again first.
+    `spareMb` keeps a 28 MB margin (47d1c5834) instead of 100 + 40 MB, so measure the baseline again first. Since
+    the sync of 2026-12-02 the margin is 164 MB when swap is used up at a film's start on boxes of up to 3.2 GB
+    (`BufferSizing.sizingMarginMb`), which the Shield with full swap is.
   - Gate it by `DeviceProfile`, with a revert switch and a row in `docs/shield-todo.md`.
   - Gate: unit test.
   - Needs: Q5.2.
@@ -502,6 +505,18 @@ the mode restore on every new player and HDR10 as Dolby Vision from a manifest a
   with MediaCodec first, switch to 1.25x and back. Gate: the log shows PCM at 1.25x and DTS again at 1x;
   if not, decide the fix (re-create when FFmpeg keeps the track, asking MediaCodec's renderer whether it
   handles the source). Needs: Q6.10.
+- Three edge cases from the silent-break check of the sync of 2026-12-02 (low confidence, none a regression; the
+  owner ranks them):
+- [Q6.14][desk] A refused real bitstream track puts its stream URL in `pcmFallbackStreamUrls`
+  (`PlayerRuntimeControllerErrorRecovery.kt:461`), so the stream starts as PCM for the rest of the session and
+  the AAC-to-DTS transcode of its AAC tracks stays off too. Gate: a unit test that shows what a later AAC track of
+  that stream gets, then a decision.
+- [Q6.15][desk] In safe-audio mode a transient DTS refusal steps down without the same-configuration retry
+  (`AudioInitPcmRule.sameOutputRetryAllowed`). Gate: a unit test of the order, then a decision.
+- [Q6.16][desk] Upstream's stuck-output fallback (`tryStuckAudioSinkPcmFallback`,
+  `PlayerRuntimeControllerErrorRecovery.kt:577`) goes straight to PCM on a DTS transcode stream, skipping the
+  DTS-HD MA to DTS core step of `tryAacToDtsStepDown`. Gate: a unit test, then a decision whether the core step
+  comes first.
 
 ## Snappiness
 
@@ -527,7 +542,8 @@ the mode restore on every new player and HDR10 as Dolby Vision from a manifest a
   (`:725`). The round-3 swap rule did not apply: SwapFree was 385 MB in that run.
 - [S2.1][desk] Re-read P-05 to P-07 against the code and logs. Gate: confirmed or dropped in the log.
 - [S2.2][desk] While a 4K remux plays on mdarcy: paced path, 1 lane, playback monitor on. Gate: unit test.
-  Needs: S2.1.
+  Needs: S2.1. Since the sync of 2026-12-02 upstream paces 4K thumbnail decodes 2 s apart while a film plays on
+  strong boxes, `mdarcy` included (31e0fa1a8, `STRONG_4K_PLAYING_PACE_MS`); the 1 lane and the monitor remain.
 - [S2.3][desk] Hold thumbnail work while playback is starting or an AFR hold is active (an explicit start/hold
   state: the AFR path keeps `playWhenReady` false during the hold, `PlayerRuntimeControllerAfrTrack.kt:223`),
   and cancel non-urgent thumbnail fetches when a seek is committed (P-06). The sync of 2026-10-31 added a keyframe
@@ -661,8 +677,8 @@ the mode restore on every new player and HDR10 as Dolby Vision from a manifest a
 ### U1: upstream pull requests
 
 - **Status:** Open. Upstream pull requests are deferred (owner, 2026-11-14); the sync and its cost steps stay.
-  The U1.5 sync of 2026-11-18 put the branch onto 1.2.0-arc.3 (`90fd0be71`). At its publish on
-  2026-11-19 the branch was level with `upstream/main`. The "Upstream drift" issue (label `upstream-drift`)
+  The U1.5 sync of 2026-12-02 put the branch onto 1.2.0-arc.4 (`5a207a796`). At its publish on
+  2026-12-03 the branch was level with `upstream/main`. U1.18 (fold) comes before the next sync. The "Upstream drift" issue (label `upstream-drift`)
   shows how far behind it is; a daily workflow on the default branch keeps it current.
   Since U1.8 a small sync with nothing to judge takes the light path and skips the classify agents.
 - Deferred (owner, 2026-11-14): upstream pull requests, U1.2 to U1.4. Upstream has merged one outside pull
@@ -708,16 +724,11 @@ the mode restore on every new player and HDR10 as Dolby Vision from a manifest a
   in conflicts. Steps:
 - [U1.12][desk] Tooling: `sync.py dry-run`, `due`, `official-preview`, `judgement` and `docs-entry`, a heap hint
   in `test-failures`, the rebase in one fresh subagent, and the docs follow-up on gate-skip paths. Gate: the
-  script tests, and the next sync uses them. The syncs of 2026-11-03, 2026-11-04 and 2026-11-12 used `dry-run`
-  and `judgement`, the first two also `due` (log); the log does not show `official-preview`, `docs-entry` or
-  the subagent rebase in use, so the next sync's entry names each. Landed: PR #36; gate pending.
-- [U1.13][desk][owner] Clean the stack inside the next sync's rebase, so nothing is rewritten twice. It has
-  been unblocked since DV3.4 merged (PR #37, 2026-11-01), and the syncs of 2026-11-03, 2026-11-04 and
-  2026-11-12 ran without it; the `strings.xml` of 38 locales conflicted again on 2026-11-12 (log). Fold the superseded RPU
-  dump chain into its replacement (the owner's narrow exception to one finding per commit, for superseded findings only, with an archive tag). Move Shield strings to `strings_shield.xml`
-  per locale, with a new key instead of overriding `audio_tunneled_sub` in 38 locales. Move the fork README to
-  `.github/README.md`. Gate: an identical tree for the fold, an identical key-to-value map per locale for the
-  strings, and one local APK build.
+  script tests, and the next sync uses them. The sync of 2026-12-02 used `dry-run`, `judgement`, `docs-entry`
+  and the subagent rebase (log); `official-preview` has not run in a sync yet. Landed: PR #36; gate pending.
+- [U1.13][desk] Move the fork README to `.github/README.md`, so it never conflicts with upstream's. The fold
+  and the Shield strings went to U1.18 and U1.19 (owner, 2026-12-02). Gate: the repository page shows the fork
+  README, and upstream's `README.md` is unchanged.
 - [U1.15][desk] Classify by exception: one resolver, up to 3 readers with an attachment checklist, and a short
   critic whose findings count. It replaces per-commit classify only after a blind test on frozen 2026-10-31
   state finds all 5 known adapts, and after one real sync run in shadow. Gate: that eval and that shadow run.
@@ -730,8 +741,44 @@ the mode restore on every new player and HDR10 as Dolby Vision from a manifest a
 - [U1.17][desk] Each sync's log entry records its cost: wall time, the share spent waiting for the owner, and
   new tokens per stage (classify, rebase, verify, follow-up). No sync since the study of 2026-10-31 (136 min,
   1.66M new tokens) has a figure, so its 30 to 45 min target is still an estimate; the sync of 2026-11-12
-  ran the full fan-out of 9 analysts and a critic. Gate: `sync.py docs-entry` writes the fields, and the next
-  sync's entry fills them.
+  ran the full fan-out of 9 analysts and a critic. The sync of 2026-12-02 recorded its rebase time (about 114
+  min for 22 real stops), the baseline U1.18 is measured against. Gate: `sync.py docs-entry` writes the fields,
+  and the next sync's entry fills them.
+- Sync model (owner, 2026-12-02): the stop count follows the fork's own commits in upstream's hot files, not
+  upstream's volume. 94 commits behind gave 19 stops on 2026-11-18, 646 gave 22 on 2026-12-02; 49 fork commits
+  touch `PlayerRuntimeControllerInitialization.kt`, and 202 of 433 commits are `fork:` bookkeeping. Keep
+  rebasing (never merge: upstream rewrites synced history, retires need droppable commits, and `verify` checks
+  per commit). Steps in order:
+- [U1.18][desk][owner] Fold the fork's stack once into about 30 to 50 commits by feature, with the old history
+  under a tag, as its own tree-identical rewrite after the follow-up PRs of the sync of 2026-12-02 and before the
+  next sync. Planned by `fable-planner` (history rewrite of the default branch, protected features). Gate:
+  `git diff <pre-fold tip> <folded tip>` is empty, each protected feature's anchors still own their commits,
+  `Checks` is green on the folded SHA, and the pre-fold tip is tagged and the tag pushed. The leased force-push
+  of the default branch waits for the owner.
+- [U1.19][desk] Move fork code out of upstream's hot files into fork-owned files with one-line hooks, one file
+  per PR, each with behavioural tests: `PlayerRuntimeControllerInitialization.kt` first, then the Shield strings
+  to `strings_shield.xml` per locale (a new key instead of overriding `audio_tunneled_sub` in 38 locales), then
+  the constructor parameters of the Matroska transformer and the extractors factory (five stops on one
+  constructor on 2026-12-02), then the settings rows and `PlayerScreen.kt`. Gate: per file, its tests, and a
+  `sync.py dry-run` against the current upstream that predicts fewer stops in that file. Needs: U1.18.
+- [U1.20][desk] `/upstream-sync` folds the commits landed since the last sync into their feature commits before
+  each rebase, with a tree-identical check, so the stack stays small and U1.19's commits do not conflict again.
+  A skill change, in its own PR with the script tests. Gate: the script tests, and the next sync's entry shows
+  the fold. Needs: U1.18.
+- [U1.21][desk] `sync.py verify` attributes a protected line by blame, so a line that upstream wrote inside a
+  protected commit's context is not reported lost. On 2026-12-02 it reported `playerSettings.decoderPriority != 0`
+  (`4c8edf532`) lost: upstream wrote that text (966b58186) and rewrote it, and the fork's own line survives.
+  Gate: a script test that replays the case passes, and a truly lost protected line still fails.
+- [U1.22][desk] The skill runs the unit tests and the APK build off the Mac (GitHub `Checks`, the cloud or Modal
+  build) and throttles any local compile (`--priority low --max-workers=2`, Kotlin in process), as the owner set
+  on 2026-12-02. A skill change, in its own PR. Gate: the script tests, and the next sync's entry shows no local
+  test run.
+- [U1.23][desk][owner] Build the Shield APK on Modal by default (8 cores, 24 GiB, region `eu`, the secrets in a
+  Modal Secret) and keep the GitHub build repo as `--github`. After the sync of 2026-12-02 the 8 GB GitHub runner
+  had about 150 MB of heap left (peak 5409 of 5500 MB, PR #108). Plan approved by the owner on 2026-12-03:
+  a spike, then the recipe's host mode, the Modal app and setup, the driver, and the default flip; the download
+  cache only if measured worth it. Gate: a Modal build passes the same verification and installs on the Shield,
+  an interrupted build re-attaches, and the default command installs. Writing the Modal Secret needs the owner's go.
 
 ## Docs
 
