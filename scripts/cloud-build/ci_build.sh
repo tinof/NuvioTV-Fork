@@ -212,9 +212,15 @@ rpu_seconds=$((SECONDS - rpu_started))
 # --- 8. Gradle on 2 vCPU and 8 GB -------------------------------------------------------------------
 # The user-home file wins over the project's gradle.properties (-Xmx6144m). The Kotlin compiler runs
 # in the Gradle JVM, so no second JVM competes for memory. No build cache: every output is built here.
-# A 3 GB heap ran out during compileFullDebugKotlin (first runs, 2026-11-26); 7.7 GB of RAM plus
-# 3 GB of swap stayed mostly free. 5 GB of heap, and 6 GB more swap so R8 and the native linkers that
-# follow the Kotlin compile do not meet the OOM killer.
+# The heap: 3 GB ran out during compileFullDebugKotlin (first runs, 2026-11-26). After the upstream
+# sync of 2026-12-02 (211 more Kotlin files) that compile holds about 3.9 GB live, measured on the Mac
+# with KSP up to date. With 5 GB and ParallelGC it spent 854 of 1091 s in full GCs that freed nothing,
+# and the cloud run reached the 90-minute limit inside compileFullDebugKotlin. ParallelGC keeps a fixed
+# share of the heap for young objects; G1, the JDK 17 default, lets old data use the whole heap. 5500 MB
+# of G1 heap fits 7.7 GB of RAM. An out-of-memory error ends the build at once instead of a GC loop.
+# The GC log gives the peak heap for build-info.json and the job summary, so its growth after each
+# upstream sync shows. 6 GB more swap so R8 and the native linkers that follow the Kotlin compile do
+# not meet the OOM killer.
 if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && [ ! -e /mnt/nuvio.swap ]; then
   sudo -n fallocate -l 6G /mnt/nuvio.swap && sudo -n chmod 600 /mnt/nuvio.swap \
     && sudo -n mkswap /mnt/nuvio.swap >/dev/null && sudo -n swapon /mnt/nuvio.swap \
@@ -224,10 +230,12 @@ gradle_home="${GRADLE_USER_HOME:-$HOME/.gradle}"
 mkdir -p "$gradle_home"
 # Benchmark: R8 and lintVitalAnalyze ran side by side on a 5 GB heap for 67 minutes without finishing
 # (2026-11-26), so that variant gets one worker and 6 GB.
-heap=5g workers=2
+heap=5500m workers=2
 [ "$variant" = "Benchmark" ] && heap=6g workers=1
+gc_dir="$RUNNER_TEMP/gradle-gc"
+rm -rf "$gc_dir" && mkdir -p "$gc_dir"
 cat > "$gradle_home/gradle.properties" <<EOF
-org.gradle.jvmargs=-Xmx${heap} -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -Dfile.encoding=UTF-8
+org.gradle.jvmargs=-Xmx${heap} -XX:MaxMetaspaceSize=1g -XX:+ExitOnOutOfMemoryError -Xlog:gc:file=${gc_dir}/gc-%p.log -Dfile.encoding=UTF-8
 org.gradle.workers.max=${workers}
 org.gradle.caching=false
 kotlin.compiler.execution.strategy=in-process
@@ -239,8 +247,53 @@ gradle_args=(":app:assembleFull${variant}" "-PnuvioAppIdSuffix=${suffix}"
 [ "$debuggable" = "true" ] && gradle_args+=("-Pdebuggable=true")
 echo "== building ${gradle_args[*]} at ${head_sha:0:9}"
 gradle_started=$SECONDS
-./gradlew --no-daemon "${gradle_args[@]}"
+# Every 5 minutes the last GC line, so a run that reaches the job's time limit still shows the heap. The
+# loop ends on the flag file and is waited for, so no sleeping child keeps the step's output open.
+( ticks=0
+  while [ ! -e "$gc_dir/.done" ]; do
+    sleep 2
+    ticks=$((ticks + 1))
+    if [ $((ticks % 150)) -eq 0 ]; then
+      line="$(cat "$gc_dir"/gc-*.log 2>/dev/null | tail -n 1 || true)"
+      [ -z "$line" ] || echo "== gc: $line"
+    fi
+  done ) &
+gc_watch=$!
+gradle_rc=0
+./gradlew --no-daemon "${gradle_args[@]}" || gradle_rc=$?
+touch "$gc_dir/.done"
+wait "$gc_watch" || true
 gradle_seconds=$((SECONDS - gradle_started))
+heap_json="$RUNNER_TEMP/gradle-heap.json"
+python3 -I - "$gc_dir" "$heap" "$heap_json" <<'PY' || echo "::warning::no peak heap read from the GC log" >&2
+import json, os, re, sys
+from pathlib import Path
+gc_dir, heap, out = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
+mb = {"K": 1 / 1024, "M": 1, "G": 1024}
+pattern = re.compile(r"(\d+)([KMG])->(\d+)([KMG])\((\d+)([KMG])\)")
+before, after, committed, full = [], [], [], 0
+for log in sorted(gc_dir.glob("gc-*.log")):
+    for line in log.read_text(errors="replace").splitlines():
+        m = pattern.search(line)
+        if not m:
+            continue
+        before.append(int(m.group(1)) * mb[m.group(2)])
+        after.append(int(m.group(3)) * mb[m.group(4)])
+        committed.append(int(m.group(5)) * mb[m.group(6)])
+        full += "Pause Full" in line
+peak = lambda v: round(max(v)) if v else None
+info = {"max": heap, "peak_used_mb": peak(before), "peak_after_gc_mb": peak(after),
+        "peak_committed_mb": peak(committed), "gcs": len(before), "full_gcs": full}
+out.write_text(json.dumps(info, sort_keys=True) + "\n")
+text = (f"Gradle heap: peak {info['peak_used_mb']} MB used, {info['peak_after_gc_mb']} MB after a GC, "
+        f"{info['peak_committed_mb']} MB committed, of -Xmx{heap}; {len(before)} GCs, {full} full")
+print("== " + text)
+summary = os.environ.get("GITHUB_STEP_SUMMARY")
+if summary:
+    with open(summary, "a") as f:
+        f.write(text + "\n")
+PY
+[ "$gradle_rc" = 0 ] || die 1 "Gradle failed with exit $gradle_rc"
 
 # --- 10. The checks a local build passes, with no override --------------------------------------------
 lower="$(echo "$variant" | tr '[:upper:]' '[:lower:]')"
@@ -274,6 +327,7 @@ export BI_FFMPEG_TAG="$ffmpeg_tag" BI_FFMPEG_ASSET="$ffmpeg_asset" BI_FFMPEG_SHA
 export BI_STAMP="$rpu_lib.stamp" BI_NATIVE="$native_json" BI_NDK="$ndk_version" BI_CMAKE="$cmake_version"
 export BI_RUSTC="$rustc_version" BI_CARGO_NDK="$cargo_ndk_version" BI_JAVA="$java_version" BI_REPO="$build_repo"
 export BI_RPU_S="$rpu_seconds" BI_GRADLE_S="$gradle_seconds" BI_TOTAL_S="$((SECONDS - started))"
+export BI_HEAP="$heap_json"
 python3 -I - "$out/build-info.json" <<'PY'
 import json, os, sys
 from pathlib import Path
@@ -296,6 +350,7 @@ info = {
     "toolchain": {"ndk": e["BI_NDK"], "cmake": e["BI_CMAKE"], "rustc": e["BI_RUSTC"],
                   "cargo_ndk": e["BI_CARGO_NDK"], "java": e["BI_JAVA"]},
     "seconds": {"rpu": int(e["BI_RPU_S"]), "gradle": int(e["BI_GRADLE_S"]), "total": int(e["BI_TOTAL_S"])},
+    "gradle_heap": json.loads(Path(e["BI_HEAP"]).read_text()) if Path(e["BI_HEAP"]).is_file() else None,
     "run": {"repository": e["BI_REPO"], "id": e.get("GITHUB_RUN_ID", ""), "attempt": e.get("GITHUB_RUN_ATTEMPT", "")},
 }
 Path(sys.argv[1]).write_text(json.dumps(info, indent=2, sort_keys=True) + "\n")

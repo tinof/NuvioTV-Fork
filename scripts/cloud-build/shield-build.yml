@@ -71,7 +71,7 @@ jobs:
     name: Build the Shield APK
     if: github.repository == 'tinof/NuvioTV-Builds' && github.event.repository.private
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 45
 
     steps:
       - name: Validate the inputs
