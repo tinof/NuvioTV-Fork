@@ -293,7 +293,7 @@ if summary:
     with open(summary, "a") as f:
         f.write(text + "\n")
 PY
-[ "$gradle_rc" = 0 ] || die 1 "Gradle failed with exit $gradle_rc"
+[ "$gradle_rc" = 0 ] || die "$gradle_rc" "Gradle failed with exit $gradle_rc"
 
 # --- 10. The checks a local build passes, with no override --------------------------------------------
 lower="$(echo "$variant" | tr '[:upper:]' '[:lower:]')"

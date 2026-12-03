@@ -666,6 +666,12 @@ class CiBuildTest(unittest.TestCase):
         self.assertIn("Gradle heap: peak 4410 MB used", result.stdout)
         self.assertIn("Gradle failed with exit 1", result.stderr)
 
+    def test_a_failed_gradle_build_returns_gradles_exit_code(self):
+        result = self.ci_build(FAKE_GRADLE_EXIT="42")
+        self.assertEqual(42, result.returncode, result.stdout + result.stderr)
+        self.assertIn("Gradle failed with exit 42", result.stderr)
+        self.assertFalse(self.out.exists())
+
     # --- the same Gradle arguments as the local script ---
 
     def local_args(self, variant, suffix, debuggable, code, name):
