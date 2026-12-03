@@ -223,9 +223,13 @@ printf '%s\t%s%s\t%s\t%s\t%s%s\n' "$(date -u +%FT%TZ)" "$head_sha" "$dirty" "$pk
 $install || exit 0
 
 serial="${ANDROID_SERIAL:?set ANDROID_SERIAL to the Shield (host:5555) to install}"
-adb() { gtimeout 60 command adb -s "$serial" "$@"; }
+# GNU timeout: coreutils' gtimeout, or the timeout recent macOS ships (as scripts/shield_snapshot.sh picks).
+if command -v gtimeout >/dev/null 2>&1; then to=gtimeout
+elif command -v timeout >/dev/null 2>&1; then to=timeout
+else echo "neither gtimeout nor timeout is on PATH (brew install coreutils)" >&2; exit 1; fi
+adb() { "$to" 60 command adb -s "$serial" "$@"; }
 # A ~120 MB APK over Wi-Fi needs longer than a shell call.
-adb_long() { gtimeout 600 command adb -s "$serial" "$@"; }
+adb_long() { "$to" 600 command adb -s "$serial" "$@"; }
 device="$(adb shell getprop ro.product.device | tr -d '\r')"
 [ "$device" = "mdarcy" ] || { echo "device is '$device', not mdarcy; not installing" >&2; exit 1; }
 
