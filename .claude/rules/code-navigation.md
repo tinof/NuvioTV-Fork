@@ -10,7 +10,8 @@ known name. Use the other tools in these cases:
 - Before you read a file over about 500 lines (the player ViewModels, the
   audio sinks): `ast-grep outline <file>`, then read only the range you need.
 - For the same rewrite across many files, as in an upstream sync:
-  `ast-grep run -p '<pattern>' -r '<rewrite>'`.
+  `ast-grep run -p '<pattern>' -r '<rewrite>'` prints the diff and changes
+  nothing; read it, then add `-U` to apply it.
 - The first LSP call after a restart runs a Gradle import (about 1 minute).
   Until it ends, `findReferences` returns only the declaration: retry, do not
   read it as "no callers".
