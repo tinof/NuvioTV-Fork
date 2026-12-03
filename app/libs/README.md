@@ -1,17 +1,58 @@
-## Current FFmpeg AAR
+## Pending: AAR with the DTS-HD MA target (2026-10-22)
+
+The module source now has the DTS-HD MA transcode target and fixes to the DTS core target (alignment,
+the last frame, the priming trim in `TranscodeClock`, the seek discard); see
+`docs/aac-to-dts/DTSHD_PORT.md` §11. The AAR below predates them. The app reaches the new renderer API
+by reflection (`FfmpegRendererDtsHd`), so with this AAR it builds, runs and transcodes to the DTS core as
+before. Since 2026-10-22 AARs are built locally only and no AAR with the DTS-HD MA writer is committed
+here; builds with DTS-HD MA use the local module (`docs/aac-to-dts/DESIGN.md` §8).
+
+Upstream a1359b2e6 (sync of 2026-10-26) ships its own AAR (SHA-256
+`472ad29e08fc0c5e12c0c89e96d1130ff0529eefba31e85d31b14dccaec7baa4`), built from its module with the LFE mixed
+into stereo downmixes at -6 dB (`lfe_mix_level` in `configureResampler`). This fork keeps its own AAR because
+upstream's has no DTS transcode target. The LFE change is in the module source here but not in the AAR below, so
+only local module builds have it. The AC-3 encoder flush that upstream's AAR adds is in this fork's AAR already.
+
+## Current FFmpeg AAR (module build with the DTS target, 2026-10-21)
 
 `lib-decoder-ffmpeg-release.aar` SHA-256:
-`472ad29e08fc0c5e12c0c89e96d1130ff0529eefba31e85d31b14dccaec7baa4`.
+`a1152a6db5cfcc8ba2d8518c69b871b0552db43844b409ab08af3f6e034e1f5e`.
 
-Built 24 Oct 2026 by `.github/workflows/build-ffmpeg-decoder.yml` from the current `ffmpeg-decoder-downmix`
-module and FFmpeg n7.0.2 (https://github.com/FFmpeg/FFmpeg/tree/n7.0.2), NDK 27.0.12077973, for ARMv7, ARM64,
-x86 and x86_64. FFmpeg is built without `--enable-gpl` and `--enable-nonfree` and is used under the LGPL 2.1 or
-later. Native source and binary match again: this build adds the AC-3 encoder flush at the end of the stream and
-the LFE mixed into stereo downmixes at -6 dB. 16 KB ELF LOAD alignment checked on every ABI; the library needs only
-Android system libraries.
+Built by the "Build FFmpeg decoder AAR" workflow (`.github/workflows/build-ffmpeg-decoder.yml`, run
+39594133508 on tinof/NuvioTV-Fork) from `ffmpeg-decoder-downmix` as it is in the commit that adds this
+AAR, against FFmpeg n7.0.2 (git tag), NDK 27.0.12077973, API 24, all four ABIs. Encoders: `ac3` and
+`dca` (FFmpeg's DTS core encoder). FFmpeg is built without `--enable-gpl` and `--enable-nonfree` and is
+used under the LGPL 2.1 or later. Adds the DTS transcode target (`setTranscodeAacToDts`,
+`isTranscodingToDts`, `getDtsTranscodeChannelCount`, `isDtsTranscodeSource`, `dtsOutputFormat`,
+`TranscodeClock`) and the transcode timing fixes; see `ffmpeg-decoder-downmix/README.md`.
 
-`ffmpeg-aar-src/0.9.3-beta-nt1/` holds the three module files of the previous binary for reference; they are not
-compiled into the app.
+The AAR before it (SHA-256 `d8e211b40878744e3c040377c1a920b0dbee6a0e58ee62eaeb8688bf6b597b96`, run
+39589348150) was the first one built from the module source. It shipped the module changes that the
+0.9.3-beta-nt1 binary lacked (high-sample-rate AC-3 resampling, the sink check on denied-codec AC-3
+routing, limiter timing on the encoder rate) and added `isTranscodingToAc3`, `ac3SampleRate`,
+`ac3TrailingSilenceSamples` and `ac3FrameDurationUs` to the public API.
+
+## Previous FFmpeg AAR (0.9.3-beta-nt1)
+
+`lib-decoder-ffmpeg-release.aar` SHA-256:
+`0c6fd345c8f4911b9d03d86d2d45187f3b696c91d1adaad5b0e9917ad5238831`.
+
+That AAR was built from the module sources in
+`ffmpeg-aar-src/0.9.3-beta-nt1/` and FFmpeg n7.0.2 (https://github.com/FFmpeg/FFmpeg/tree/n7.0.2),
+with the configure line in `.github/workflows/build-ffmpeg-decoder.yml`. FFmpeg is built without
+`--enable-gpl` and `--enable-nonfree` and is used under the LGPL 2.1 or later.
+
+`ffmpeg-aar-src/0.9.3-beta-nt1/` holds the three module files that have changed since this binary
+was built (`ffmpeg_jni.cc`, `FfmpegAudioRenderer.java`, `FfmpegAudioDecoder.java`). The other module
+files (`CMakeLists.txt`, `build_ffmpeg.sh`, `build.gradle.kts`, `FfmpegLibrary.java`,
+`FfmpegDecoderException.java`, `package-info.java`, `NOTICE.md`) are the same as in
+`ffmpeg-decoder-downmix`. These files are kept for reference and are not compiled into the app.
+
+Combines official 0.9.3 downmix limiter / multi-frame buffer-growth corrections with fork per-MIME denied-codec AC-3 routing and legal-rate high-sample-rate AC-3 resampling. Limiter timing on the planar transcode path uses the output encoder rate.
+
+Native inputs: FFmpeg 7.0.2 release archive (release signature verified, key fingerprint `FCF986EA15E6E293A5644F10B4322F04D67658D8`), Android NDK 27.0.12077973, minimum API 24. Decoder list follows `.github/workflows/build-ffmpeg-decoder.yml`, including the AC-3 encoder. ARMv7/ARM64/x86/x86_64 are included; 16 KB ELF LOAD alignment and Android system dependencies verified. Public Java API retains all entries from the previous fork AAR. The module's copyright, NOTICE and licences apply.
+
+Host ASan/UBSan tests cover actual JNI decode/transcode code; they do not establish Android passthrough, MAT/DTS/DV or device performance acceptance.
 
 The following text records the previous binary and its reconstruction; its statement that native code exists only in a binary is historical and does not describe this source-built artifact.
 
@@ -148,3 +189,28 @@ All other AAR entries and classes are byte-identical to the base AAR.
 Rebuild recipe: as for `lib-exoplayer-release.aar` above, with the extractor's own `classes.jar` first on
 the class path; no typedef removal is needed. The unchanged sources compile to the base classes apart from
 the constant pool order of the three extractors.
+
+## Fork modification: lib-datasource-release.aar (localhost HTTP status)
+
+`lib-datasource-release.aar` SHA-256:
+`692cae00f2eadf35dc53e25107c464c5648ef39d2bf74adcb2756b8c51a7e502`.
+The original binary was `5375c0ff43784d210a69e7bfc438b9da9b2f42d6fb3b967ddae9b55902c7bf3d`. NuvioTV
+1.1.0-beta.7 (tapframe ba710a269) ships its own rebuild,
+`44c07852a524e43bc978f8e816c9b2680a0e3a999bec09d8049509a3db898d0e`: it rethrows the status error unwrapped
+but still reports every status other than 200, 206 and 416 as 400, so a localhost 404 or 410 still arrives as
+400 and upstream's own `testHttpError404` fails. This fork's binary replaces it; the upstream sync of
+2026-10-20 kept it.
+
+Only `androidx/media3/datasource/LocalhostZeroCopyDataSource.class` changed. Its source is
+`datasource-aar-src/LocalhostZeroCopyDataSource.java`: halibiram/media 7da81855
+(`libraries/datasource/.../LocalhostZeroCopyDataSource.java`) with one fix. `open()` used to rethrow every
+status other than 200 and 206 as a wrapped `HttpDataSourceException` with code 400 (416 kept its code but was
+wrapped too). It now throws `InvalidResponseCodeException` with the server's own status, unwrapped, so the
+expired-link check (404/410) and the 416 retry in the player see it.
+
+Rebuild recipe: run the "Patch datasource AAR" workflow (`.github/workflows/patch-datasource-aar.yml`). It
+compiles the unpatched upstream file with `--release 8 -g -proc:none` against {the AAR's `classes.jar`,
+lib-common classes, androidx-annotation 1.9.1, checker-qual 3.48.3, android.jar} and stops unless `javap -c -p`
+(constant-pool indices removed) equals the class in the original binary, which it reads from git history
+(commit 5f98b3880); the AAR in the tree is already rebuilt. It then compiles the patched file the same way and puts
+it back into `classes.jar` and the AAR with entry order and timestamps unchanged.
