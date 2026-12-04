@@ -1,35 +1,47 @@
-"""Build the Shield APK on the private build repo tinof/NuvioTV-Builds and download it, verified.
+"""Build the Shield APK in the cloud and download it, verified: on Modal or on the private build repo.
 
     python3 -I scripts/shield_cloud_build.py build --variant Debug|Benchmark --suffix .shield [--debuggable]
-        --version-code 1580 --version-name 1.1.0-nt.10.shield [--rebuild]
+        --version-code 1580 --version-name 1.1.0-nt.10.shield [--rebuild] [--host modal|github]
 
-scripts/shield_build_install.sh runs this in its default (cloud) mode, then gives the downloaded APK the
-checks and the install a local build gets. Progress goes to stderr. On success stdout holds key=value
-lines: commit, run_id, run_url, apk, stamp, ffmpeg (paths relative to the repository root).
+--host github (the default) dispatches the workflow of tinof/NuvioTV-Builds; --host modal starts the
+function of scripts/cloud-build/modal_build.py in the private Modal workspace (profile tinof).
+scripts/shield_build_install.sh runs this in its cloud mode, then gives the downloaded APK the checks and
+the install a local build gets. Progress goes to stderr. On success stdout holds key=value lines: commit,
+run_id, run_url, apk, stamp, ffmpeg (paths relative to the repository root). On Modal the run id is the
+app id (ap-...) and the URL its dashboard page.
 
 Preflight, exit 1: the tree has a tracked change or an untracked file; HEAD is on no origin branch after
-`git fetch origin` (the runner fetches the commit from GitHub); HEAD pins no FFmpeg asset; the Mac has no
-CI debug keystore to check the signature against; the build repo is not private; its workflow is not
-HEAD's scripts/cloud-build/shield-build.yml. The git checks run before any gh call.
+`git fetch origin` (the cloud fetches the commit from GitHub); HEAD pins no FFmpeg asset; the Mac has no
+CI debug keystore to check the signature against. The git checks run before any gh or modal call. GitHub:
+the build repo is not private; its workflow is not HEAD's scripts/cloud-build/shield-build.yml. Modal:
+HEAD has no modal_build.py; `modal profile current` is not tinof (or a Modal token is in the
+environment); the Modal Secret is missing; the Volume lacks HEAD's FFmpeg asset. A Modal failure names
+--github; there is no automatic fallback.
 
-Then the first of these that applies, for HEAD and the same inputs:
+Then the first of these that applies, for HEAD, the same inputs and the same host:
 - reuse a verified download in .local/cloud-builds/ (not with --rebuild);
 - attach to a recorded run that is still going, or (not with --rebuild) to one that succeeded and still
-  has its artifact;
-- dispatch: a new request id, whose state .local/cloud-builds/<request_id>.json is written before
-  `gh workflow run`. The run is the one whose title carries the request id.
+  has its outputs;
+- start a new one: a new request id, whose state .local/cloud-builds/<request_id>.json is written first.
+  GitHub: the run is the one whose title carries the request id. Modal: `modal run --detach --name
+  shield-<request_id>` runs in its own session, logging to .local/cloud-builds/<request_id>.modal.log
+  (streamed to stderr while this script waits); the app is the one that log names, else the one with that
+  name. out/<request_id>/status.json on the Volume is the only truth about a Modal build: an app that
+  stopped without it failed. Once it is there the app is stopped.
 
-A finished run is downloaded into a temporary directory and verified against its build-info.json: HEAD
-is still the commit; commit, request id, inputs and run id are the requested ones; the APK has the
-recorded name, size and sha256; the FFmpeg asset is HEAD's pin; the stamp is the recorded one; the APK's
-certificate is the Mac keystore's. Only then it becomes .local/cloud-builds/<request_id>/, the remote
-artifact is deleted (a failure only warns) and older downloads beyond the 3 newest go. The pinned FFmpeg
-asset is unpacked once into .local/cloud-ffmpeg/<tag>/, checked against the pin, for the tail's
-protected-apk check. A drift of the property keys or of the Mac's own FFmpeg libraries only warns.
+A finished build is downloaded into a temporary directory and verified against its build-info.json: HEAD
+is still the commit; commit, request id and inputs are the requested ones; the run is the run (GitHub:
+its id and the build repo; Modal: the host and a task id); the APK has the recorded name, size and sha256;
+the FFmpeg asset is HEAD's pin; the stamp is the recorded one; the APK's certificate is the Mac
+keystore's. Only then it becomes .local/cloud-builds/<request_id>/, the remote copy is deleted (the
+artifact, or out/<request_id>/ on the Volume; a failure only warns) and older downloads beyond the 3
+newest go. The pinned FFmpeg asset is unpacked once into .local/cloud-ffmpeg/<tag>/, checked against the
+pin, for the tail's protected-apk check; a Modal build takes it from the Volume, so it needs no gh. A
+drift of the property keys or of the Mac's own FFmpeg libraries only warns.
 
 NUVIO_CLOUD_WAIT_MIN (default 100) is the wait budget, NUVIO_CLOUD_POLL_SECONDS (default 30) the poll
-interval. Exit 0 verified; 1 a check, the run or gh failed; 2 bad input; 75 the budget ended while the
-run was still going: it is never cancelled, so run the same command again to attach to it.
+interval. Exit 0 verified; 1 a check, the build, gh or modal failed; 2 bad input; 75 the budget ended
+while the build was still going: it is never cancelled, so run the same command again to attach to it.
 """
 
 import argparse
@@ -63,12 +75,23 @@ PARTIAL_HOURS = 6
 RUN_FIELDS = "databaseId,displayTitle,event,status,conclusion,url,createdAt"
 RUN_URL = re.compile(rf"https://github\.com/{re.escape(BUILD_REPO)}/actions/runs/([0-9]+)")
 RE_REQUEST = re.compile(r"[a-z0-9-]{8,40}")
+RE_APP = re.compile(r"ap-[A-Za-z0-9]+")
 RE_SUFFIX = re.compile(r"(\.[a-z][a-z0-9_]*)+")
 RE_CODE = re.compile(r"[0-9]{1,9}")
 RE_NAME = re.compile(r"[0-9A-Za-z._-]{1,64}")
 # The rule of filter_properties in scripts/cloud-build/ci_build.sh and scripts/shield_cloud_setup.py:
 # these keys never reach the cloud. A test holds this copy to the setup script's.
 STRIPPED = re.compile(r"sdk\.dir|FFMPEG_.*|USE_LOCAL_FFMPEG_DECODER|DOVI_LIBDOVI_.*|NUVIO_RELEASE_.*")
+# Modal. The names are those of scripts/shield_cloud_setup.py and modal_build.py (a test holds them together).
+MODAL_PROFILE = "tinof"
+MODAL_SECRET = "nuvio-shield-build"
+MODAL_VOLUME = "nuvio-shield-builds"
+MODAL_APP_FILE = "scripts/cloud-build/modal_build.py"
+MODAL_DASHBOARD = "https://modal.com/apps/tinof/main"
+MODAL_URL = re.compile(r"https://modal\.com/apps/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+/(ap-[A-Za-z0-9]+)")
+MODAL_MISSING = "No such file or directory"
+MODAL_STOPPED = "stopped"
+GITHUB_HINT = "; or build it on GitHub with --github"
 
 
 class CloudError(Exception):
@@ -119,6 +142,119 @@ def git(*args, check=True):
     if check and result.returncode:
         raise CloudError(f"git {' '.join(args)} failed: {result.stderr.strip()}")
     return result.stdout.strip()
+
+
+# --- modal ------------------------------------------------------------------------------------------------
+
+def modal_said(result):
+    """What a modal call printed, on one line (its errors come in a drawn box)."""
+    return " ".join((result.stderr + result.stdout).split())[-600:]
+
+
+def modal_cli(*args, check=True):
+    """One modal call. Its writes come right after assert_modal_profile()."""
+    try:
+        result = subprocess.run(["modal", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    except FileNotFoundError:
+        raise CloudError(f"the modal CLI is not on PATH (pipx install modal){GITHUB_HINT}") from None
+    if check and result.returncode:
+        raise CloudError(f"modal {' '.join(args[:2])} failed: {modal_said(result)}{GITHUB_HINT}")
+    return result
+
+
+def modal_missing(result):
+    return MODAL_MISSING in result.stderr + result.stdout
+
+
+def assert_modal_profile():
+    """modal must act in the owner's private workspace, the analogue of assert_private()."""
+    for name in ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET"):
+        if os.environ.get(name):
+            raise CloudError(f"{name} is set, so modal would not use the {MODAL_PROFILE} profile's workspace; "
+                             f"unset it{GITHUB_HINT}")
+    result = modal_cli("profile", "current", check=False)
+    profile = result.stdout.strip()
+    if result.returncode or profile != MODAL_PROFILE:
+        raise CloudError(f"the active Modal profile is {profile or 'unknown'!r}, not {MODAL_PROFILE!r}: refusing to build "
+                         f"in another workspace (modal profile activate {MODAL_PROFILE}){GITHUB_HINT}")
+
+
+def volume_get(remote, directory):
+    """Download remote, a file or a directory of the Volume, into the existing directory, where modal writes
+    <directory>/<remote's last part>. False when remote is missing. Never "-": modal appends a line to stdout."""
+    result = modal_cli("volume", "get", MODAL_VOLUME, remote, str(directory), check=False)
+    if result.returncode:
+        if modal_missing(result):
+            return False
+        raise CloudError(f"modal volume get {remote} failed: {modal_said(result)}")
+    return True
+
+
+def volume_has(remote):
+    """Whether the Volume holds a file at remote."""
+    path = PurePosixPath(remote)
+    result = modal_cli("volume", "ls", MODAL_VOLUME, str(path.parent), "--json", check=False)
+    if result.returncode:
+        if modal_missing(result):
+            return False
+        raise CloudError(f"modal volume ls {path.parent} failed: {modal_said(result)}; run "
+                         f"`python3 -I scripts/shield_cloud_setup.py modal-ffmpeg`{GITHUB_HINT}")
+    entries = json.loads(result.stdout or "[]")
+    return any(PurePosixPath(e.get("filename", "")).name == path.name and e.get("type") == "file" for e in entries)
+
+
+def read_status(request_id):
+    """out/<request_id>/status.json of the Volume, or None while there is no readable one."""
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix=f".partial-status-{request_id}-", dir=STATE_DIR))
+    try:
+        if not volume_get(f"out/{request_id}/status.json", work):
+            return None
+        status = read_json(work / "status.json")
+        return status if isinstance(status, dict) and isinstance(status.get("ok"), bool) else None
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def modal_apps():
+    return json.loads(modal_cli("app", "list", "--json").stdout or "[]")
+
+
+def app_row(app_id):
+    """The listed app with this id, or None once it is gone from the list."""
+    return next((a for a in modal_apps() if a.get("app_id") == app_id), None)
+
+
+def app_by_name(name):
+    hits = [a for a in modal_apps() if a.get("description") == name]
+    if len(hits) > 1:
+        raise CloudError(f"{len(hits)} Modal apps carry the name {name!r}: {', '.join(str(a.get('app_id')) for a in hits)}")
+    return hits[0] if hits else None
+
+
+def app_name(request_id):
+    return f"shield-{request_id}"
+
+
+def modal_log(request_id):
+    return STATE_DIR / f"{request_id}.modal.log"
+
+
+def modal_url(app_id):
+    return f"{MODAL_DASHBOARD}/{app_id}"
+
+
+def parse_app_id(text):
+    """The app id of the last Modal dashboard URL in the client's output, or None."""
+    found = MODAL_URL.findall(text or "")
+    return found[-1] if found else None
+
+
+def read_text(path):
+    try:
+        return Path(path).read_text(errors="replace")
+    except OSError:
+        return ""
 
 
 def sha256_file(path):
@@ -225,8 +361,8 @@ def expected_title(state):
 
 # --- preflight ----------------------------------------------------------------------------------------
 
-def preflight():
-    """(HEAD, pin, Mac certificate). The git checks first: they need no network and no gh."""
+def preflight(host):
+    """(HEAD, pin, Mac certificate). The git checks first: they need no network, no gh and no modal."""
     changes = git("status", "--porcelain")
     if changes:
         shown = changes.splitlines()
@@ -246,12 +382,25 @@ def preflight():
                          "`python3 -I scripts/shield_cloud_setup.py ffmpeg`, commit the pin and push it")
     pin = read_pin(committed.stdout)
     cert = mac_cert()
-    assert_private()
-    blob = git("rev-parse", f"HEAD:{WORKFLOW_SOURCE}")
-    remote = api(f"/contents/{WORKFLOW_TARGET}?ref=main")
-    if not remote or remote.get("sha") != blob:
-        raise CloudError(f"{BUILD_REPO}'s {WORKFLOW_TARGET} is not HEAD's {WORKFLOW_SOURCE}; "
-                         "run `python3 -I scripts/shield_cloud_setup.py workflow`")
+    if host == "github":
+        assert_private()
+        blob = git("rev-parse", f"HEAD:{WORKFLOW_SOURCE}")
+        remote = api(f"/contents/{WORKFLOW_TARGET}?ref=main")
+        if not remote or remote.get("sha") != blob:
+            raise CloudError(f"{BUILD_REPO}'s {WORKFLOW_TARGET} is not HEAD's {WORKFLOW_SOURCE}; "
+                             "run `python3 -I scripts/shield_cloud_setup.py workflow`")
+        return head, pin, cert
+    if git("cat-file", "-t", f"HEAD:{MODAL_APP_FILE}", check=False) != "blob":
+        raise CloudError(f"HEAD has no {MODAL_APP_FILE}, so Modal cannot build it; build it on GitHub with --github")
+    assert_modal_profile()
+    listed = json.loads(modal_cli("secret", "list", "--json").stdout or "[]")
+    if not any(s.get("name") == MODAL_SECRET for s in listed):
+        raise CloudError(f"the Modal Secret {MODAL_SECRET} is missing: run "
+                         f"`python3 -I scripts/shield_cloud_setup.py modal-secret`{GITHUB_HINT}")
+    asset = f"ffmpeg/{pin['tag']}/{pin['asset']}"
+    if not volume_has(asset):
+        raise CloudError(f"the Modal Volume {MODAL_VOLUME} has no {asset}, HEAD's FFmpeg asset: run "
+                         f"`python3 -I scripts/shield_cloud_setup.py modal-ffmpeg`{GITHUB_HINT}")
     return head, pin, cert
 
 
@@ -274,12 +423,14 @@ def mark(state, status, note):
     save_state(state)
 
 
-def matching_states(head, inputs):
-    """The recorded requests for HEAD and these inputs, newest first."""
+def matching_states(head, inputs, host):
+    """The recorded requests for HEAD, these inputs and this host, newest first. A state from before the
+    hosts is GitHub's."""
     found = []
     for path in STATE_DIR.glob("*.json") if STATE_DIR.is_dir() else []:
         state = read_json(path)
         if (isinstance(state, dict) and state.get("commit") == head and state.get("inputs") == inputs
+                and state.get("host", "github") == host
                 and RE_REQUEST.fullmatch(str(state.get("request_id"))) and path.name == f"{state['request_id']}.json"):
             found.append(state)
     return sorted(found, key=lambda s: (s.get("created", ""), s["request_id"]), reverse=True)
@@ -382,10 +533,14 @@ def attachable(states, rebuild):
     return None
 
 
+def new_state(head, inputs, host):
+    return {"schema": 1, "host": host, "request_id": new_request_id(inputs["variant"]), "commit": head, "inputs": inputs,
+            "created": datetime.now(timezone.utc).isoformat(timespec="seconds"), "status": "dispatching",
+            "run_id": None, "run_url": None, "note": ""}
+
+
 def dispatch(head, inputs, poll):
-    state = {"schema": 1, "request_id": new_request_id(inputs["variant"]), "commit": head, "inputs": inputs,
-             "created": datetime.now(timezone.utc).isoformat(timespec="seconds"), "status": "dispatching",
-             "run_id": None, "run_url": None, "note": ""}
+    state = new_state(head, inputs, "github")
     save_state(state)  # before the dispatch, so a killed run of this script can find its run again
     assert_private()
     fields = {"commit": head, "request_id": state["request_id"], "variant": inputs["variant"], "suffix": inputs["suffix"],
@@ -439,6 +594,188 @@ def wait_for(state, budget_minutes, poll):
         time.sleep(min(poll, max(budget_minutes * 60 - elapsed, 0)))
 
 
+# --- Modal builds -------------------------------------------------------------------------------------------
+
+def dispatch_modal(head, inputs, poll):
+    state = new_state(head, inputs, "modal")
+    request_id = state["request_id"]
+    save_state(state)  # before the start, so a killed run of this script can find its app again
+    assert_modal_profile()
+    argv = ["modal", "run", "--detach", "--name", app_name(request_id), f"{MODAL_APP_FILE}::build",
+            "--commit", head, "--request", request_id, "--variant", inputs["variant"], "--suffix", inputs["suffix"],
+            "--debuggable", "true" if inputs["debuggable"] else "false", "--code", inputs["version_code"],
+            "--name", inputs["version_name"]]
+    say(f"== starting a {inputs['variant']} build of {head[:12]} on Modal, request {request_id}")
+    # Its own session: a Ctrl-C here must not stop the client, which has to outlive the image build.
+    try:
+        with open(modal_log(request_id), "ab") as log:
+            client = subprocess.Popen(argv, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                      start_new_session=True)
+    except OSError as error:
+        mark(state, "failed", "modal run did not start")
+        raise CloudError(f"modal run did not start: {error}{GITHUB_HINT}") from None
+    mark(state, "dispatched", "")
+    app_id = find_app(state, client, MATCH_TRIES, min(5.0, max(poll, 0.25)))
+    if app_id is None:
+        raise CloudError(f"no Modal app carries the name {app_name(request_id)!r} yet; run the same command again to "
+                         f"attach to it once it shows ({state_path(request_id)})", code=EXIT_WAIT)
+    state["run_id"], state["run_url"] = app_id, modal_url(app_id)
+    save_state(state)
+    say(f"== Modal app {app_id}: {state['run_url']}")
+    return state
+
+
+def find_app(state, client, tries, interval):
+    """The app of this request: the one its client's log names, else the one listed by its name. A client that
+    ended without an app has failed at once."""
+    request_id = state["request_id"]
+    for attempt in range(tries):
+        if attempt:
+            time.sleep(interval)
+        ended = client.poll() is not None  # before the log is read: then the log is complete
+        app_id = parse_app_id(read_text(modal_log(request_id)))
+        if app_id:
+            return app_id
+        row = app_by_name(app_name(request_id))
+        if row:
+            return row["app_id"]
+        if ended:
+            tail = "\n".join(f"   {line}" for line in read_text(modal_log(request_id)).splitlines()[-15:])
+            mark(state, "failed", f"modal run exited {client.returncode} without an app")
+            raise CloudError(f"modal run exited {client.returncode} before it started an app:\n{tail}\n"
+                             "Build it on GitHub with --github")
+    return None
+
+
+def stream_log(request_id, offset):
+    """The client's log from offset on, whole lines only, to stderr; the new offset. None streams nothing."""
+    if offset is None:
+        return None
+    try:
+        with open(modal_log(request_id), "rb") as handle:
+            handle.seek(offset)
+            data = handle.read()
+    except OSError:
+        return offset
+    data = data[:data.rfind(b"\n") + 1]
+    if data:
+        sys.stderr.write(data.decode(errors="replace"))
+        sys.stderr.flush()
+    return offset + len(data)
+
+
+def wait_modal(state, budget_minutes, poll, stream):
+    """The final status.json of the request. Exit 75 when the budget ends first: the app is never stopped then.
+    An app that stopped or went without one failed, after one more read (the final commit may land late)."""
+    request_id, app_id, started = state["request_id"], state["run_id"], time.monotonic()
+    last_note, failures, unseen, seen = started, 0, 0, False
+    offset = 0 if stream else None
+    while True:
+        offset = stream_log(request_id, offset)
+        try:
+            status = read_status(request_id)
+            row = app_row(app_id) if status is None else None
+            failures = 0
+        except CloudError as error:
+            failures += 1
+            if failures >= 5:
+                raise CloudError(f"{error}; the build keeps going: run the same command again to attach to it",
+                                 code=EXIT_WAIT) from None
+            status, row = None, {"state": "unknown"}
+        if status is not None:
+            stream_log(request_id, offset)
+            return status
+        seen = seen or row is not None
+        if row is None and not seen and unseen < MATCH_TRIES:
+            unseen += 1  # just started: the list may not show it yet
+        elif row is None or row.get("state") == MODAL_STOPPED:
+            status = read_status(request_id)
+            if status is not None:
+                return status
+            mark(state, "failed", f"app {app_id} ended without a status.json")
+            raise CloudError(f"the Modal app {app_id} ended without out/{request_id}/status.json (the image build failed, "
+                             f"its client stopped during the image build, or it timed out): {modal_url(app_id)}; its "
+                             f"output is in {modal_log(request_id)}{GITHUB_HINT}")
+        elapsed = time.monotonic() - started
+        if time.monotonic() - last_note >= 300:
+            say(f"   Modal app {app_id}: {(row or {}).get('state', 'not listed yet')}, {elapsed / 60:.0f} min")
+            last_note = time.monotonic()
+        if elapsed >= budget_minutes * 60:
+            raise CloudError(f"the wait budget of {budget_minutes:g} min (NUVIO_CLOUD_WAIT_MIN) ended; the Modal app {app_id} "
+                             f"is still {(row or {}).get('state', 'starting')} and keeps going ({modal_url(app_id)}). Run "
+                             "the same command again to attach to it", code=EXIT_WAIT)
+        time.sleep(min(poll, max(budget_minutes * 60 - elapsed, 0)))
+
+
+def attachable_modal(states, rebuild):
+    """A recorded request whose app still runs, or (not with --rebuild) whose build succeeded and whose outputs
+    are still on the Volume. status.json is read first: a finished build needs its app no more."""
+    for state in states:
+        if state.get("status") not in ("dispatching", "dispatched"):
+            continue
+        request_id = state["request_id"]
+        status = read_status(request_id)
+        if status is None:
+            if state.get("run_id") is None:
+                row = app_by_name(app_name(request_id))
+                if row is None:
+                    mark(state, "abandoned", "no Modal app carries its request id")
+                    continue
+                state["run_id"], state["run_url"] = row["app_id"], modal_url(row["app_id"])
+                mark(state, "dispatched", "")
+            else:
+                row = app_row(state["run_id"])
+            if row is not None and row.get("state") != MODAL_STOPPED:
+                say(f"== attaching to the Modal app {state['run_id']} of request {request_id} ({row.get('state')}): "
+                    f"{state['run_url']}")
+                return state
+            status = read_status(request_id)
+            if status is None:
+                mark(state, "failed", f"app {state['run_id']} ended without a status.json")
+                continue
+        if not status["ok"]:
+            mark(state, "failed", f"the build ended with exit {status.get('exit_code')}")
+            continue
+        if rebuild:
+            continue
+        if state.get("run_id") is None:  # it finished before the script that started it recorded its app
+            row = app_by_name(app_name(request_id))
+            app_id = row["app_id"] if row else None
+            state["run_id"] = app_id or status.get("task_id")
+            state["run_url"] = modal_url(app_id) if app_id else None
+            save_state(state)
+        say(f"== attaching to the finished Modal build of request {request_id}: {state.get('run_url')}")
+        return state
+    return None
+
+
+def stop_app(state):
+    """A detached app whose client is gone lingers for minutes after its function; stop it once its status is in."""
+    app_id = state.get("run_id")
+    if not app_id or not RE_APP.fullmatch(str(app_id)):
+        return
+    try:
+        assert_modal_profile()
+        result = modal_cli("app", "stop", "-y", app_id, check=False)
+        failed = modal_said(result) if result.returncode and "already stopped" not in modal_said(result) else ""
+    except CloudError as error:
+        failed = str(error)
+    if failed:
+        say(f"warning: could not stop the Modal app {app_id} ({failed}); it stops by itself")
+
+
+def delete_modal_outputs(request_id):
+    try:
+        assert_modal_profile()
+        result = modal_cli("volume", "rm", MODAL_VOLUME, f"out/{request_id}", "-r", check=False)
+        failed = modal_said(result) if result.returncode else ""
+    except CloudError as error:
+        failed = str(error)
+    if failed:
+        say(f"warning: could not delete out/{request_id} from the Modal Volume {MODAL_VOLUME} ({failed}); "
+            "the next Modal build prunes it after a day")
+
+
 # --- download and verification ----------------------------------------------------------------------------
 
 def verify(directory, state, pin, run_id, head, cert):
@@ -462,8 +799,16 @@ def verify(directory, state, pin, run_id, head, cert):
     differs("build-info commit", info.get("commit"), state["commit"])
     differs("build-info request_id", info.get("request_id"), state["request_id"])
     differs("build-info inputs", info.get("inputs"), state["inputs"])
-    differs("build-info run.id", str(part("run").get("id")), str(run_id))
-    differs("build-info run.repository", part("run").get("repository"), BUILD_REPO)
+    run = part("run")
+    if state.get("host", "github") == "modal":
+        # The container knows its task id, not its app id; status.json and build-info.json name the task.
+        differs("build-info run.host", run.get("host"), "modal")
+        if not isinstance(run.get("id"), str) or not run.get("id"):
+            problems.append(f"build-info run.id is {run.get('id')!r}, not a Modal task id")
+    else:
+        differs("build-info run.host", run.get("host", "github"), "github")
+        differs("build-info run.id", str(run.get("id")), str(run_id))
+        differs("build-info run.repository", run.get("repository"), BUILD_REPO)
     for key in ("tag", "asset", "sha256", "libs"):
         differs(f"build-info ffmpeg_asset.{key}", part("ffmpeg_asset").get(key), pin[key])
     name = apk_name(state["inputs"]["variant"])
@@ -515,6 +860,32 @@ def download(state, run_id, pin, cert):
         shutil.rmtree(work, ignore_errors=True)
 
 
+def download_modal(state, pin, cert):
+    """Download out/<request_id>/ of the Volume, verify it and make it .local/cloud-builds/<request_id>/."""
+    request_id = state["request_id"]
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix=f".partial-{request_id}-", dir=STATE_DIR))
+    try:
+        say(f"== downloading out/{request_id} from the Modal Volume {MODAL_VOLUME}")
+        if not volume_get(f"out/{request_id}", work):
+            mark(state, "expired", "its outputs are gone from the Volume")
+            raise CloudError(f"the Modal Volume has no out/{request_id} any more; run the same command again to build anew")
+        got = work / request_id
+        problems = verify(got, state, pin, state["run_id"], git("rev-parse", "HEAD"), cert)
+        if problems:
+            mark(state, "failed", "the download did not verify")
+            raise CloudError(f"the download of the Modal build {request_id} is not the requested build:\n" +
+                             "\n".join(f"  - {p}" for p in problems) + "\nBuild it on GitHub with --github")
+        final = STATE_DIR / request_id
+        if final.exists():
+            shutil.rmtree(final)
+        got.rename(final)
+        os.utime(final)
+        return final
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def delete_artifact(artifact):
     try:
         assert_private()
@@ -528,12 +899,13 @@ def delete_artifact(artifact):
 
 
 def prune(keep):
-    """Keep the KEEP newest downloads (always `keep`); an older one goes with its state file."""
+    """Keep the KEEP newest downloads (always `keep`); an older one goes with its state file and Modal log."""
     dirs = [p for p in STATE_DIR.iterdir() if p.is_dir() and RE_REQUEST.fullmatch(p.name)]
     dirs.sort(key=lambda p: (p != keep, -p.stat().st_mtime))
     for old in dirs[KEEP:]:
         shutil.rmtree(old)
         state_path(old.name).unlink(missing_ok=True)
+        modal_log(old.name).unlink(missing_ok=True)
         say(f"   removed the older download {old}")
 
 
@@ -570,8 +942,9 @@ def unpack(tar_path, target):
         tar.extractall(target, **kwargs)
 
 
-def ensure_ffmpeg(pin):
-    """.local/cloud-ffmpeg/<tag>/ holding the pinned asset, downloaded and unpacked once."""
+def ensure_ffmpeg(pin, host):
+    """.local/cloud-ffmpeg/<tag>/ holding the pinned asset, downloaded and unpacked once: from the build repo's
+    release, or on Modal from the Volume, so a Modal build needs no gh."""
     final = FFMPEG_DIR / pin["tag"]
     if final.is_dir() and read_json(final / ".pin.json") == pin and not lib_problems(final, pin):
         return final
@@ -579,8 +952,15 @@ def ensure_ffmpeg(pin):
     work = Path(tempfile.mkdtemp(prefix=f".partial-{pin['tag']}-", dir=FFMPEG_DIR))
     try:
         (work / "download").mkdir()
-        say(f"== downloading the FFmpeg asset {pin['asset']} of release {pin['tag']}, for the native origin check")
-        gh("release", "download", pin["tag"], "-R", BUILD_REPO, "-p", pin["asset"], "-D", str(work / "download"))
+        if host == "modal":
+            say(f"== downloading the FFmpeg asset {pin['asset']} of {pin['tag']} from the Modal Volume, for the native "
+                "origin check")
+            if not volume_get(f"ffmpeg/{pin['tag']}/{pin['asset']}", work / "download"):
+                raise CloudError(f"the Modal Volume {MODAL_VOLUME} has no ffmpeg/{pin['tag']}/{pin['asset']}; run "
+                                 f"`python3 -I scripts/shield_cloud_setup.py modal-ffmpeg`{GITHUB_HINT}")
+        else:
+            say(f"== downloading the FFmpeg asset {pin['asset']} of release {pin['tag']}, for the native origin check")
+            gh("release", "download", pin["tag"], "-R", BUILD_REPO, "-p", pin["asset"], "-D", str(work / "download"))
         tar_path = work / "download" / pin["asset"]
         got = sha256_file(tar_path) if tar_path.is_file() else None
         if got != pin["sha256"]:
@@ -612,16 +992,17 @@ def property_keys(text):
     return keys
 
 
-def warn_drift(directory, pin):
+def warn_drift(directory, pin, host):
     info = read_json(directory / "build-info.json") or {}
     props = Path("local.properties")
     text = props.read_text() if props.is_file() else ""
     if text:
         cloud, mac = set(info.get("property_keys") or []), property_keys(text)
         if cloud != mac:
+            step = "modal-secret" if host == "modal" else "secrets"
             say(f"warning: the cloud's local.properties keys differ from the Mac's (only in the cloud: "
                 f"{', '.join(sorted(cloud - mac)) or 'none'}; only on the Mac: {', '.join(sorted(mac - cloud)) or 'none'}). "
-                "After a change to local.properties run `python3 -I scripts/shield_cloud_setup.py secrets`")
+                f"After a change to local.properties run `python3 -I scripts/shield_cloud_setup.py {step}`")
     if "FFMPEG_BUILD_DIR" in os.environ:
         build = os.environ["FFMPEG_BUILD_DIR"]
     else:
@@ -652,32 +1033,61 @@ def reuse(state, pin, head, cert):
 
 
 def finish(state, directory, pin):
-    ffmpeg = ensure_ffmpeg(pin)
-    warn_drift(directory, pin)
+    host = state.get("host", "github")
+    ffmpeg = ensure_ffmpeg(pin, host)
+    warn_drift(directory, pin, host)
     name = apk_name(state["inputs"]["variant"])
+    url = state.get("run_url") or (modal_url(state["run_id"]) if host == "modal" else run_url(state["run_id"]))
     print(f"commit={state['commit']}")
     print(f"run_id={state['run_id']}")
-    print(f"run_url={state.get('run_url') or run_url(state['run_id'])}")
+    print(f"run_url={url}")
     print(f"apk={directory / name}")
     print(f"stamp={directory / STAMP}")
     print(f"ffmpeg={ffmpeg}")
     return 0
 
 
+def build_on_modal(states, rebuild, head, inputs, pin, cert, budget, poll):
+    state = attachable_modal(states, rebuild)
+    attached = state is not None
+    state = state or dispatch_modal(head, inputs, poll)
+    status = wait_modal(state, budget, poll, stream=not attached)
+    stop_app(state)
+    request_id = state["request_id"]
+    if not status["ok"]:
+        mark(state, "failed", f"the build ended with exit {status.get('exit_code')}")
+        tail = "\n".join(f"   {line}" for line in (status.get("tail") or [])[-20:])
+        raise CloudError(f"the Modal build ended with exit {status.get('exit_code')}: {state.get('run_url')}\n{tail}\n"
+                         f"Its whole log: `modal volume get {MODAL_VOLUME} out/{request_id}/build.log`{GITHUB_HINT}")
+    now = git("rev-parse", "HEAD")
+    if now != state["commit"]:
+        raise CloudError(f"HEAD moved to {now[:12]} during the build of {state['commit'][:12]}; not downloading. "
+                         "Its outputs stay on the Modal Volume for a day: check that commit out and run the same command "
+                         "to fetch them")
+    directory = download_modal(state, pin, cert)
+    mark(state, "verified", "")
+    say(f"== verified {directory / apk_name(state['inputs']['variant'])} of the Modal app {state['run_id']}")
+    delete_modal_outputs(request_id)
+    prune(directory)
+    return finish(state, directory, pin)
+
+
 def cmd_build(args):
     inputs = build_inputs(args)
     budget = number_env("NUVIO_CLOUD_WAIT_MIN", 100.0)
     poll = number_env("NUVIO_CLOUD_POLL_SECONDS", 30.0)
-    head, pin, cert = preflight()
+    head, pin, cert = preflight(args.host)
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     clean_partials()
-    states = matching_states(head, inputs)
+    states = matching_states(head, inputs, args.host)
     if not args.rebuild:
         for state in states:
             if state.get("status") == "verified":
                 directory = reuse(state, pin, head, cert)
                 if directory:
                     return finish(state, directory, pin)
+    if args.host == "modal":
+        return build_on_modal(states, args.rebuild, head, inputs, pin, cert, budget, poll)
     state = attachable(states, args.rebuild) or dispatch(head, inputs, poll)
     run = wait_for(state, budget, poll)
     run_id = state["run_id"]
@@ -714,6 +1124,8 @@ def main(argv=None):
     build.add_argument("--version-name", required=True)
     build.add_argument("--rebuild", action="store_true",
                        help="dispatch anew instead of reusing a download or a finished run (a running one is still attached)")
+    build.add_argument("--host", choices=("modal", "github"), default="github",
+                       help="where to build: Modal or the build repo's GitHub runner (default github)")
     args = parser.parse_args(argv)
     os.chdir(ROOT)
     try:
