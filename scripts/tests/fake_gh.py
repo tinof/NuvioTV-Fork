@@ -16,7 +16,7 @@ Cloud build hooks in the state:
   success); no_artifact; dispatch_url ("printed", "none" or "other"); dispatch_fails;
   artifact_delete_fails; move_head (a checkout that gets an empty commit when a run completes).
 - artifact: what a successful run uploads, see artifact_files().
-- release_files: {tag: {asset: path}} for `release download`.
+- release_files: {tag: {asset: path}} for `release download`; `release create` adds the files it uploads.
 - state_dir: the scripts' .local/cloud-builds; `workflow run` records whether the request's state
   file existed when it was called.
 """
@@ -185,6 +185,11 @@ def main():
             data = Path(path.split("#")[0]).read_bytes()
             assets.append({"name": Path(path).name, "size": len(data), "state": "uploaded",
                            "digest": state.get("digest_override") or f"sha256:{hashlib.sha256(data).hexdigest()}"})
+            # Kept beside the state, so a later `release download` returns these bytes.
+            kept = Path(os.environ["FAKE_GH_STATE"]).parent / "gh-releases" / tag / Path(path).name
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            kept.write_bytes(data)
+            state.setdefault("release_files", {}).setdefault(tag, {}).setdefault(Path(path).name, str(kept))
         state["releases"][tag] = {"assets": assets}
     elif args[:2] == ["release", "download"]:
         assert option(args, "-R", "--repo") == repo_name, args
