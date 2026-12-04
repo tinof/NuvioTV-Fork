@@ -5,10 +5,13 @@
 # (scripts/cloud-build/README.md). --local builds this tree on the Mac with upstream's toolchain (JDK 17);
 # libnuvio_rpu.so is built first by scripts/build_rpu_builder.sh when cargo-ndk is installed.
 #
-#   scripts/shield_build_install.sh [--local] [--suffix .shield] [--benchmark] [--debuggable] [--install]
-#                                   [--rebuild] [--allow-empty-config]
+#   scripts/shield_build_install.sh [--local | --modal | --github] [--suffix .shield] [--benchmark]
+#                                   [--debuggable] [--install] [--rebuild] [--allow-empty-config]
 #
 # - --local       build here with Gradle: the way to build a dirty tree or a commit that is not on origin.
+# - --modal       build in the cloud on Modal (scripts/cloud-build/modal_build.py: 8 CPUs, 24 GiB).
+# - --github      build in the cloud on the build repo's GitHub runner; the cloud default without a flag.
+#                 Only one of --local, --modal and --github.
 # - --suffix      applicationId suffix (default .shield, the same package CI builds).
 # - --benchmark   build :app:assembleFullBenchmark (release-like, for UI timings) instead of debug.
 # - --debuggable  pass -Pdebuggable=true (heap dumps, run-as backups); debug builds only. Use a separate
@@ -53,16 +56,25 @@ install=false
 allow_empty_config=false
 local_build=false
 rebuild=false
+host=""     # modal or github; empty: shield_cloud_build.py's default
+where=""    # the flag that chose where the build runs, for the conflict message
+choose() {
+  if [ -n "$where" ] && [ "$where" != "$1" ]; then
+    echo "$where and $1 exclude each other: pick one of --local, --modal and --github" >&2; exit 2
+  fi
+  where="$1"
+}
 while [ $# -gt 0 ]; do
   case "$1" in
-    --local) local_build=true; shift ;;
+    --local) choose "$1"; local_build=true; shift ;;
+    --modal|--github) choose "$1"; host="${1#--}"; shift ;;
     --suffix) suffix="$2"; shift 2 ;;
     --benchmark) variant="Benchmark"; shift ;;
     --debuggable) debuggable=true; shift ;;
     --install) install=true; shift ;;
     --rebuild) rebuild=true; shift ;;
     --allow-empty-config) allow_empty_config=true; shift ;;
-    -h|--help) sed -n '2,46p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,49p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -153,7 +165,8 @@ build_local() {
   build_column=""
 }
 
-# HEAD, built by the build repo's runner. Sets head_sha, dirty, apk, stamp and ffmpeg_dir.
+# HEAD, built in the cloud: on Modal or on the build repo's runner. Sets head_sha, dirty, apk, stamp and
+# ffmpeg_dir.
 build_cloud() {
   # apksigner runs the java on PATH, and shield_cloud_build.py the keytool of JAVA_HOME; any version does.
   local jdk="${JAVA17_HOME:-${JAVA_HOME:-}}"
@@ -168,6 +181,7 @@ build_cloud() {
   local args=(build --variant "$variant" --suffix "$suffix" --version-code "$version_code" --version-name "$version_name")
   $debuggable && args+=(--debuggable)
   $rebuild && args+=(--rebuild)
+  if [ -n "$host" ]; then args+=(--host "$host"); fi
   # Exit 75: the wait ended and the run keeps going; the same command attaches to it.
   cloud_result="$(python3 -I scripts/shield_cloud_build.py "${args[@]}")" || exit $?
 
