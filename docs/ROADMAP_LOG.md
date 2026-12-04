@@ -10,6 +10,49 @@ from the second. Line numbers are as of commit 8db45982c.
 From 2026-10-16, roadmap steps carry stable IDs (`<item>.<n>`, for example `R2.1`), and entries from then
 on name the step ID and the PR.
 
+## 2026-12-04: U1.18 Fold the fork's stack into feature commits (PR #111)
+
+- [U1.18][desk][owner] Fold the fork's stack once into about 30 to 50 commits by feature, with the old history
+  under a tag, as its own tree-identical rewrite after the follow-up PRs of the sync of 2026-12-02 and before the
+  next sync. Planned by `fable-planner` (history rewrite of the default branch, protected features). Gate:
+  `git diff <pre-fold tip> <folded tip>` is empty, each protected feature's anchors still own their commits,
+  `Checks` is green on the folded SHA, and the pre-fold tip is tagged and the tag pushed. The leased force-push
+  of the default branch waits for the owner.
+
+**What changed:** 453 fork commits on `upstream/main` (`5a207a796`) became 36 commits by feature. PR #111 added
+the tool: `fold.py build` splits the fork's final diff by line into the groups of `fold.json` and fails unless
+the last tree equals the tip's; `fold.py check` reports ownership. No rebase ran: a trial of a reordering rebase
+had stopped at commit 105 of 448 and left 28 files different. Only the folded tip is sure to compile; the old
+history is under the tag `fold/2026-12-04/old-perf`.
+
+**Gate evidence (2026-12-04):**
+
+- Tree: `git diff fold/2026-12-04/old-perf perf/shield-pass` was empty at the push (both trees `b1a94453b`).
+- Ownership: `fold.py check` exit 0, 0 unexplained lines. aac-to-dts owns 3 folded commits (5,741 of 6,370
+  checked lines still owned, 628 exempt), hlg-to-dv owns 10 (16,766 of 19,306 still owned, 2,505 exempt).
+  `sync.py verify` on the folded range: 0 lines lost for both features.
+- Exemptions, lines that left the protected-line check: 2,576 bookkeeping lines (roadmap, log, skill, docs),
+  528 lines of mixed commits, 29 lines that the other feature protects.
+- `Checks` run 47315519907 on the folded commit: green on the second attempt. The first failed on 2 of 12,990
+  tests, both known as flaky: `PlayerLoadingSourcePreferencesTest` (D1.3) and `ServerResumeAfterAccountPullTest`.
+- Tag `fold/2026-12-04/old-perf` pushed; the owner approved the leased force-push, and `main` did not move.
+- After the push: `sync.py preflight` reported 0 behind, 36 ahead and no block, and the `Upstream drift` dry
+  run 47321225685 was green.
+
+**Effect on the next sync (prototype count, not yet measured in a sync):** commits that touch a file upstream
+also has fall from 194 to 33, and those that touch `PlayerRuntimeControllerInitialization.kt` from 50 to 13.
+
+**Review (PR #111):** CodeRabbit and a Gemini 4 Neon extra pass raised three P1 findings in `fold.py`, all
+fixed with a test that failed first: the mode of a file added and later re-moded, unpinned git settings in the
+ownership read, and a missing ancestry and merge check in `check`.
+
+- **Decided 2026-12-04 (owner):** the fold splits the final diff by line, with no rebase, and keeps protected
+  commits pure: the bookkeeping and mixed-commit lines leave the protected-line check as listed exemptions (not
+  taken: moving them into the feature commits).
+- **Decided 2026-12-04 (agent, recommended; owner may override):** a third exemption kind, `other-feature`
+  (29 lines), for commits that touch both features' docs: such a line stays protected by the other feature (not
+  taken: one folded commit owned by both features).
+
 ## 2026-12-03: U1.5 sync of 2026-12-02 onto upstream 1.2.0-arc.4 (PR #109)
 
 - [U1.5][desk] Rebased `perf/shield-pass` from `cecc9f7a0` onto `5a207a796` (tag 1.2.0-arc.4, which merges

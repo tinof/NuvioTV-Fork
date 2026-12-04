@@ -90,6 +90,7 @@ Newest first. One line per step. The full text is in [`docs/ROADMAP_LOG.md`](doc
 
 | Date | Step | Items | Where |
 |------|------|-------|-------|
+| 2026-12-04 | U1.18 closed: the fork's 453 commits are 36 commits by feature with the same tree; both protected features keep their lines, and the old history is under the tag `fold/2026-12-04/old-perf`. | U1 | [log](docs/ROADMAP_LOG.md), PR #111 |
 | 2026-12-03 | U1.5: rebased onto upstream 1.2.0-arc.4 (official 1.2.0-beta.4), 646 commits behind; both protected features verified line by line and checked on the Shield; two flaky upstream tests fixed; the Nvidia keeps for the switch-back and trailers landed in PR #108. | U1 | [log](docs/ROADMAP_LOG.md), PR #109 |
 | 2026-11-29 | DV4.13 closed: the player setting "HDR10 from a manifest", off by default, turns HDR10 manifests on and survives a reboot; the debug switch still wins when set. | DV4 | [log](docs/ROADMAP_LOG.md), PR #106 |
 | 2026-11-28 | Q2.1 closed: a start planned while the switch-back after Stop is still on its way waits up to 4 s for the display to reach it, so a quick re-entry at the same frame rate no longer keeps the UI rate. | Q2 | [log](docs/ROADMAP_LOG.md), PR #104 |
@@ -678,7 +679,7 @@ the mode restore on every new player and HDR10 as Dolby Vision from a manifest a
 
 - **Status:** Open. Upstream pull requests are deferred (owner, 2026-11-14); the sync and its cost steps stay.
   The U1.5 sync of 2026-12-02 put the branch onto 1.2.0-arc.4 (`5a207a796`). At its publish on
-  2026-12-03 the branch was level with `upstream/main`. U1.18 (fold) comes before the next sync. The "Upstream drift" issue (label `upstream-drift`)
+  2026-12-03 the branch was level with `upstream/main`. On 2026-12-04 the fork's stack was folded into 36 feature commits (U1.18, see the log); U1.19 and U1.20 build on it. The "Upstream drift" issue (label `upstream-drift`)
   shows how far behind it is; a daily workflow on the default branch keeps it current.
   Since U1.8 a small sync with nothing to judge takes the light path and skips the classify agents.
 - Deferred (owner, 2026-11-14): upstream pull requests, U1.2 to U1.4. Upstream has merged one outside pull
@@ -749,19 +750,6 @@ the mode restore on every new player and HDR10 as Dolby Vision from a manifest a
   touch `PlayerRuntimeControllerInitialization.kt`, and 202 of 433 commits are `fork:` bookkeeping. Keep
   rebasing (never merge: upstream rewrites synced history, retires need droppable commits, and `verify` checks
   per commit). Steps in order:
-- [U1.18][desk][owner] Fold the fork's stack once into about 30 to 50 commits by feature, with the old history
-  under a tag, as its own tree-identical rewrite after the follow-up PRs of the sync of 2026-12-02 and before the
-  next sync. Planned by `fable-planner` (history rewrite of the default branch, protected features). Gate:
-  `git diff <pre-fold tip> <folded tip>` is empty, each protected feature's anchors still own their commits,
-  `Checks` is green on the folded SHA, and the pre-fold tip is tagged and the tag pushed. The leased force-push
-  of the default branch waits for the owner. The tool landed first: `fold.py build` and `check` with their map
-  `fold.json` (36 groups). Landed: PR #111; gate pending.
-- **Decided 2026-12-04 (owner):** the fold splits the final diff by line, with no rebase, and keeps protected
-  commits pure: 2,578 bookkeeping lines and 528 lines of mixed commits leave the protected-line check as listed
-  exemptions (not taken: moving them into the feature commits).
-- **Decided 2026-12-04 (agent, recommended; owner may override):** a third exemption kind, `other-feature`
-  (29 lines), for commits that touch both features' docs: such a line stays protected by the other feature (not
-  taken: one folded commit owned by both features).
 - [U1.19][desk] Move fork code out of upstream's hot files into fork-owned files with one-line hooks, one file
   per PR, each with behavioural tests: `PlayerRuntimeControllerInitialization.kt` first, then the Shield strings
   to `strings_shield.xml` per locale (a new key instead of overriding `audio_tunneled_sub` in 38 locales), then
