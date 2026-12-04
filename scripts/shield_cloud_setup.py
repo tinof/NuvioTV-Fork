@@ -1,11 +1,13 @@
-"""Set up the private build repo tinof/NuvioTV-Builds for cloud builds of the Shield APK.
+"""Set up the private build repo tinof/NuvioTV-Builds and the Modal workspace for cloud builds of the Shield APK.
 
-    python3 -I scripts/shield_cloud_setup.py {repo|secrets|ffmpeg|workflow|check} [--skip-deps-check]
+    python3 -I scripts/shield_cloud_setup.py {repo|secrets|ffmpeg|workflow|modal-secret|modal-ffmpeg|check}
+        [--skip-deps-check]
 
-Run the steps in this order: repo, secrets, ffmpeg (then commit the pin it writes), workflow, check.
-Each step is idempotent: a second run writes nothing. Every gh call names the build repo, and every
-write first checks that the repo is PRIVATE. Secret values reach gh only on stdin, never in argv, and
-are never printed.
+Run the steps in this order: repo, secrets, ffmpeg (then commit the pin it writes), workflow, modal-secret,
+modal-ffmpeg, check. Each step is idempotent: a second run writes nothing. Every gh call names the build
+repo, and every write first checks that the repo is PRIVATE. Every modal call first checks that
+`modal profile current` is tinof, the owner's private workspace. Secret values reach gh only on stdin and
+modal only in a 0600 file, never in argv, and are never printed.
 
 - repo      create the repo, private, with a README (a release needs a commit); then set the default
             GITHUB_TOKEN to read, allow GitHub-owned actions pinned to a SHA only, and keep artifacts
@@ -23,10 +25,19 @@ are never printed.
             write scripts/cloud-build/ffmpeg-asset.json. The environment wins over local.properties.
 - workflow  push HEAD:scripts/cloud-build/shield-build.yml to .github/workflows/shield-build.yml when
             the blob differs (commit an edit first).
-- check     read-only: report every difference from the state above; exit 1 when there is one.
+- modal-secret  the Modal Secret nuvio-shield-build with the values of `secrets`, under the same names,
+            through `modal secret create --from-json <0600 file> --force`. Modal's timestamps do not
+            change on a rewrite, so .local/cloud-setup/state.json keeps the sha256 of the values set;
+            another local value sets it again.
+- modal-ffmpeg  create the Volume nuvio-shield-builds when it is missing and put HEAD's pinned FFmpeg
+            asset at ffmpeg/<tag>/<asset> on it, downloaded from the build repo's release and checked
+            against the pin. A file there is never replaced.
+- check     read-only: report every difference from the state above, GitHub's and Modal's apart, so a
+            failure of one hides nothing of the other; exit 1 when there is one.
 
 gh needs a token with the repo and workflow scopes (classic; `gh auth refresh -s workflow`), or a
-fine-grained one with Administration, Contents, Secrets and Workflows write on the build repo.
+fine-grained one with Administration, Contents, Secrets and Workflows write on the build repo. modal is
+the CLI (pipx install modal) with the profile tinof active.
 """
 
 import argparse
@@ -41,7 +52,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 BUILD_REPO = "tinof/NuvioTV-Builds"
 ROOT = Path(__file__).resolve().parents[1]
@@ -65,6 +76,11 @@ SETTINGS = (
     ("/actions/permissions/artifact-and-log-retention", {"days": 1}),
 )
 STRIPPED = re.compile(r"sdk\.dir|FFMPEG_.*|USE_LOCAL_FFMPEG_DECODER|DOVI_LIBDOVI_.*|NUVIO_RELEASE_.*")
+# The Modal side: scripts/cloud-build/modal_build.py mounts these by name (a test holds the names together).
+MODAL_PROFILE = "tinof"
+MODAL_SECRET = "nuvio-shield-build"
+MODAL_VOLUME = "nuvio-shield-builds"
+MODAL_MISSING = "No such file or directory"
 
 
 class SetupError(Exception):
@@ -130,6 +146,58 @@ def write(*args, stdin=None):
 def write_api(path, method, body):
     assert_private()
     return api(path, method, body)
+
+
+# --- modal ------------------------------------------------------------------------------------------
+
+def modal_raw(*args):
+    try:
+        return subprocess.run(["modal", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    except FileNotFoundError:
+        raise SetupError("the modal CLI is not on PATH (pipx install modal)") from None
+
+
+def assert_modal_profile():
+    """modal must act in the owner's workspace. A token in the environment would win over the profile."""
+    for name in ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET"):
+        if os.environ.get(name):
+            raise SetupError(f"{name} is set, so modal would not use the {MODAL_PROFILE} profile's workspace; unset it")
+    result = modal_raw("profile", "current")
+    profile = result.stdout.strip()
+    if result.returncode or profile != MODAL_PROFILE:
+        raise SetupError(f"the active Modal profile is {profile or 'unknown'!r}, not {MODAL_PROFILE!r}; refusing to use "
+                         f"another workspace (modal profile activate {MODAL_PROFILE})")
+
+
+def modal(*args, hide=(), missing_ok=False):
+    """One modal call, right after the profile check; its stdout. With missing_ok, None for a missing path.
+    hide: values that its error message must not show."""
+    assert_modal_profile()
+    result = modal_raw(*args)
+    if result.returncode:
+        said = (result.stderr + result.stdout).strip()
+        if missing_ok and MODAL_MISSING in said:
+            return None
+        for value in hide:
+            said = said.replace(value, "***")
+        raise SetupError(f"modal {' '.join(args[:2])} failed: {said}")
+    return result.stdout
+
+
+def modal_volume_exists():
+    return any(v.get("name") == MODAL_VOLUME for v in json.loads(modal("volume", "list", "--json") or "[]"))
+
+
+def modal_volume_has(remote):
+    """Whether the Volume holds a file at remote, e.g. ffmpeg/<tag>/<asset>."""
+    path = PurePosixPath(remote)
+    listed = modal("volume", "ls", MODAL_VOLUME, str(path.parent), "--json", missing_ok=True)
+    entries = json.loads(listed or "[]") if listed is not None else []
+    return any(PurePosixPath(e.get("filename", "")).name == path.name and e.get("type") == "file" for e in entries)
+
+
+def modal_secret_listed():
+    return any(s.get("name") == MODAL_SECRET for s in json.loads(modal("secret", "list", "--json") or "[]"))
 
 
 # --- helpers ----------------------------------------------------------------------------------------
@@ -222,6 +290,31 @@ def secret_values():
 def listed_secrets():
     out = gh_ok("secret", "list", "-R", BUILD_REPO, "--json", "name,updatedAt")
     return {s["name"]: s["updatedAt"] for s in json.loads(out or "[]")}
+
+
+def values_digest(values):
+    """The sha256 recorded for the Modal Secret: of both values together, as it holds them."""
+    return sha256_bytes(json.dumps(values, sort_keys=True).encode())
+
+
+def head_pin():
+    """HEAD's FFmpeg pin, or None when HEAD has none; tag and asset checked, as they name a Volume path."""
+    committed = subprocess.run(["git", "show", f"HEAD:{PIN.as_posix()}"], cwd=ROOT, capture_output=True)
+    if committed.returncode:
+        return None
+    try:
+        pin = json.loads(committed.stdout)
+        good = (re.fullmatch(r"ffmpeg-n[0-9.]+-[0-9]+", pin["tag"]) and re.fullmatch(r"[A-Za-z0-9._-]+", pin["asset"])
+                and re.fullmatch(r"[0-9a-f]{64}", pin["sha256"]))
+    except (ValueError, TypeError, KeyError):
+        good = False
+    if not good:
+        raise SetupError(f"HEAD's {PIN} is not a valid pin (tag, asset or sha256)")
+    return pin
+
+
+def modal_asset_path(pin):
+    return f"ffmpeg/{pin['tag']}/{pin['asset']}"
 
 
 # --- the FFmpeg pack ----------------------------------------------------------------------------------
@@ -446,24 +539,62 @@ def cmd_workflow(args):
     return 0
 
 
-def cmd_check(args):
-    problems = []
+def cmd_modal_secret(args):
+    assert_modal_profile()
+    values = secret_values()
+    digest = values_digest(values)
+    state = load_state()
+    if state.get("modal_secret", {}).get("sha256") == digest and modal_secret_listed():
+        print(f"{MODAL_SECRET}: unchanged")
+        return 0
+    print(f"{MODAL_SECRET}: setting {', '.join(SECRET_NAMES)}")
+    with tempfile.TemporaryDirectory() as tmp:  # the directory is 0700, the file 0600; both go at the end
+        path = Path(tmp) / "secret.json"
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as handle:
+            json.dump(values, handle)
+        modal("secret", "create", MODAL_SECRET, "--from-json", str(path), "--force", hide=tuple(values.values()))
+    state["modal_secret"] = {"sha256": digest}
+    save_state(state)
+    print(f"{MODAL_SECRET}: set in the Modal workspace {MODAL_PROFILE}")
+    return 0
+
+
+def cmd_modal_ffmpeg(args):
+    assert_modal_profile()
+    pin = head_pin()
+    if pin is None:
+        raise SetupError(f"HEAD has no {PIN}; run ffmpeg, commit the pin, then run modal-ffmpeg")
+    remote = modal_asset_path(pin)
+    if not modal_volume_exists():
+        print(f"creating the Volume {MODAL_VOLUME}")
+        modal("volume", "create", MODAL_VOLUME)
+    if modal_volume_has(remote):
+        print(f"{MODAL_VOLUME}:{remote}: already there (never replaced)")
+        return 0
+    with tempfile.TemporaryDirectory() as tmp:
+        # The Mac keeps no tar of the pack: the build repo's release is the copy the pin names.
+        gh_ok("release", "download", pin["tag"], "-R", BUILD_REPO, "-p", pin["asset"], "-D", tmp)
+        asset = Path(tmp) / pin["asset"]
+        got = sha256_file(asset) if asset.is_file() else None
+        if got != pin["sha256"]:
+            raise SetupError(f"the release {pin['tag']} has {pin['asset']} with sha256 {got}, the pin says {pin['sha256']}")
+        modal("volume", "put", MODAL_VOLUME, str(asset), remote)  # no --force: an existing file stays
+    print(f"{MODAL_VOLUME}:{remote}: put, sha256 {pin['sha256']}")
+    return 0
+
+
+def github_problems(values):
+    """The build repo's differences from the setup; values: secret_values(), or {} when it failed."""
     info = repo_info()
     if info is None:
-        print(f"FAIL: {BUILD_REPO} does not exist (run repo)")
-        return 1
+        return [f"{BUILD_REPO} does not exist (run repo)"]
     if info.get("isPrivate") is not True or info.get("visibility") != "PRIVATE":
-        print(f"FAIL: {BUILD_REPO} is not private")
-        return 1
+        return [f"{BUILD_REPO} is not private"]
+    problems = []
     if (info.get("defaultBranchRef") or {}).get("name") != "main":
         problems.append("the default branch is not main")
     problems += [f"{path} differs (run repo)" for path in settings_drift()]
     listed, recorded = listed_secrets(), load_state().get("secrets", {})
-    try:
-        values = secret_values()
-    except SetupError as error:
-        values = {}
-        problems.append(str(error))
     for name in SECRET_NAMES:
         record = recorded.get(name, {})
         if name not in listed:
@@ -489,14 +620,45 @@ def cmd_check(args):
     remote = api(f"/contents/{WORKFLOW_TARGET}", missing_ok=True)
     if not remote or remote.get("sha") != blob:
         problems.append(f"{WORKFLOW_TARGET} is not HEAD's {WORKFLOW_SOURCE} (run workflow)")
+    return problems
+
+
+def modal_problems(values):
+    """The Modal workspace's differences from the setup; values: secret_values(), or {} when it failed."""
+    assert_modal_profile()
+    problems = []
+    if not modal_secret_listed():
+        problems.append(f"Modal Secret {MODAL_SECRET} is not set (run modal-secret)")
+    elif values and load_state().get("modal_secret", {}).get("sha256") != values_digest(values):
+        problems.append(f"Modal Secret {MODAL_SECRET} may not hold the local values (run modal-secret)")
+    pin = head_pin()
+    if not modal_volume_exists():
+        problems.append(f"the Modal Volume {MODAL_VOLUME} does not exist (run modal-ffmpeg)")
+    elif pin is not None and not modal_volume_has(modal_asset_path(pin)):
+        problems.append(f"the Modal Volume {MODAL_VOLUME} has no {modal_asset_path(pin)} (run modal-ffmpeg)")
+    return problems
+
+
+def cmd_check(args):
+    try:
+        values, problems = secret_values(), []
+    except SetupError as error:
+        values, problems = {}, [str(error)]
+    for part in (github_problems, modal_problems):  # one failing part hides nothing of the other
+        try:
+            problems += part(values)
+        except SetupError as error:
+            problems.append(str(error))
     for problem in problems:
         print(f"FAIL: {problem}")
     if not problems:
-        print(f"{BUILD_REPO}: ready (private, settings, secrets, FFmpeg asset, workflow)")
+        print(f"{BUILD_REPO}: ready (private, settings, secrets, FFmpeg asset, workflow); "
+              f"Modal {MODAL_PROFILE}: ready (secret, FFmpeg asset on the Volume)")
     return 1 if problems else 0
 
 
-COMMANDS = {"repo": cmd_repo, "secrets": cmd_secrets, "ffmpeg": cmd_ffmpeg, "workflow": cmd_workflow, "check": cmd_check}
+COMMANDS = {"repo": cmd_repo, "secrets": cmd_secrets, "ffmpeg": cmd_ffmpeg, "workflow": cmd_workflow,
+            "modal-secret": cmd_modal_secret, "modal-ffmpeg": cmd_modal_ffmpeg, "check": cmd_check}
 
 
 def main(argv=None):

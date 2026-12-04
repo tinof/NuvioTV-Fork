@@ -4,7 +4,9 @@ ci_build.sh runs over fake tools only: PATH is the fake bin plus /usr/bin:/bin, 
 temporary, and every property value is planted.
 """
 
+import base64
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -164,7 +166,7 @@ class WorkflowStaticTest(unittest.TestCase):
         self.assertNotIn(".github", WORKFLOW.relative_to(ROOT).parts)
         for path in (ROOT / ".github/workflows").iterdir():
             text = path.read_text()
-            for marker in ("NuvioTV-Builds", "cloud-build", "ci_build.sh", "shield-build.yml"):
+            for marker in ("NuvioTV-Builds", "cloud-build", "ci_build.sh", "shield-build.yml", "modal_build", "modal run"):
                 self.assertNotIn(marker, text, path.name)
 
 
@@ -456,7 +458,7 @@ class CiBuildCases:
         return subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.tree, capture_output=True, text=True).stdout.strip()
 
     def ci_build(self, **env):
-        merged = {"CLOUD_COMMIT": self.head(), **self.env, **env}
+        merged = {**self.env, "CLOUD_COMMIT": self.head(), **env}
         merged = {k: v for k, v in merged.items() if v is not None}
         return subprocess.run(["scripts/cloud-build/ci_build.sh"], cwd=self.tree, env=merged, capture_output=True,
                               text=True, timeout=120)
@@ -777,8 +779,16 @@ class GithubCiBuildTest(CiBuildCases, unittest.TestCase):
         self.assertEqual(["fallocate", "chmod", "mkswap", "swapon"], [c[1] for c in self.calls("sudo")])
 
 
+def modal_app():
+    """scripts/cloud-build/modal_build.py, imported under the stub `modal` of test_modal_build.py."""
+    spec = importlib.util.spec_from_file_location("modal_build_helpers", Path(__file__).with_name("test_modal_build.py"))
+    helpers = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helpers)
+    return helpers.load_app()
+
+
 class ModalCiBuildTest(CiBuildCases, unittest.TestCase):
-    """The recipe in the Modal build function (8 CPUs, 24 GiB, no swap)."""
+    """The recipe in the Modal build function (8 CPUs, 24 GiB, no swap), in the environment the function gives it."""
 
     HOST = "modal"
     HEAP, WORKERS = "12g", "8"
@@ -786,9 +796,26 @@ class ModalCiBuildTest(CiBuildCases, unittest.TestCase):
     WARNING = "ci_build: warning: "
     HOST_INPUTS = {"CLOUD_RUN_ID": "ta-1; rm -rf /"}
 
+    @classmethod
+    def setUpClass(cls):
+        cls.app = modal_app()
+
     def host_env(self):
-        return {"CLOUD_HOST": "modal", "MODAL_TASK_ID": TASK, "CLOUD_RUN_ID": TASK, "CLOUD_TEMP": str(self.runner),
-                "CLOUD_FFMPEG_DIR": str(self.volume_ffmpeg)}
+        """modal_build.recipe_env() of a container environment that also holds the secret's variables, Modal's
+        credentials and a GitHub token: none of them may reach the recipe, and so Gradle."""
+        container = {"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.home), "TMPDIR": str(self.tmp / "tmpdir"),
+                     "LANG": "C", "ANDROID_HOME": str(self.sdk), "MODAL_TASK_ID": TASK,
+                     "LOCAL_PROPERTIES_BASE64": base64.b64encode(PROPERTIES.encode()).decode(),
+                     "DEBUG_KEYSTORE_BASE64": base64.b64encode(b"fake keystore").decode(),
+                     "MODAL_IDENTITY_TOKEN": "planted-identity-token", "MODAL_TOKEN_SECRET": "planted-token-secret",
+                     "GH_TOKEN": "planted-gh-token", "GITHUB_TOKEN": "planted-github-token"}
+        params = {"commit": self.head(), "request": "req-0001-abcd", "variant": "Debug", "suffix": ".shield",
+                  "debuggable": "false", "code": "1580", "name": "1.1.0-nt.10.shield"}
+        env = self.app.recipe_env(container, params, self.runner, self.out, self.volume_ffmpeg, self.properties,
+                                  self.keystore)
+        self.assertEqual({"CLOUD_HOST": "modal", "MODAL_TASK_ID": TASK, "CLOUD_RUN_ID": TASK, "CARGO_BUILD_JOBS": "8"},
+                         {k: env[k] for k in ("CLOUD_HOST", "MODAL_TASK_ID", "CLOUD_RUN_ID", "CARGO_BUILD_JOBS")})
+        return env
 
     def expected_run(self):
         return {"host": "modal", "repository": "", "id": TASK, "attempt": ""}
