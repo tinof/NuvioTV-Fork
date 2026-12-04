@@ -198,6 +198,17 @@ class PartitionTest(FoldRepo):
         self.assertEqual(b"", self.blob(two, "empty.txt"))
         self.assertSameTree(head, "HEAD")
 
+    def test_a_mode_change_to_a_file_added_in_the_range_goes_with_its_commit(self):
+        self.base({"keep.txt": "k\n"})
+        self.commit("feat: a tool", {"tool.sh": "#!/bin/sh\n"}, "g1")
+        self.commit("fix: tool.sh is executable", {}, "g2", executable=["tool.sh"])
+        self.write_config([group("g1", "fix: one"), group("g2", "fix: two")])
+        head = self.built()
+        one, two = self.chain(head)
+        self.assertEqual("100644", self.mode(one, "tool.sh"))
+        self.assertEqual("100755", self.mode(two, "tool.sh"))
+        self.assertSameTree(head, "HEAD")
+
     def test_two_runs_give_the_same_sha_and_touch_no_ref_index_or_file(self):
         self.base({"f.txt": "1\n"})
         self.commit("fix: two", {"f.txt": "1\n2\n"}, "g1")
