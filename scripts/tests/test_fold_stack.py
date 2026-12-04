@@ -370,6 +370,20 @@ class ProtectedTest(FoldRepo):
         self.assertEqual(0, code, report)
         self.assertIn("- mixed-commit: 1 lines (feat-a 1)", report)
 
+    def test_check_reads_added_lines_whatever_the_users_diff_settings_are(self):
+        self.commit("feat(a): FeatA", {"a/anchor/A.kt": "a\na2\n"}, "pa")
+        self.commit("fix: mixed", {"a/anchor/A.kt": "a\na2\na3\n",
+                                   "shared.kt": "fun f() {\n    mixedCall()\n}\nfun g() {\n}\n"}, "u")
+        self.commit("feat(b): FeatB", {"b/anchor/B.kt": "b\nb2\n"}, "pb")
+        self.write_config(self.GROUPS, homes=self.HOMES)
+        head = self.built()
+        for key, value in (("diff.noprefix", "true"), ("color.ui", "always")):
+            self.git("config", key, value)
+        code, report = self.check(head)
+        self.assertEqual(fold.FAIL, code, report)
+        self.assertIn("1 unexplained", report)
+        self.assertEqual(head, self.built(), "the build gives the same SHA under these settings")
+
     def test_the_same_line_added_by_an_unprotected_and_a_protected_group_and_by_both_features(self):
         self.commit("refactor: f returns", {"shared.kt": "fun f() {\n    return result\n}\nfun g() {\n}\n"}, "u")
         g = "fun f() {\n    return result\n}\nfun g() {\n    return result\n    configure(shared)\n}\n"

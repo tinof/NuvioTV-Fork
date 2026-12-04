@@ -35,7 +35,6 @@ import textwrap
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I leaves the script's directory off sys.path.
-import sync_tools
 from sync import added_lines, load_config
 from sync_tools import FAIL, OK, USAGE, commits_with_files, feature_of, protected_path
 
@@ -234,13 +233,15 @@ class Texts:
 
     def lines(self, ref, path):
         if (ref, path) not in self.cache:
-            r = sync_tools.git("show", f"{ref}:{path}", check=False)
-            self.cache[(ref, path)] = {l.strip() for l in r.stdout.splitlines()} if r.returncode == 0 else set()
+            r = subprocess.run(["git", *PINS, "show", f"{ref}:{path}"], capture_output=True)
+            self.cache[(ref, path)] = {l.strip() for l in text(r.stdout).splitlines()} if r.returncode == 0 else set()
         return self.cache[(ref, path)]
 
     def added(self, sha):
+        # Pinned like every other read here: a user's diff.noprefix or color.ui would hide every added line.
         if sha not in self.shows:
-            self.shows[sha] = added_lines(sync_tools.out("show", "-U0", "--no-renames", "--format=", sha))
+            self.shows[sha] = added_lines(text(git("show", "-U0", "--no-renames", "--no-ext-diff", "--no-textconv",
+                                                    "--no-color", "--format=", sha)))
         return self.shows[sha]
 
 
