@@ -255,6 +255,7 @@ class Path_:
         self.base_sha, self.tip_sha = shas
         self.add, self.dele = {}, {}  # line number -> group (tip lines, base lines)
         self.mode_group = self.empty_group = self.whole_group = self.rule = None
+        self.pre_mode = None  # an added path's mode before the range's last mode change to it
         self.hunks, self.base_lines, self.tip_lines, self.base, self.tip = [], [], [], b"", b""
 
     def groups(self):
@@ -275,8 +276,9 @@ class Path_:
             last = max((order[g] for g in self.dele.values()), default=order.get(self.empty_group, k))
             if last <= k:
                 return None
-        moved = self.status == "A" or (self.mode_group and order[self.mode_group] <= k)
-        mode = self.tip_mode if moved else self.base_mode
+        flips = self.status != "A" or self.pre_mode
+        moved = not flips or (self.mode_group and order[self.mode_group] <= k)
+        mode = self.tip_mode if moved else (self.pre_mode or self.base_mode)
         data = assemble(self.base_lines, self.tip_lines, self.hunks,
                         lambda n: order[self.dele[n]] > k, lambda n: order[self.add[n]] <= k)
         known = {d: s for d, s in ((self.base, self.base_sha), (self.tip, self.tip_sha)) if s != ZERO}
@@ -400,6 +402,14 @@ class Fold:
         deleted = [n for s, c, _, _ in p.hunks for n in range(s, s + c) if c]
         if p.status == "M" and p.base_mode != p.tip_mode:
             p.mode_group = rule or self.last(p.path, lambda c: c[0] != c[1] and "000000" not in (c[0], c[1]))
+        if p.status == "A":
+            # A file the range adds and a later commit only re-modes: the mode change stays with that commit.
+            changes = [(i, c) for i in self.touched[p.path] for c in self.commits[i]["changes"] if c[3] == p.path]
+            born = max((n for n, (_, c) in enumerate(changes) if c[2] == "A"), default=-1)
+            flips = [(i, c) for i, c in changes[born + 1:] if c[0] != c[1] and c[0] in REGULAR and c[1] == p.tip_mode]
+            if flips:
+                at, change = flips[-1]
+                p.pre_mode, p.mode_group = change[0], rule or self.commits[at]["group"]
         if p.status == "A" and not added:
             p.empty_group = rule or self.last(p.path, lambda c: c[2] == "A")
         if p.status == "D" and not deleted:
