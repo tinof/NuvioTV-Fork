@@ -3,7 +3,8 @@ shield_cloud_build.py tests.
 
 The state is JSON at $FAKE_MODAL_STATE and persists between calls. Every call is appended to
 $FAKE_MODAL_LOG as {"argv": [...], "write": bool}. A Volume is a directory beside the state file
-(modal-volumes/<name>/), so get, put, ls and rm work on real files.
+(modal-volumes/<name>/), so get, put, ls and rm work on real files. Calls run one at a time under a lock:
+the driver's `modal run` client runs beside its other calls.
 
 Shapes and texts follow the source of the installed CLI (modal 1.5.4) and the spike of 2026-12-04:
 - `volume get VOL <path> <dir>` writes <dir>/<path relative to the path's parent>, "-" prints the file and
@@ -25,12 +26,15 @@ Hooks in the state:
   client killed during it, a timeout); lingers (default true): after its function the app stays
   "ephemeral (detached)" until `app stop`, as a detached app without its client does for minutes.
 - artifact: the template of fake_gh.artifact_files; the run block of build-info.json is Modal's.
+- move_head: a checkout that gets an empty commit when a function ends.
 - state_dir: the driver's .local/cloud-builds; `run` records whether the request's state file existed.
 """
 
+import fcntl
 import json
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path, PurePosixPath
 
@@ -49,7 +53,7 @@ def load():
 
 def save(state):
     path = Path(os.environ["FAKE_MODAL_STATE"])
-    tmp = path.with_suffix(".tmp")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}")
     tmp.write_text(json.dumps(state, indent=2, sort_keys=True))
     tmp.replace(path)
 
@@ -133,6 +137,8 @@ def finish(state, app):
     lingers = state.get("lingers", True)
     app.update(state="ephemeral (detached)" if lingers else "stopped", tasks="1" if lingers else "0",
                stopped_at=None if lingers else tick(state))
+    if state.get("move_head"):
+        subprocess.run(["git", "-C", state["move_head"], "commit", "-q", "--allow-empty", "-m", "moved"], check=True)
 
 
 def poll(state, remote):
@@ -326,6 +332,8 @@ STATE = None
 def main():
     global STATE
     args = sys.argv[1:]
+    lock = open(f"{os.environ['FAKE_MODAL_STATE']}.lock", "a")
+    fcntl.flock(lock, fcntl.LOCK_EX)  # released when the process ends
     is_write = args[:1] == ["run"] or tuple(args[:2]) in WRITES
     with open(os.environ["FAKE_MODAL_LOG"], "a") as log:
         log.write(json.dumps({"argv": args, "write": is_write}) + "\n")
