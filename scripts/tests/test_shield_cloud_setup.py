@@ -1,4 +1,5 @@
-"""shield_cloud_setup.py in a throwaway tree, over the fake gh in fake_gh.py. Every property value is planted."""
+"""shield_cloud_setup.py in a throwaway tree, over the fake gh in fake_gh.py and the fake modal in fake_modal.py.
+Every property value is planted."""
 
 import base64
 import hashlib
@@ -22,7 +23,9 @@ for variable in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
 SCRIPTS = Path(__file__).resolve().parents[1]
 ROOT = SCRIPTS.parent
 FAKE_GH = Path(__file__).with_name("fake_gh.py")
+FAKE_MODAL = Path(__file__).with_name("fake_modal.py")
 BUILD_REPO = "tinof/NuvioTV-Builds"
+SECRET, VOLUME = "nuvio-shield-build", "nuvio-shield-builds"
 ABIS = ("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
 LIBS = ("libavcodec.a", "libavutil.a", "libswresample.a")
 
@@ -84,13 +87,18 @@ class ShieldCloudSetupTest(unittest.TestCase):
         self.bin.mkdir()
         (self.bin / "gh").write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE_GH}" "$@"\n')
         (self.bin / "gh").chmod(0o755)
+        (self.bin / "modal").write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE_MODAL}" "$@"\n')
+        (self.bin / "modal").chmod(0o755)
         (self.bin / "ninja").write_text('#!/bin/sh\ncat "$FAKE_NINJA_DEPS"\n')
         (self.bin / "ninja").chmod(0o755)
         self.deps = self.tmp / "deps.txt"
         self.local_build(["libavcodec/avcodec.h", "libavutil/avconfig.h", "libswresample/swresample.h"])
         self.state, self.log = self.tmp / "gh-state.json", self.tmp / "gh-log.jsonl"
+        (self.tmp / "modal").mkdir()
+        self.modal_state, self.modal_log = self.tmp / "modal/state.json", self.tmp / "modal/log.jsonl"
         self.env = {"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.home), "LANG": "C",
                     "TMPDIR": str(self.tmp), "FAKE_GH_STATE": str(self.state), "FAKE_GH_LOG": str(self.log),
+                    "FAKE_MODAL_STATE": str(self.modal_state), "FAKE_MODAL_LOG": str(self.modal_log),
                     "FAKE_NINJA_DEPS": str(self.deps), "NINJA": str(self.bin / "ninja")}
 
     def load_module(self):
@@ -159,8 +167,35 @@ class ShieldCloudSetupTest(unittest.TestCase):
         for step in ("repo", "secrets", "ffmpeg", "workflow"):
             self.ok(step)
 
+    def modal_steps(self):
+        """The Modal steps; modal-ffmpeg needs the pin committed."""
+        for step in ("modal-secret", "modal-ffmpeg"):
+            self.ok(step)
+
+    def everything(self):
+        self.all_steps()
+        self.commit()  # the pin
+        self.modal_steps()
+
     def pin(self):
         return json.loads((self.tree / "scripts/cloud-build/ffmpeg-asset.json").read_text())
+
+    def modal_entries(self):
+        return [json.loads(line) for line in self.modal_log.read_text().splitlines()] if self.modal_log.exists() else []
+
+    def modal_writes(self):
+        return [c["argv"] for c in self.modal_entries() if c["write"]]
+
+    def modal_fake(self):
+        return json.loads(self.modal_state.read_text()) if self.modal_state.exists() else {}
+
+    def edit_modal(self, change):
+        state = self.modal_fake()
+        change(state)
+        self.modal_state.write_text(json.dumps(state))
+
+    def volume_file(self, path):
+        return self.tmp / "modal/modal-volumes" / VOLUME / path
 
     # --- repo ---
 
@@ -201,12 +236,16 @@ class ShieldCloudSetupTest(unittest.TestCase):
         self.assertEqual([], self.writes())
         self.assertEqual(pin, (self.tree / "scripts/cloud-build/ffmpeg-asset.json").read_bytes())
         self.commit()  # the pin
+        self.modal_steps()
+        self.log.unlink()
+        self.modal_log.unlink()
+        self.modal_steps()
         self.ok("check")
         self.assertEqual([], self.writes())
+        self.assertEqual([], self.modal_writes())
 
     def test_every_gh_call_names_the_build_repo(self):
-        self.all_steps()
-        self.commit()
+        self.everything()
         self.ok("check")
         calls = self.calls()
         self.assertGreater(len(calls), 20)
@@ -231,6 +270,7 @@ class ShieldCloudSetupTest(unittest.TestCase):
                 self.assertEqual(1, result.returncode, result.stdout + result.stderr)
                 self.assertIn("is not private", result.stdout + result.stderr)
         self.assertEqual([], self.writes())
+        self.assertEqual([], self.modal_writes())
 
     def test_a_missing_repo_gets_no_write_but_from_repo(self):
         for step in ("secrets", "ffmpeg", "workflow"):
@@ -456,8 +496,7 @@ class ShieldCloudSetupTest(unittest.TestCase):
     # --- check ---
 
     def test_check_names_each_drift_and_writes_nothing(self):
-        self.all_steps()
-        self.commit()  # the pin
+        self.everything()
         self.ok("check")
         self.edit_fake(lambda s: (s["contents"][".github/workflows/shield-build.yml"].update(sha="0" * 40),
                                   s["settings"]["/actions/permissions/artifact-and-log-retention"].update(days=7),
@@ -477,11 +516,157 @@ class ShieldCloudSetupTest(unittest.TestCase):
         self.assertIn("HEAD has no scripts/cloud-build/ffmpeg-asset.json", result.stdout)
 
     def test_check_warns_when_the_macs_libraries_moved_on(self):
-        self.all_steps()
-        self.commit()
+        self.everything()
         (self.build / "arm64-v8a/libavutil.a").write_bytes(b"rebuilt")
         result = self.ok("check")
         self.assertIn("differ from the pin: arm64-v8a/libavutil.a", result.stderr)
+
+    # --- the Modal workspace ---
+
+    def test_modal_secret_values_go_only_into_a_0600_file_and_are_never_printed(self):
+        result = self.ok("modal-secret")
+        writes = self.modal_writes()
+        self.assertEqual(1, len(writes))
+        create = writes[0]
+        self.assertEqual(["secret", "create", SECRET, "--from-json"], create[:4])
+        self.assertIn("--force", create)
+        self.assertFalse(Path(create[4]).exists(), "the temporary file is gone")
+        secret = self.modal_fake()["secrets"][SECRET]
+        self.assertEqual("0o600", secret["from_json_mode"])
+        values = secret["values"]
+        self.assertEqual(["DEBUG_KEYSTORE_BASE64", "LOCAL_PROPERTIES_BASE64"], sorted(values))
+        self.assertEqual(b"fake keystore bytes", base64.b64decode(values["DEBUG_KEYSTORE_BASE64"]))
+        properties = base64.b64decode(values["LOCAL_PROPERTIES_BASE64"]).decode()
+        self.assertIn("NUVIO_SUPABASE_ANON_KEY=planted-anon-key-0123456789abcdef\n", properties)
+        for key in ("sdk.dir", "FFMPEG_BUILD_DIR", "NUVIO_RELEASE_KEY_PASSWORD", "#"):
+            self.assertNotIn(key, properties)
+        # The same values the GitHub secrets get.
+        self.ok("repo")
+        self.ok("secrets")
+        github = {c["argv"][2]: c["stdin"] for c in self.calls() if c["argv"][:2] == ["secret", "set"]}
+        self.assertEqual(github, values)
+        decoded = [base64.b64decode(v).decode(errors="replace") for v in values.values()]
+        for call in self.modal_entries():
+            for arg in call["argv"]:
+                for value in PLANTED + tuple(values.values()):
+                    self.assertNotIn(value, arg)
+        for value in PLANTED + tuple(values.values()) + tuple(decoded):
+            self.assertNotIn(value.strip(), result.stdout + result.stderr)
+        state = (self.tree / ".local/cloud-setup/state.json").read_text()
+        for value in PLANTED + tuple(values.values()):
+            self.assertNotIn(value, state)
+
+    def test_a_second_modal_secret_run_writes_nothing_and_a_changed_value_writes_again(self):
+        self.ok("modal-secret")
+        created = self.modal_fake()["secrets"][SECRET]["created_at"]
+        self.modal_log.unlink()
+        self.assertIn("unchanged", self.ok("modal-secret").stdout)
+        self.assertEqual([], self.modal_writes())
+        with open(self.tree / "local.properties", "a") as handle:
+            handle.write("TMDB_API_KEY=planted-new-key-77777777\n")
+        self.ok("modal-secret")
+        self.assertEqual(1, len(self.modal_writes()))
+        secret = self.modal_fake()["secrets"][SECRET]
+        self.assertEqual(created, secret["created_at"], "Modal keeps created_at; the local sha256 is the drift record")
+        self.assertIn("TMDB_API_KEY=planted-new-key-77777777", base64.b64decode(secret["values"]["LOCAL_PROPERTIES_BASE64"]).decode())
+
+    def test_a_modal_secret_deleted_in_modal_is_set_again(self):
+        self.ok("modal-secret")
+        self.edit_modal(lambda s: s["secrets"].pop(SECRET))
+        self.modal_log.unlink()
+        self.ok("modal-secret")
+        self.assertEqual(1, len(self.modal_writes()))
+
+    def test_modal_ffmpeg_puts_heads_asset_once_and_never_replaces_it(self):
+        self.all_steps()
+        self.commit()
+        result = self.ok("modal-ffmpeg")
+        pin = self.pin()
+        remote = f"ffmpeg/{pin['tag']}/{pin['asset']}"
+        self.assertEqual([["volume", "create", VOLUME], ["volume", "put", VOLUME]],
+                         [w[:3] for w in self.modal_writes()])
+        self.assertEqual(remote, self.modal_writes()[1][4])
+        self.assertNotIn("--force", self.modal_writes()[1])
+        self.assertNotIn("-f", self.modal_writes()[1])
+        self.assertEqual(pin["sha256"], sha256(self.volume_file(remote).read_bytes()))
+        self.assertIn(f"{remote}: put", result.stdout)
+        # Again: nothing is downloaded or written. A file another run left there is never replaced.
+        self.log.unlink()
+        self.modal_log.unlink()
+        self.volume_file(remote).write_bytes(b"left by hand")
+        self.assertIn("never replaced", self.ok("modal-ffmpeg").stdout)
+        self.assertEqual([], self.modal_writes())
+        self.assertEqual([], [c for c in self.calls() if c["argv"][:2] == ["release", "download"]])
+        self.assertEqual(b"left by hand", self.volume_file(remote).read_bytes())
+
+    def test_modal_ffmpeg_needs_the_pin_committed(self):
+        self.all_steps()
+        result = self.setup("modal-ffmpeg")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("commit the pin", result.stderr)
+        self.assertEqual([], self.modal_writes())
+
+    def test_modal_ffmpeg_refuses_a_release_asset_with_another_sha(self):
+        self.all_steps()
+        self.commit()
+        kept = Path(self.fake()["release_files"][self.pin()["tag"]]["nuvio-ffmpeg.tar"])
+        kept.write_bytes(kept.read_bytes() + b"\0")
+        result = self.setup("modal-ffmpeg")
+        self.assertEqual(1, result.returncode)
+        self.assertIn(f"the pin says {self.pin()['sha256']}", result.stderr)
+        self.assertEqual([["volume", "create", VOLUME]], [w[:3] for w in self.modal_writes()])
+
+    def test_another_modal_profile_gets_no_modal_call_but_the_check(self):
+        self.edit_modal(lambda s: s.update(profile="someone-else"))
+        self.all_steps()
+        self.commit()
+        for step in ("modal-secret", "modal-ffmpeg", "check"):
+            with self.subTest(step):
+                result = self.setup(step)
+                self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+                self.assertIn("not 'tinof'", result.stdout + result.stderr)
+        self.assertEqual({("profile", "current")}, {tuple(c["argv"][:2]) for c in self.modal_entries()})
+
+    def test_a_modal_token_in_the_environment_is_refused(self):
+        result = self.setup("modal-secret", MODAL_TOKEN_ID="ak-planted")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("MODAL_TOKEN_ID is set", result.stderr)
+        self.assertEqual([], self.modal_entries())
+
+    def test_every_modal_call_follows_a_profile_check(self):
+        self.everything()
+        self.ok("check")
+        calls = [c["argv"] for c in self.modal_entries()]
+        self.assertGreater(len(calls), 8)
+        for i, argv in enumerate(calls):
+            if argv[:2] != ["profile", "current"]:
+                self.assertEqual(["profile", "current"], calls[i - 1], argv)
+
+    def test_check_reports_modal_drift_and_a_github_failure_hides_none_of_it(self):
+        self.everything()
+        self.edit_fake(lambda s: s["repo"].update(visibility="PUBLIC"))
+        pin = self.pin()
+        self.volume_file(f"ffmpeg/{pin['tag']}/{pin['asset']}").unlink()
+        self.edit_modal(lambda s: s["secrets"].pop(SECRET))
+        self.log.unlink()
+        self.modal_log.unlink()
+        result = self.setup("check")
+        self.assertEqual(1, result.returncode)
+        self.assertIn(f"FAIL: {BUILD_REPO} is not private", result.stdout)
+        self.assertIn(f"FAIL: Modal Secret {SECRET} is not set (run modal-secret)", result.stdout)
+        self.assertIn(f"FAIL: the Modal Volume {VOLUME} has no ffmpeg/{pin['tag']}/{pin['asset']} (run modal-ffmpeg)",
+                      result.stdout)
+        self.assertEqual([], self.writes())
+        self.assertEqual([], self.modal_writes())
+
+    def test_check_names_a_modal_secret_that_may_be_stale(self):
+        self.everything()
+        with open(self.tree / "local.properties", "a") as handle:
+            handle.write("TMDB_API_KEY=planted-new-key-77777777\n")
+        result = self.setup("check")
+        self.assertEqual(1, result.returncode)
+        self.assertIn(f"FAIL: Modal Secret {SECRET} may not hold the local values (run modal-secret)", result.stdout)
+        self.assertIn("FAIL: secret LOCAL_PROPERTIES_BASE64 may not hold the local value (run secrets)", result.stdout)
 
 
 if __name__ == "__main__":
