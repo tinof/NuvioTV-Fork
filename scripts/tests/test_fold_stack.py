@@ -384,6 +384,23 @@ class ProtectedTest(FoldRepo):
         self.assertIn("1 unexplained", report)
         self.assertEqual(head, self.built(), "the build gives the same SHA under these settings")
 
+    def test_check_refuses_a_merge_on_top_and_a_base_the_fold_does_not_descend_from(self):
+        self.commit("feat(a): FeatA", {"a/anchor/A.kt": "a\na2\n"}, "pa")
+        self.commit("refactor: shared", {"shared.kt": "fun f() {\n    call()\n}\nfun g() {\n}\n"}, "u")
+        self.commit("feat(b): FeatB", {"b/anchor/B.kt": "b\nb2\n"}, "pb")
+        self.write_config(self.GROUPS, homes=self.HOMES)
+        head = self.built()
+        self.assertEqual(0, self.check(head)[0])
+        tree = self.git("rev-parse", f"{head}^{{tree}}")
+        merge = self.git("commit-tree", tree, "-p", head, "-p", "B", "-m", "merge")
+        code, report = self.check(merge)
+        self.assertEqual(fold.FAIL, code, report)
+        self.assertIn("is a merge", report)
+        side = self.git("commit-tree", self.git("rev-parse", "B^{tree}"), "-p", "B", "-m", "side")
+        code, out, err = self.run_fold("check", "--base", side, "--old", "HEAD", "--new", head)
+        self.assertEqual(fold.FAIL, code, out)
+        self.assertIn("is not an ancestor", err)
+
     def test_the_same_line_added_by_an_unprotected_and_a_protected_group_and_by_both_features(self):
         self.commit("refactor: f returns", {"shared.kt": "fun f() {\n    return result\n}\nfun g() {\n}\n"}, "u")
         g = "fun f() {\n    return result\n}\nfun g() {\n    return result\n    configure(shared)\n}\n"
