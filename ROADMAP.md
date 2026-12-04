@@ -768,12 +768,13 @@ the mode restore on every new player and HDR10 as Dolby Vision from a manifest a
   build) and throttles any local compile (`--priority low --max-workers=2`, Kotlin in process), as the owner set
   on 2026-12-02. A skill change, in its own PR. Gate: the script tests, and the next sync's entry shows no local
   test run.
-- [U1.23][desk][owner] Build the Shield APK on Modal by default (8 cores, 24 GiB, region `eu`, the secrets in a
-  Modal Secret) and keep the GitHub build repo as `--github`. After the sync of 2026-12-02 the 8 GB GitHub runner
-  had about 150 MB of heap left (peak 5409 of 5500 MB, PR #108). Plan approved by the owner on 2026-12-03:
-  a spike, then the recipe's host mode, the Modal app and setup, the driver, and the default flip; the download
-  cache only if measured worth it. Gate: a Modal build passes the same verification and installs on the Shield,
-  an interrupted build re-attaches, and the default command installs. Writing the Modal Secret needs the owner's go.
+- [U1.23][device] Build the Shield APK on Modal by default (8 cores, 24 GiB, region `eu`, the secrets in a
+  Modal Secret) and keep the GitHub build repo as `--github`. Plan approved by the owner on 2026-12-03. The
+  spike, the recipe's host mode, the Modal app and setup, and the driver (`--modal`) landed in PR #113; the
+  Secret and the Volume are set up, and two Modal builds passed verification, one after a re-attach (log).
+  Open: the default flip and its doc lines on their own branch (plan B4); the download cache only if
+  measured worth it. Gate: a `--modal` build installs on
+  the Shield, and the default command installs.
 
 ## Docs
 
