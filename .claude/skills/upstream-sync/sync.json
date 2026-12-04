@@ -1,0 +1,292 @@
+{
+  "repo": "tinof/NuvioTV-Fork",
+  "upstream_repo": "ysosrs123/NuvioTV-Fork",
+  "official_repo": "NuvioMedia/NuvioTV",
+  "official_branch": "dev",
+  "remotes": {
+    "fork": "origin",
+    "upstream": "upstream"
+  },
+  "layers": {
+    "perf": "perf/shield-pass",
+    "mirror": "main"
+  },
+  "ignored_branch_prefixes": [
+    "backup/",
+    "sync/",
+    "claude/"
+  ],
+  "issue_workflows": [
+    "Issue triage",
+    "Issue labels",
+    "Issue and PR housekeeping",
+    "Close issues fixed in a release"
+  ],
+  "pinned_binaries": {
+    "app/libs/lib-datasource-release.aar": "692cae00f2eadf35dc53e25107c464c5648ef39d2bf74adcb2756b8c51a7e502"
+  },
+  "settle_hours": 24,
+  "max_age_days": 7,
+  "baseline_known_failures": [
+    "androidx.media3.datasource.LocalhostZeroCopyDataSourceTest.testHttpError404"
+  ],
+  "owner_rule": "Where upstream changes a setting that the Shield plan (docs/shield-todo.md, ROADMAP.md) also sets, keep the fork's value, Nvidia-gated with a debug.nuvio.* revert switch, and add a row to docs/shield-todo.md. Otherwise take upstream's value and list it under '### Upstream defaults taken with the sync of <date>' in docs/shield-todo.md. Retire question: where upstream now covers a fork change, prefer dropping the fork's version, except for protected features.",
+  "traps": [
+    "app/libs/lib-datasource-release.aar: always keep the fork's binary (sha256 692cae00...). Upstream's ba710a269 rebuild (44c07852...) still reports localhost 404/410 as 400; upstream's own testHttpError404 fails with it.",
+    "MemoryBudget: the fork's RAM-based isLowRamTier must not feed tierMaxChunkMbFor or the trailer pool; those take the heap-only lowHeap.",
+    "A fork commit and its own revert (a net-zero pair) may be dropped together, never one alone; check with git diff A^ B -- <their paths>.",
+    "The build toolchain (JDK, Gradle, AGP, Kotlin, JVM target) always follows upstream.",
+    "Locale files: upstream moves existing strings; a fork hunk that carries one as context re-adds it and aapt fails on the duplicate.",
+    "Protected features (protected_features): never drop or partially supersede a commit of the AAC-to-DTS transcode or the HLG-to-Dolby-Vision conversion without asking the owner, even where the owner rule would settle it. verify fails on a lost line those commits added and on a dropped one without --protected-drop.",
+    "app/libs/lib-decoder-ffmpeg-release.aar: keep the fork's binary (DTS transcode target; it is also a protected-feature binary). Upstream's AAR has no DTS target. Never commit an AAR with the dcaxll (DTS-HD MA) writer; upstream module changes reach only local module builds until the owner rebuilds a dcaxll-free AAR.",
+    "Upstream rewrites already-fetched history: on 2026-10-26 it re-authored its last 20 commits (same trees, AI trailers removed) after the fork had synced to them. Before the publish, fetch upstream again and check that upstream/main still contains the base; if only SHAs changed, rebase perf onto the new tip with --onto, check the trees are identical, and re-run CI. Preflight blocks when main is no longer in upstream/main.",
+    "main is a mirror of upstream at the base perf/shield-pass was last rebased onto; it carries no fork commit and no CI. The fork's CI, test fixes and drift watcher are the bottom commits of perf/shield-pass, the default branch. Move main only in the publish push, never on its own.",
+    "A worktree build has no libnuvio_rpu.so (gitignored, built by scripts/build_rpu_builder.sh with cargo-ndk), so Dolby Vision conversion is off in it. Copy app/src/main/jniLibs/arm64-v8a/libnuvio_rpu.so and its .stamp into the worktree before any APK build that judges the protected features.",
+    "The unit test JVM has 1 GB of heap since 2026-10-31 (app/build.gradle.kts): upstream's suite alone reached 488 of 512 MB. An OutOfMemoryError in a test that passes alone, or a failing test that moves between runs, is heap: read a GC log of the test JVM (Xlog through a Gradle init script) on both trees before raising it again.",
+    "Step 4: map-overlap's JSON can be far too big to pass inline as Workflow args (186 KB on 2026-10-31). Generate a copy of .claude/workflows/upstream-sync-classify.js with `const a = args` replaced by the JSON, in the scratchpad, and run it through scriptPath. Afterwards fix analyst slips in classify.json (a mistyped sha, a pseudo-commit entry) before verify reads it.",
+    "The Checks runner (ubuntu-latest, 2 vCPUs) exposes thread races in upstream tests that pass locally, even on 1 CPU under load (2026-10-27: ParallelRangeProductionWorkloadTest failed twice on CI, 0 of 35 targeted local runs). Do not re-run until green. Reproduce with an injected delay on plain upstream/main, fix the test in a new commit at the bottom of the fork's commits, pass it to verify as --allow-new and put it first in the publish question. Second case, 2026-11-12: ParallelRangeReopenAtStartTest failed twice at its 10 s awaitTrue (code identical to upstream). The first open's read-ahead filled the speed-up depth; a 128 KiB/s throttle on the start's pieces reproduced it on the fork and upstream. Fixed in the test (PR #64).",
+    "Upstream's SettingsSearchTest (since b858c96aa) fails on any SettingsToggleRow or SettingsActionRow with a fixed title that SettingsSearchIndex.kt does not list. A fork settings row needs an index entry in the same section; the 2026-11-11 sync added four (AAC-to-DTS, Dolby Vision conversion, both manifest rows).",
+    "Upstream's app/build.gradle.kts takes versionCode and versionName from -ParcVersionCode / -ParcVersionName and falls back to 1568 / \"1.1.0-nt.9.2\" (2026-11-11), below the installed fork builds (1579). scripts/shield_build_install.sh passes 1580 / \"1.1.0-nt.10.shield\" (NUVIO_VERSION_CODE / NUVIO_VERSION_NAME override). When upstream raises its fallback above the script's value, raise the script's too, or install -r fails as a downgrade."
+  ],
+  "light": {
+    "max_conflicts": 3,
+    "blocked_paths": [
+      ".github/workflows/**",
+      "app/libs/**",
+      "**/*DataStore.kt",
+      "app/src/main/java/com/nuvio/tv/data/local/**",
+      "**/DeviceProfile.kt"
+    ],
+    "benign_tier2_lines": [
+      "^\\s*versionCode\\s*=\\s*\\d+\\s*$",
+      "^\\s*versionName\\s*=\\s*\"[^\"]*\"\\s*$"
+    ]
+  },
+  "scale": {
+    "single_max_commits": 8,
+    "single_max_conflicts": 3,
+    "max_analysts": 9,
+    "upstream_per_theme_cap": 40
+  },
+  "themes": [
+    {
+      "key": "datasource-aar",
+      "subjects": "^\\w+\\(datasource\\)",
+      "paths": [
+        "^app/libs/lib-datasource",
+        "LocalhostZeroCopy",
+        "patch-datasource-aar\\.yml$",
+        "^app/libs/datasource-aar-src/"
+      ],
+      "focus": "Extract the AAR at the merge base, the old fork tip and upstream/main into the scratch directory and compare the changed classes with javap -c -p. Keep the fork binary unless upstream's class does everything the fork's does; check the pinned sha256 and that patch-datasource-aar.yml still targets a class that exists."
+    },
+    {
+      "key": "audio",
+      "subjects": "^\\w+\\(audio\\)",
+      "paths": [
+        "AudioPassthroughPolicy",
+        "PassthroughBufferCaps",
+        "SurroundFormatResolver",
+        "LosslessAudio",
+        "/screens/player/iec/",
+        "Passthrough",
+        "SurroundResolve",
+        "TrackSelection",
+        "AudioChainProbe",
+        "AudioDelay"
+      ],
+      "focus": "Upstream changes to passthrough, the IEC packer, track selection or the lossless default against the fork's Nvidia audio defaults (System passthrough on, hbr buffer caps, hbr tunnel, probe union, HDMI pin under Bluetooth)."
+    },
+    {
+      "key": "afr-display",
+      "subjects": "^\\w+\\((afr|display)\\)",
+      "paths": [
+        "FrameRateUtils",
+        "DisplayCapabilities",
+        "AfrProbe",
+        "ControllerAfr",
+        "AfrPreflightGate",
+        "DeviceAssessmentEngine",
+        "LetterboxRenderPolicy",
+        "PlayerLateVideoWatch",
+        "PlayerAspectScale"
+      ],
+      "focus": "Tier 2: display-mode switching. Check upstream frame-rate selection (seamless/QMS, multiples, pulldown) against the fork's settle hold, A/V quiesce and the delayed switch back after Stop (incident 01). Any upstream path that re-adds what the fork removed."
+    },
+    {
+      "key": "thumbs-memory",
+      "subjects": "^\\w+\\((thumbs|memory)\\)",
+      "paths": [
+        "SeekThumbnail",
+        "Thumb",
+        "MemoryBudget",
+        "MemoryGovernor",
+        "BufferSizing",
+        "CMakeLists",
+        "nuviothumb"
+      ],
+      "focus": "Memory tiers and thumbnail admission on the Shield TV Pro 2019 (3 GB, 384 MB heap, swap often full): upstream relaxations of swap or floor rules, chunk ceilings and connection counts against the fork's swap rule, thumb_swap_room and lowHeap."
+    },
+    {
+      "key": "video-dv",
+      "subjects": "^\\w+\\((dv|codecs|video|mpv)\\)",
+      "paths": [
+        "MatroskaExtractor",
+        "/dvmkv/",
+        "Dovi",
+        "DolbyVision",
+        "MediaBrowserProvider",
+        "/mediaserver/",
+        "Silo",
+        "Decoder",
+        "Codec",
+        "Hdr"
+      ],
+      "focus": "Decoder routing (Hi10P, AV1, VC-1, MPEG-2), Dolby Vision decoder choice and conversion, media-server device profiles: does upstream now do any of it itself, and do the fork's Nvidia DV defaults still hook in?"
+    },
+    {
+      "key": "player-runtime",
+      "subjects": "^\\w+\\((player|playback|tunnel|hud|subtitles|device)\\)",
+      "paths": [
+        "/screens/player/",
+        "/core/player/",
+        "Mpv",
+        "RemoteButton",
+        "DeviceProfile",
+        "DebugSwitches"
+      ],
+      "focus": "PlayerUiState / PlayerViewModel / PlayerRuntimeController* data classes and Stats rows (keep both sides' fields), mpv defaults, tunnelling start, remote and game-controller button maps (key codes and job ids)."
+    },
+    {
+      "key": "ui",
+      "subjects": "^\\w+\\(ui\\)",
+      "paths": [
+        "/ui/",
+        "MainActivity",
+        "Trailer",
+        "NuvioApplication"
+      ],
+      "focus": "Visual tier, pre-blurred glass, hero and row focus timing, trailer caps: do the fork hooks still sit in the code that upstream now runs (upstream rewrites UI files often)?"
+    },
+    {
+      "key": "build-infra",
+      "subjects": "^(ci|build)(\\(|:)",
+      "paths": [
+        "\\.gradle\\.kts$",
+        "^gradle/",
+        "^\\.github/",
+        "AndroidManifest",
+        "[Uu]pdater",
+        "DataStore\\.kt$",
+        "^scripts/",
+        "^app/libs/"
+      ],
+      "focus": "Toolchain and dependency versions (always upstream's), fork build changes (debug signing, backend values, native libs loaded from the APK, debug applicationIdSuffix), new upstream workflows with issue or cron triggers, settings-store keys and defaults on both sides (name or default collisions)."
+    },
+    {
+      "key": "i18n-docs",
+      "subjects": "^(docs|fork|chore\\(claude\\))(\\(|:)|^\\w+\\(i18n\\)",
+      "paths": [
+        "/res/values[^/]*/",
+        "\\.md$",
+        "^docs/",
+        "^\\.claude/",
+        "^\\.agents/"
+      ],
+      "focus": "Locale conflicts (keep both sides; drop a fork-side line that upstream moved, or aapt fails on the duplicate), string name collisions, README and fork docs that describe behaviour upstream changed."
+    },
+    {
+      "key": "app-other",
+      "subjects": "",
+      "paths": [
+        "."
+      ],
+      "focus": "Everything no other theme claims: repositories, sync, services, data models. Check that fork fixes still apply to the code upstream now runs, and whether upstream fixed the same problem itself."
+    }
+  ],
+  "protected_features": [
+    {
+      "key": "aac-to-dts",
+      "name": "AAC to DTS / DTS-HD MA transcode (ROADMAP Q6)",
+      "subjects": "AAC.to.DTS|DTS transcode|DTS-HD MA|DTS core|dcaxll|dtshdma|\\bdca\\b|Q6",
+      "anchors": [
+        "AacToDts",
+        "DtsTranscode",
+        "DtsHd",
+        "FfmpegRendererDtsHd",
+        "EncodedFrameCountingAudioSink",
+        "TranscodeClock",
+        "^ffmpeg-decoder-downmix/src/main/jni/(dcaxll|dtshdma)/",
+        "^ffmpeg-decoder-downmix/src/test/native/",
+        "^docs/aac-to-dts/"
+      ],
+      "binaries": [
+        "app/libs/lib-decoder-ffmpeg-release.aar"
+      ],
+      "tests": [
+        "*AacToDts*",
+        "*DtsTranscode*",
+        "*DtsHd*",
+        "*EncodedFrameCountingAudioSink*",
+        "*Iec61937Packer*",
+        "*AudioRoutingSnapshot*",
+        "*FfmpegForkRouting*"
+      ],
+      "apk": {
+        "lib": "lib/arm64-v8a/libffmpegJNI.so",
+        "strings": [
+          "dcaxll"
+        ]
+      }
+    },
+    {
+      "key": "hlg-to-dv",
+      "name": "HLG and HDR10+ to Dolby Vision 8.4 / 8.1 conversion (ROADMAP DV2, DV3)",
+      "subjects": "HLG|RPU|nuvio_rpu|Dolby Vision conversion|converted track|DV2\\.|DV3\\.",
+      "anchors": [
+        "HlgContract",
+        "DvSignalling",
+        "DvConversionGate",
+        "ConvertedRpuInjector",
+        "ConvertedTrack",
+        "DoviRpuBuilder",
+        "DoviBridge",
+        "HevcVuiColour",
+        "HevcInitNals",
+        "RpuDump",
+        "/dvmkv/",
+        "^native/rpu_builder/",
+        "rpu_builder",
+        "rpu_dump",
+        "verify_native_apk",
+        "ConvertHdrToDolbyVision",
+        "DolbyVisionMatroskaTransformer",
+        "^docs/dv-conversion/",
+        "Hdr10PlusDvRpuSource",
+        "rpu_l1_compare"
+      ],
+      "binaries": [],
+      "tests": [
+        "*HlgContract*",
+        "*DvSignalling*",
+        "*DvConversionGate*",
+        "*ConvertedTrackInjector*",
+        "*DoviRpuBuilder*",
+        "*HevcVuiColour*",
+        "*HevcInitNals*",
+        "*RpuDump*",
+        "*StaticDvRpuSource*",
+        "*dvmkv*",
+        "*ConvertHdrToDolbyVision*",
+        "*DvConvertFallback*",
+        "*Hdr10PlusDvRpuSource*"
+      ],
+      "apk": {
+        "lib": "lib/arm64-v8a/libnuvio_rpu.so",
+        "strings": [
+          "Java_"
+        ]
+      }
+    }
+  ]
+}
