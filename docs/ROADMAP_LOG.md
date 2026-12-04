@@ -10,6 +10,27 @@ from the second. Line numbers are as of commit 8db45982c.
 From 2026-10-16, roadmap steps carry stable IDs (`<item>.<n>`, for example `R2.1`), and entries from then
 on name the step ID and the PR.
 
+## 2026-12-04: U1.23 Modal builder, first part landed (PR #113)
+
+The step stays open for the default flip and the Shield installs. Plan:
+`~/.claude/plans/modal-apk-builder-2026-12-03.md` (B0 to B3 here, B4 open, B5 deferred).
+
+- **Spike (B0):** a throwaway app, Volume and Secret, deleted after; findings in
+  `~/shield-snapshots/2026-12-04-modal-build-spike/FINDINGS.md`. `cpu=8` gives 8 CPUs, not 16, and the JVM sees
+  no memory limit (cgroup v1), so the heap is set explicitly. A client killed during the image build leaves an
+  app that never runs its function and stops by itself; a detached app lingers about 3 min after its function,
+  so the driver stops it. `modal volume get … -` appends a line to stdout.
+- **Setup:** `shield_cloud_setup.py modal-secret` wrote the Secret `nuvio-shield-build` (owner's go,
+  2026-12-04); `modal-ffmpeg` put the pinned FFmpeg tar on the Volume `nuvio-shield-builds`; a second run of
+  each writes nothing, and `check` reports both hosts ready.
+- **Build 1** (app `ap-hzQtQqYGo0lgZWfaaFChfn`): verified on the Mac; rpu 23 s, Gradle 1175 s, total 1209 s;
+  heap peak 10026 MB used, 7630 MB after a GC, of 12 GB. The first image build added about 2 min.
+- **Build 2** (app `ap-luK5OA385GhzcOx1w8egLe`): the driver was killed about 2 min in; the same command
+  attached to the same app and verified it; Gradle 987 s, total 1016 s; 7938 MB after a GC. The plan raises the
+  heap to 16 GB once that passes 8000 MB.
+- **Review:** CodeRabbit F1 (a malformed pin hid the Modal checks of `check`) fixed with a test; F2 (Volume
+  commits under `restrict_modal_access`) disputed by the two builds and the spike.
+
 ## 2026-12-04: U1.18 Fold the fork's stack into feature commits (PR #111)
 
 - [U1.18][desk][owner] Fold the fork's stack once into about 30 to 50 commits by feature, with the old history
