@@ -602,11 +602,10 @@ def github_problems(values):
         elif name in values and (record.get("sha256") != sha256_bytes(values[name].encode())
                                  or record.get("updated_at") != listed[name]):
             problems.append(f"secret {name} may not hold the local value (run secrets)")
-    committed = subprocess.run(["git", "show", f"HEAD:{PIN.as_posix()}"], cwd=ROOT, capture_output=True)
-    if committed.returncode:
+    pin = head_pin()  # a malformed pin is a SetupError, so cmd_check still runs the Modal checks
+    if pin is None:
         problems.append(f"HEAD has no {PIN} (run ffmpeg, then commit the pin)")
     else:
-        pin = json.loads(committed.stdout)
         if not release_has(pin["tag"], pin["sha256"], pin.get("size")):
             problems.append(f"release {pin['tag']} does not hold {pin['asset']} with the pinned sha256")
         try:
@@ -631,7 +630,11 @@ def modal_problems(values):
         problems.append(f"Modal Secret {MODAL_SECRET} is not set (run modal-secret)")
     elif values and load_state().get("modal_secret", {}).get("sha256") != values_digest(values):
         problems.append(f"Modal Secret {MODAL_SECRET} may not hold the local values (run modal-secret)")
-    pin = head_pin()
+    try:
+        pin = head_pin()
+    except SetupError as error:  # the checks above and below still count
+        pin = None
+        problems.append(str(error))
     if not modal_volume_exists():
         problems.append(f"the Modal Volume {MODAL_VOLUME} does not exist (run modal-ffmpeg)")
     elif pin is not None and not modal_volume_has(modal_asset_path(pin)):
@@ -649,7 +652,7 @@ def cmd_check(args):
             problems += part(values)
         except SetupError as error:
             problems.append(str(error))
-    for problem in problems:
+    for problem in dict.fromkeys(problems):  # both parts read the pin; name each problem once
         print(f"FAIL: {problem}")
     if not problems:
         print(f"{BUILD_REPO}: ready (private, settings, secrets, FFmpeg asset, workflow); "
