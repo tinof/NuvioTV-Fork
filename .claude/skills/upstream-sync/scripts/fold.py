@@ -562,6 +562,11 @@ def cmd_build(a, cfg, features):
 def cmd_check(a, cfg, features):
     validate(cfg, features)
     base, old, new = rev(a.base), rev(a.old), rev(a.new)
+    for name, tip in ((a.old, old), (a.new, new)):
+        # The lists below skip merges and stop at the base, so a merge or a foreign base would pass unseen.
+        if subprocess.run(["git", "merge-base", "--is-ancestor", base, tip], capture_output=True).returncode:
+            raise FoldError(f"{a.base} is not an ancestor of {name}")
+        range_commits(base, tip)
     fails, texts = [], Texts()
     trees = [text(git("rev-parse", f"{r}^{{tree}}")).strip() for r in (old, new)]
     if trees[0] != trees[1]:
