@@ -222,7 +222,7 @@ elif name == "cargo":
         lib.write_bytes(elf(b"Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeRenderShot nuvio_rpu 0.1.0"))
     else:
         sys.exit(f"fake cargo: {args}")
-elif name == "rustup":
+elif name in ("rustup", "sudo"):
     pass
 elif name == "rustc":
     print("rustc 1.93.0 (fake)")
@@ -253,6 +253,7 @@ elif name == "gradlew":
     names = ("USE_LOCAL_FFMPEG_DECODER", "FFMPEG_SOURCE_DIR", "FFMPEG_BUILD_DIR", "NUVIO_DEBUG_STORE_FILE",
              "GH_TOKEN", "GITHUB_TOKEN")
     Path("gradle-env.json").write_text(json.dumps({n: os.environ.get(n) for n in names}))
+    Path("gradle-env-names.json").write_text(json.dumps(sorted(os.environ)))
     # The GC log the Gradle JVM writes when the user-home properties name one.
     props = Path(os.environ["HOME"], ".gradle/gradle.properties")
     jvmargs = next((l for l in props.read_text().splitlines() if l.startswith("org.gradle.jvmargs=")), "")
@@ -323,6 +324,7 @@ STRIPPED = ("sdk.dir", "FFMPEG_SOURCE_DIR", "FFMPEG_BUILD_DIR", "USE_LOCAL_FFMPE
 ABIS = ("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
 LIBS = ("libavcodec.a", "libavutil.a", "libswresample.a")
 NDK = "29.9.1234567"
+TASK = "ta-01M90TESTTASK0000000000000"
 
 
 def sha256(data):
@@ -333,8 +335,21 @@ def run(*argv, cwd):
     subprocess.run(argv, cwd=cwd, check=True, capture_output=True)
 
 
-class CiBuildTest(unittest.TestCase):
-    """ci_build.sh in a throwaway tree that copies the real scripts it calls."""
+class CiBuildCases:
+    """ci_build.sh in a throwaway tree that copies the real scripts it calls, on the host HOST.
+
+    Every test here runs once per host; the concrete classes below add the tests of one host."""
+
+    HOST = None
+    HEAP, WORKERS = None, None  # Debug
+    BENCHMARK_HEAP, BENCHMARK_WORKERS = None, None
+    WARNING = None  # how the recipe's warnings start on this host
+
+    def host_env(self):
+        raise NotImplementedError
+
+    def expected_run(self):
+        raise NotImplementedError
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -361,7 +376,7 @@ class CiBuildTest(unittest.TestCase):
         self.sdk = self.tmp / "sdk"
         fake = self.tmp / "fake_tools.py"
         fake.write_text(FAKE_TOOLS)
-        for name in ("gh", "cargo", "rustup", "rustc", "keytool", "java"):
+        for name in ("gh", "cargo", "rustup", "rustc", "keytool", "java", "sudo"):
             self.shim(self.bin / name, name)
         (self.bin / "python3").symlink_to(sys.executable)
         self.shim(self.sdk / "cmdline-tools/latest/bin/sdkmanager", "sdkmanager")
@@ -369,6 +384,7 @@ class CiBuildTest(unittest.TestCase):
         self.shim(self.sdk / "build-tools/35.0.0/apksigner", "apksigner")
         self.shim(self.tree / "gradlew", "gradlew")
         self.releases = self.tmp / "releases"
+        self.volume_ffmpeg = self.tmp / "volume/ffmpeg"
         self.pin = self.make_asset()
         self.write("scripts/cloud-build/ffmpeg-asset.json", json.dumps(self.pin, indent=2) + "\n")
         run("git", "init", "-q", "-b", "main", cwd=self.tree)
@@ -388,13 +404,11 @@ class CiBuildTest(unittest.TestCase):
         self.log = self.tmp / "calls.jsonl"
         self.env = {
             "PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.home), "TMPDIR": str(self.tmp / "tmpdir"),
-            "LANG": "C", "GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": "example/Builds-2", "RUNNER_TEMP": str(self.runner),
-            "ANDROID_HOME": str(self.sdk), "GH_TOKEN": "fake-token-for-the-download", "GITHUB_TOKEN": "fake-token-2",
-            "FAKE_LOG": str(self.log), "FAKE_RELEASES": str(self.releases),
+            "LANG": "C", "ANDROID_HOME": str(self.sdk), "FAKE_LOG": str(self.log), "FAKE_RELEASES": str(self.releases),
             "CLOUD_REQUEST_ID": "req-0001-abcd", "CLOUD_VARIANT": "Debug", "CLOUD_SUFFIX": ".shield",
             "CLOUD_DEBUGGABLE": "false", "CLOUD_VERSION_CODE": "1580", "CLOUD_VERSION_NAME": "1.1.0-nt.10.shield",
             "CLOUD_PROPERTIES_FILE": str(self.properties), "CLOUD_KEYSTORE_FILE": str(self.keystore),
-            "CLOUD_OUT": str(self.out),
+            "CLOUD_OUT": str(self.out), **self.host_env(),
         }
 
     def write(self, path, text, mode=None):
@@ -425,11 +439,18 @@ class CiBuildTest(unittest.TestCase):
                 info = tarfile.TarInfo(member)
                 info.size = len(data)
                 tar.addfile(info, io.BytesIO(data))
-        target = self.releases / repo.replace("/", "__") / tag / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(buffer.getvalue())
+        # The same asset in the build repo's release (GitHub) and on the Volume (Modal).
+        for target in (self.releases / repo.replace("/", "__") / tag / name, self.volume_ffmpeg / tag / name):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(buffer.getvalue())
         libs = {f"arm64-v8a/{lib}": sha256(members[f"static-libs/arm64-v8a/{lib}"]) for lib in LIBS}
         return {"tag": tag, "asset": name, "sha256": sha256(buffer.getvalue()), "libs": libs}
+
+    def asset_path(self):
+        """The FFmpeg asset this host's build reads."""
+        if self.HOST == "github":
+            return self.releases / "example__Builds-2" / self.pin["tag"] / self.pin["asset"]
+        return self.volume_ffmpeg / self.pin["tag"] / self.pin["asset"]
 
     def head(self):
         return subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.tree, capture_output=True, text=True).stdout.strip()
@@ -478,6 +499,7 @@ class CiBuildTest(unittest.TestCase):
         self.assertIn("lib/arm64-v8a/libnuvio_rpu.so", info["native_libraries"])
         self.assertEqual(json.loads((self.out / "libnuvio_rpu.so.stamp").read_text()), info["rpu_stamp"])
         self.assertIn("NUVIO_SUPABASE_URL", info["property_keys"])
+        self.assertEqual(self.expected_run(), info["run"])
         self.assertIn("hlg-to-dv: libnuvio_rpu.so is the stamped build", result.stdout)
         self.assertIn("aac-to-dts: FFmpeg is the local module", result.stdout)
 
@@ -487,12 +509,8 @@ class CiBuildTest(unittest.TestCase):
         self.assertEqual({"USE_LOCAL_FFMPEG_DECODER": "true", "FFMPEG_SOURCE_DIR": str(self.runner / "ffmpeg/headers"),
                           "FFMPEG_BUILD_DIR": str(self.runner / "ffmpeg/static-libs"),
                           "NUVIO_DEBUG_STORE_FILE": str(self.keystore), "GH_TOKEN": None, "GITHUB_TOKEN": None}, env)
-
-    def test_the_asset_comes_from_the_build_repo_the_runner_names(self):
-        self.assert_ok(self.ci_build())
-        [download] = self.calls("gh")
-        self.assertEqual(["release", "download", "ffmpeg-n7.0.2-1", "-R", "example/Builds-2", "-p", "nuvio-ffmpeg.tar"],
-                         download[:7])
+        names = json.loads((self.tree / "gradle-env-names.json").read_text())
+        self.assertEqual([], [n for n in names if n.endswith("_BASE64") or "TOKEN" in n], names)
 
     def test_the_ndk_and_cmake_come_from_the_build_files(self):
         self.assert_ok(self.ci_build())
@@ -514,31 +532,37 @@ class CiBuildTest(unittest.TestCase):
         self.assertEqual([["install", "cargo-ndk", "--version", "4.1.2", "--locked", "--root", str(self.home / ".local/cargo-ndk")]],
                          [c for c in self.calls("cargo") if c[:1] == ["install"]])
 
-    def test_gradle_gets_a_heap_for_8_gb_and_no_build_cache(self):
-        self.assert_ok(self.ci_build())
+    def jvmargs(self):
         props = (self.home / ".gradle/gradle.properties").read_text()
-        jvmargs = re.search(r"^org.gradle.jvmargs=(.*)$", props, re.M).group(1).split()
-        self.assertIn("-Xmx5500m", jvmargs)
+        return props, re.search(r"^org.gradle.jvmargs=(.*)$", props, re.M).group(1).split()
+
+    def test_gradle_gets_the_hosts_heap_and_no_build_cache(self):
+        self.assert_ok(self.ci_build())
+        props, jvmargs = self.jvmargs()
+        self.assertEqual([f"-Xmx{self.HEAP}"], [a for a in jvmargs if a.startswith("-Xmx")])
         # G1, the JDK default: ParallelGC's fixed young share left the compile's 3.9 GB no room at 5 GB.
         self.assertFalse([a for a in jvmargs if a.startswith("-XX:+Use") and a.endswith("GC")])
+        # The JVM reads the CPU quota itself (8 on Modal, measured), so no processor count is forced.
+        self.assertFalse([a for a in jvmargs if "ActiveProcessorCount" in a])
         self.assertIn("-XX:+ExitOnOutOfMemoryError", jvmargs)
         self.assertEqual(1, len([a for a in jvmargs if a.startswith("-Xlog:gc:file=") and a.endswith("/gc-%p.log")]))
         self.assertIn("kotlin.compiler.execution.strategy=in-process\n", props)
         self.assertIn("org.gradle.caching=false\n", props)
-        self.assertIn("org.gradle.workers.max=2\n", props)
+        self.assertIn(f"org.gradle.workers.max={self.WORKERS}\n", props)
 
-    def test_the_benchmark_build_gets_6_gb_and_one_worker(self):
+    def test_the_benchmark_build_gets_the_hosts_heap_and_fewer_workers(self):
         self.assert_ok(self.ci_build(CLOUD_VARIANT="Benchmark"))
-        props = (self.home / ".gradle/gradle.properties").read_text()
-        self.assertIn(" -Xmx6g ", re.search(r"^org.gradle.jvmargs=(.*)$", props, re.M).group(0).replace("=", "= ") + " ")
-        self.assertIn("org.gradle.workers.max=1\n", props)
+        props, jvmargs = self.jvmargs()
+        self.assertEqual([f"-Xmx{self.BENCHMARK_HEAP}"], [a for a in jvmargs if a.startswith("-Xmx")])
+        self.assertIn(f"org.gradle.workers.max={self.BENCHMARK_WORKERS}\n", props)
+        self.assertLess(int(self.BENCHMARK_WORKERS), int(self.WORKERS))
 
     def test_the_peak_heap_from_the_gc_log_goes_into_build_info_and_the_summary(self):
         summary = self.tmp / "step-summary.md"
         result = self.ci_build(GITHUB_STEP_SUMMARY=str(summary))
         self.assert_ok(result)
         info = json.loads((self.out / "build-info.json").read_text())
-        self.assertEqual({"max": "5500m", "peak_used_mb": 4410, "peak_after_gc_mb": 3990, "peak_committed_mb": 5500,
+        self.assertEqual({"max": self.HEAP, "peak_used_mb": 4410, "peak_after_gc_mb": 3990, "peak_committed_mb": 5500,
                           "gcs": 3, "full_gcs": 0}, info["gradle_heap"])
         self.assertIn("Gradle heap: peak 4410 MB used", result.stdout)
         self.assertIn("Gradle heap: peak 4410 MB used", summary.read_text())
@@ -562,17 +586,7 @@ class CiBuildTest(unittest.TestCase):
         self.assertIn("REPORTS_SIGNING_KEY = planted-signing-key-with%percent\n", written)
         self.assertEqual(12, len(written.splitlines()))
 
-    def test_only_credentials_are_masked(self):
-        result = self.ci_build()
-        self.assert_ok(result)
-        masks = [line[len("::add-mask::"):] for line in result.stdout.splitlines() if line.startswith("::add-mask::")]
-        self.assertEqual(sorted(v.replace("%", "%25") for v in MASKED), sorted(masks))
-        for value in NEVER_MASKED:
-            self.assertNotIn(value, masks)
-
-    def test_no_value_reaches_the_log_or_the_artifact_outside_a_mask(self):
-        result = self.ci_build()
-        self.assert_ok(result)
+    def assert_no_value_outside_a_mask(self, result):
         planted = [v for v in re.findall(r"=\s*(.*)", PROPERTIES) if "planted" in v]
         self.assertGreater(len(planted), 10)
         for line in (result.stdout + result.stderr).splitlines():
@@ -598,7 +612,7 @@ class CiBuildTest(unittest.TestCase):
         self.assertEqual([], self.calls("gh"))
 
     def test_an_asset_with_another_sha_stops_the_build(self):
-        asset = self.releases / "example__Builds-2/ffmpeg-n7.0.2-1/nuvio-ffmpeg.tar"
+        asset = self.asset_path()
         asset.write_bytes(asset.read_bytes() + b"\0" * 512)
         self.assert_no_build(self.ci_build(), 1, f"the pin says {self.pin['sha256']}")
 
@@ -616,11 +630,16 @@ class CiBuildTest(unittest.TestCase):
 
     # --- inputs ---
 
-    def test_it_refuses_to_run_outside_github_actions(self):
-        result = self.ci_build(GITHUB_ACTIONS=None)
-        self.assert_no_build(result, 2, "runs only on GitHub Actions")
+    def assert_refused_without_a_host(self, **env):
+        result = self.ci_build(**env)
+        self.assert_no_build(result, 2, "runs only on GitHub Actions or in the Modal build function")
         self.assertFalse((self.home / ".gradle").exists())
         self.assertFalse((self.tree / "local.properties").exists())
+
+    def test_github_and_modal_at_once_are_refused(self):
+        result = self.ci_build(GITHUB_ACTIONS="true", CLOUD_HOST="modal", MODAL_TASK_ID=TASK)
+        self.assert_no_build(result, 2, "one host only")
+        self.assertFalse((self.home / ".gradle").exists())
 
     def test_an_empty_keystore_secret_fails(self):
         self.keystore.write_bytes(b"")
@@ -631,14 +650,23 @@ class CiBuildTest(unittest.TestCase):
         self.keystore.write_bytes(b"another keystore")
         self.assert_no_build(self.ci_build(), 1, "is not the debug keystore")
 
+    HOST_INPUTS = {}  # {variable: a bad value} of the host's own inputs
+
     def test_bad_inputs_stop_before_anything_runs(self):
         cases = {"CLOUD_COMMIT": "0" * 40, "CLOUD_REQUEST_ID": "Req_1", "CLOUD_VARIANT": "Release",
                  "CLOUD_SUFFIX": "shield", "CLOUD_DEBUGGABLE": "yes", "CLOUD_VERSION_CODE": "15x0",
-                 "CLOUD_VERSION_NAME": "1.1 nt", "GITHUB_REPOSITORY": "no-slash"}
+                 "CLOUD_VERSION_NAME": "1.1 nt", **self.HOST_INPUTS}
         for key, value in cases.items():
             with self.subTest(key):
                 self.assert_no_build(self.ci_build(**{key: value}), 2, key)
         self.assert_no_build(self.ci_build(CLOUD_VARIANT="Benchmark", CLOUD_DEBUGGABLE="true"), 2, "never debuggable")
+        self.assertEqual([], self.calls("gh"))
+
+    def test_a_missing_scratch_directory_stops_before_anything_runs(self):
+        name = "RUNNER_TEMP" if self.HOST == "github" else "CLOUD_TEMP"
+        for value in (None, "", str(self.tmp / "no-such-dir")):
+            with self.subTest(value=value):
+                self.assert_no_build(self.ci_build(**{name: value}), 2, f"{name} is not a directory")
         self.assertEqual([], self.calls("gh"))
 
     # --- the checks after the build ---
@@ -654,8 +682,7 @@ class CiBuildTest(unittest.TestCase):
         # report-only; protected-apk stays the gate.
         result = self.ci_build(FAKE_APK_DROP="libass")
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-        self.assertIn("verify_native_apk.py failed", result.stderr)
-        self.assertIn("::warning::", result.stderr)
+        self.assertIn(f"{self.WARNING}verify_native_apk.py failed", result.stderr)
         self.assertTrue(self.out.exists())
 
     def test_a_failed_gradle_build_fails(self):
@@ -678,7 +705,7 @@ class CiBuildTest(unittest.TestCase):
         argv = ["scripts/shield_build_install.sh", "--local", "--suffix", suffix, "--allow-empty-config"]
         argv += ["--benchmark"] if variant == "Benchmark" else []
         argv += ["--debuggable"] if debuggable else []
-        env = {k: v for k, v in self.env.items() if not k.startswith(("CLOUD_", "GITHUB_"))}
+        env = {k: v for k, v in self.env.items() if not k.startswith(("CLOUD_", "GITHUB_", "MODAL_", "RUNNER_"))}
         env.update(JAVA17_HOME=str(self.tmp / "jdk17"), NUVIO_DEBUG_STORE_FILE=str(self.keystore), FAKE_CARGO_NDK="",
                    NUVIO_VERSION_CODE=code, NUVIO_VERSION_NAME=name)
         subprocess.run(argv, cwd=self.tree, env=env, capture_output=True, text=True, timeout=120)
@@ -699,6 +726,104 @@ class CiBuildTest(unittest.TestCase):
                                        CLOUD_VERSION_CODE=code, CLOUD_VERSION_NAME=name)
                 self.assert_ok(result)
                 self.assertEqual(["--no-daemon"] + local, self.gradle_args())
+
+
+class GithubCiBuildTest(CiBuildCases, unittest.TestCase):
+    """The recipe on the build repo's runner (2 vCPU, 8 GB)."""
+
+    HOST = "github"
+    HEAP, WORKERS = "5500m", "2"
+    BENCHMARK_HEAP, BENCHMARK_WORKERS = "6g", "1"
+    WARNING = "::warning::"
+    HOST_INPUTS = {"GITHUB_REPOSITORY": "no-slash"}
+
+    def host_env(self):
+        return {"GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": "example/Builds-2", "RUNNER_TEMP": str(self.runner),
+                "GH_TOKEN": "fake-token-for-the-download", "GITHUB_TOKEN": "fake-token-2"}
+
+    def expected_run(self):
+        return {"host": "github", "repository": "example/Builds-2", "id": "", "attempt": ""}
+
+    def test_the_asset_comes_from_the_build_repo_the_runner_names(self):
+        self.assert_ok(self.ci_build())
+        [download] = self.calls("gh")
+        self.assertEqual(["release", "download", "ffmpeg-n7.0.2-1", "-R", "example/Builds-2", "-p", "nuvio-ffmpeg.tar"],
+                         download[:7])
+
+    def test_the_run_names_the_workflow_run(self):
+        self.assert_ok(self.ci_build(GITHUB_RUN_ID="45800000001", GITHUB_RUN_ATTEMPT="2"))
+        info = json.loads((self.out / "build-info.json").read_text())
+        self.assertEqual({"host": "github", "repository": "example/Builds-2", "id": "45800000001", "attempt": "2"},
+                         info["run"])
+
+    def test_only_credentials_are_masked(self):
+        result = self.ci_build()
+        self.assert_ok(result)
+        masks = [line[len("::add-mask::"):] for line in result.stdout.splitlines() if line.startswith("::add-mask::")]
+        self.assertEqual(sorted(v.replace("%", "%25") for v in MASKED), sorted(masks))
+        for value in NEVER_MASKED:
+            self.assertNotIn(value, masks)
+
+    def test_no_value_reaches_the_log_or_the_artifact_outside_a_mask(self):
+        result = self.ci_build()
+        self.assert_ok(result)
+        self.assert_no_value_outside_a_mask(result)
+
+    def test_it_refuses_to_run_outside_github_actions(self):
+        self.assert_refused_without_a_host(GITHUB_ACTIONS=None)
+
+    def test_a_hosted_runner_gets_swap(self):
+        self.assert_ok(self.ci_build(RUNNER_ENVIRONMENT="github-hosted"))
+        self.assertEqual(["fallocate", "chmod", "mkswap", "swapon"], [c[1] for c in self.calls("sudo")])
+
+
+class ModalCiBuildTest(CiBuildCases, unittest.TestCase):
+    """The recipe in the Modal build function (8 CPUs, 24 GiB, no swap)."""
+
+    HOST = "modal"
+    HEAP, WORKERS = "12g", "8"
+    BENCHMARK_HEAP, BENCHMARK_WORKERS = "12g", "4"
+    WARNING = "ci_build: warning: "
+    HOST_INPUTS = {"CLOUD_RUN_ID": "ta-1; rm -rf /"}
+
+    def host_env(self):
+        return {"CLOUD_HOST": "modal", "MODAL_TASK_ID": TASK, "CLOUD_RUN_ID": TASK, "CLOUD_TEMP": str(self.runner),
+                "CLOUD_FFMPEG_DIR": str(self.volume_ffmpeg)}
+
+    def expected_run(self):
+        return {"host": "modal", "repository": "", "id": TASK, "attempt": ""}
+
+    def test_the_asset_comes_from_the_volume_and_neither_gh_nor_sudo_runs(self):
+        # A planted runner marker must not reach GitHub's swap block either.
+        result = self.ci_build(RUNNER_ENVIRONMENT="github-hosted", GITHUB_REPOSITORY="example/Builds-2")
+        self.assert_ok(result)
+        self.assertIn("== FFmpeg asset nuvio-ffmpeg.tar of release ffmpeg-n7.0.2-1 on the Volume", result.stdout)
+        self.assertEqual([], self.calls("gh"))
+        self.assertEqual([], self.calls("sudo"))
+        info = json.loads((self.out / "build-info.json").read_text())
+        self.assertEqual("", info["run"]["repository"])
+
+    def test_a_missing_asset_on_the_volume_names_the_setup_command(self):
+        self.asset_path().unlink()
+        self.assert_no_build(self.ci_build(), 1, "shield_cloud_setup.py modal-ffmpeg")
+
+    def test_no_mask_line_and_no_value_reaches_the_log_or_the_artifact(self):
+        # modal_build.py masks the output of the whole function, so the recipe prints no ::add-mask:: line.
+        result = self.ci_build()
+        self.assert_ok(result)
+        self.assertNotIn("::add-mask::", result.stdout + result.stderr)
+        self.assert_no_value_outside_a_mask(result)
+
+    def test_it_refuses_to_run_outside_the_modal_function(self):
+        self.assert_refused_without_a_host(MODAL_TASK_ID=None)
+        self.assert_refused_without_a_host(MODAL_TASK_ID="")
+        self.assert_refused_without_a_host(CLOUD_HOST=None)
+
+    def test_a_missing_volume_directory_stops_before_anything_runs(self):
+        for value in (None, str(self.tmp / "no-such-volume")):
+            with self.subTest(value=value):
+                self.assert_no_build(self.ci_build(CLOUD_FFMPEG_DIR=value), 2, "CLOUD_FFMPEG_DIR is not a directory")
+        self.assert_no_build(self.ci_build(CLOUD_RUN_ID=None), 2, "CLOUD_RUN_ID")
 
 
 @unittest.skipUnless(shutil.which("shellcheck"), "shellcheck is not installed")
