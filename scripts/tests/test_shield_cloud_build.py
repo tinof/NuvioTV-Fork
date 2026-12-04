@@ -1,5 +1,6 @@
 """shield_cloud_build.py: its checks in-process, and its flows in a throwaway tree with a bare origin,
-over the fake gh in fake_gh.py and a fake keytool. Every value is planted; nothing reaches GitHub."""
+over the fake gh in fake_gh.py, the fake modal in fake_modal.py and a fake keytool. Every value is planted;
+nothing reaches GitHub or Modal."""
 
 import hashlib
 import importlib.util
@@ -24,7 +25,9 @@ for variable in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
 SCRIPTS = Path(__file__).resolve().parents[1]
 ROOT = SCRIPTS.parent
 FAKE_GH = Path(__file__).with_name("fake_gh.py")
+FAKE_MODAL = Path(__file__).with_name("fake_modal.py")
 BUILD_REPO = "tinof/NuvioTV-Builds"
+SECRET, VOLUME = "nuvio-shield-build", "nuvio-shield-builds"
 CERT = "c22ec9" + "4a" * 29
 ABIS = ("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
 LIBS = ("libavcodec.a", "libavutil.a", "libswresample.a")
@@ -127,6 +130,22 @@ class PureTest(unittest.TestCase):
         self.assertIn("NUVIO_SUPABASE_URL", self.m.property_keys(properties))
         self.assertNotIn("NUVIO_RELEASE_KEY_PASSWORD", self.m.property_keys(properties))
 
+    def test_the_app_id_comes_from_the_dashboard_url_the_client_prints(self):
+        printed = ("✓ Initialized. View run at \nhttps://modal.com/apps/tinof/main/ap-v5Yw87keD3CR7VAJIAjcWr\n"
+                   "✓ Created objects.\n")
+        self.assertEqual("ap-v5Yw87keD3CR7VAJIAjcWr", self.m.parse_app_id(printed))
+        self.assertIsNone(self.m.parse_app_id("Building image im-cQxWQZ5SEqr82KXRlEn3ws\n"))
+        self.assertIsNone(self.m.parse_app_id(""))
+        self.assertEqual("https://modal.com/apps/tinof/main/ap-x1", self.m.modal_url("ap-x1"))
+
+    def test_the_modal_names_are_the_setup_scripts_and_the_apps(self):
+        setup = load("shield_cloud_setup", SCRIPTS / "shield_cloud_setup.py")
+        self.assertEqual((setup.MODAL_PROFILE, setup.MODAL_SECRET, setup.MODAL_VOLUME),
+                         (self.m.MODAL_PROFILE, self.m.MODAL_SECRET, self.m.MODAL_VOLUME))
+        app = load("modal_app_helpers", Path(__file__).with_name("test_modal_build.py")).load_app()
+        self.assertEqual((app.SECRET, app.VOLUME, app.SELF), (self.m.MODAL_SECRET, self.m.MODAL_VOLUME, self.m.MODAL_APP_FILE))
+        self.assertEqual("build", app.build.__name__)
+
 
 class VerifyTest(unittest.TestCase):
     """verify() on artifacts made by the same generator as the fake gh's downloads."""
@@ -198,16 +217,37 @@ class VerifyTest(unittest.TestCase):
     def test_a_moved_head_is_named(self):
         self.assertIn(f"HEAD is {'f' * 12} now; the build is of {'e' * 12}", self.problems(head="f" * 40))
 
+    MODAL_RUN = {"run": {"host": "modal", "id": "ta-01M90CA1DC5FP60A0VADKTED3R", "repository": "", "attempt": ""}}
+
+    def test_a_modal_build_verifies_against_the_modal_rules(self):
+        self.state["host"] = "modal"
+        self.assertEqual([], self.problems(info_overrides=self.MODAL_RUN))
+        for change, needle in (({"run.host": "github"}, "build-info run.host"), ({"run.id": ""}, "not a Modal task id"),
+                               ({"run.id": None}, "not a Modal task id"), ({"commit": "f" * 40}, "build-info commit")):
+            with self.subTest(change):
+                problems = self.problems(info_overrides={**self.MODAL_RUN, **change})
+                self.assertTrue(any(needle in p for p in problems), problems)
+
+    def test_a_modal_build_never_passes_for_a_github_run_nor_the_reverse(self):
+        github = self.problems(info_overrides=self.MODAL_RUN)
+        for needle in ("build-info run.host", "build-info run.id", "build-info run.repository"):
+            self.assertTrue(any(needle in p for p in github), github)
+        self.state["host"] = "modal"
+        self.assertTrue(any("build-info run.host" in p for p in self.problems()), "a GitHub download on Modal")
+
 
 class CloudTree:
-    """A throwaway tree whose origin is a bare repo, with the fake gh and keytool on PATH."""
+    """A throwaway tree whose origin is a bare repo, with the fake gh, modal and keytool on PATH."""
+
+    HOST = "github"  # passed as --host; None passes no flag
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
         self.tree = self.tmp / "tree"
-        for path in ("scripts/shield_cloud_build.py", "scripts/cloud-build/shield-build.yml"):
+        for path in ("scripts/shield_cloud_build.py", "scripts/cloud-build/shield-build.yml",
+                     "scripts/cloud-build/modal_build.py"):
             (self.tree / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / path, self.tree / path)
         self.write("native/rpu_builder/src/lib.rs", "v1\n")
@@ -233,6 +273,7 @@ class CloudTree:
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
         self.tool("gh", f'exec "{sys.executable}" "{FAKE_GH}" "$@"\n')
+        self.tool("modal", f'exec "{sys.executable}" "{FAKE_MODAL}" "$@"\n')
         self.tool("keytool", 'store=""\nwhile [ $# -gt 0 ]; do [ "$1" = -keystore ] && store="$2"; shift; done\n'
                              '[ -f "$store" ] || { echo "keytool error: no keystore" >&2; exit 1; }\n'
                              'printf "Alias name: androiddebugkey\\nCertificate fingerprints:\\n\\t SHA1: AA:BB\\n'
@@ -251,10 +292,24 @@ class CloudTree:
                          "property_keys": []},
             "state_dir": str(self.states),
         }))
+        # The Modal workspace after modal-secret and modal-ffmpeg.
+        (self.tmp / "modal").mkdir()
+        self.modal_state, self.modal_log = self.tmp / "modal/state.json", self.tmp / "modal/log.jsonl"
+        self.volume = self.tmp / "modal/modal-volumes" / VOLUME
+        (self.volume / "ffmpeg" / self.pin["tag"]).mkdir(parents=True)
+        shutil.copy2(self.asset, self.volume / "ffmpeg" / self.pin["tag"] / self.pin["asset"])
+        self.modal_state.write_text(json.dumps({
+            "secrets": {SECRET: {"values": {}, "created_at": "2026-12-04 12:00:00+02:00"}},
+            "volumes": {VOLUME: {"created_at": "2026-12-04 12:00:00+02:00"}},
+            "artifact": {"apk": str(self.apk), "stamp": self.stamp, "cert": CERT, "ffmpeg_asset": self.pin,
+                         "property_keys": []},
+            "state_dir": str(self.states),
+        }))
         (self.tmp / "tmpdir").mkdir()
         self.env = {"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.home), "LANG": "C",
                     "TMPDIR": str(self.tmp / "tmpdir"), "FAKE_GH_STATE": str(self.fake_state),
-                    "FAKE_GH_LOG": str(self.log), "FAKE_KEYTOOL_SHA256": keytool_form(CERT),
+                    "FAKE_GH_LOG": str(self.log), "FAKE_MODAL_STATE": str(self.modal_state),
+                    "FAKE_MODAL_LOG": str(self.modal_log), "FAKE_KEYTOOL_SHA256": keytool_form(CERT),
                     "NUVIO_CLOUD_POLL_SECONDS": "0", "NUVIO_CLOUD_WAIT_MIN": "5"}
 
     # --- helpers ---
@@ -278,9 +333,12 @@ class CloudTree:
         git("commit", "-q", "--allow-empty", "-m", message, cwd=self.tree)
         git("push", "-q", "origin", "main", cwd=self.tree)
 
-    def build(self, *extra, variant="Debug", suffix=".shield", code="1580", name="1.1.0-nt.10.shield", **env):
+    def build(self, *extra, variant="Debug", suffix=".shield", code="1580", name="1.1.0-nt.10.shield", host="class",
+              **env):
+        host = self.HOST if host == "class" else host
         argv = [sys.executable, "-I", str(self.tree / "scripts/shield_cloud_build.py"), "build", "--variant", variant,
                 "--suffix", suffix, "--version-code", code, "--version-name", name, *extra]
+        argv += ["--host", host] if host else []
         merged = {k: v for k, v in {**self.env, **env}.items() if v is not None}
         return subprocess.run(argv, cwd=self.tmp, env=merged, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                               timeout=120)
@@ -327,6 +385,26 @@ class CloudTree:
 
     def downloads(self):
         return sorted(p.name for p in self.states.iterdir() if p.is_dir()) if self.states.exists() else []
+
+    # --- the fake modal ---
+
+    def modal_entries(self):
+        return [json.loads(line) for line in self.modal_log.read_text().splitlines()] if self.modal_log.exists() else []
+
+    def modal_calls(self, *prefix):
+        return [c["argv"] for c in self.modal_entries() if c["argv"][:len(prefix)] == list(prefix)]
+
+    def modal_fake(self):
+        return json.loads(self.modal_state.read_text())
+
+    def edit_modal(self, change):
+        state = self.modal_fake()
+        change(state)
+        self.modal_state.write_text(json.dumps(state))
+
+    def modal_complete_after(self, reads):
+        """Every app's function ends after this many more reads of its status.json."""
+        self.edit_modal(lambda s: [a.update(done_after=a.get("polls", 0) + reads) for a in s.get("apps", {}).values()])
 
 
 class CloudBuildTest(CloudTree, unittest.TestCase):
@@ -393,6 +471,12 @@ class CloudBuildTest(CloudTree, unittest.TestCase):
     def test_a_benchmark_build_downloads_the_benchmark_apk(self):
         out = self.output(self.ok(variant="Benchmark"))
         self.assertTrue(out["apk"].endswith("/app-full-arm64-v8a-benchmark.apk"), out)
+
+    def test_without_a_host_the_build_runs_on_github(self):
+        self.ok(host=None)
+        self.assertEqual(1, len(self.commands("workflow", "run")))
+        self.assertEqual([], self.modal_entries())
+        self.assertEqual({"github"}, {s["host"] for s in self.recorded().values()})
 
     # --- the end of a run ---
 
@@ -673,6 +757,281 @@ class CloudBuildTest(CloudTree, unittest.TestCase):
         self.assertFalse(self.states.exists())
 
 
+class ModalCloudBuildTest(CloudTree, unittest.TestCase):
+    """The script with --host modal, over the fake modal: the twins of CloudBuildTest's flows."""
+
+    HOST = "modal"
+    REQUEST = r"^debug-\d{8}-\d{6}-[0-9a-f]{6}$"
+
+    def app(self):
+        (app,) = self.modal_fake()["apps"].values()
+        return app
+
+    # --- a build ---
+
+    def test_a_build_starts_waits_downloads_and_verifies(self):
+        result = self.ok()
+        out = self.output(result)
+        (request_id, state), = self.recorded().items()
+        app = self.app()
+        self.assertRegex(request_id, self.REQUEST)
+        self.assertEqual(("verified", "modal", app["app_id"]), (state["status"], state["host"], state["run_id"]))
+        self.assertEqual(app["app_id"], out["run_id"])
+        self.assertEqual(f"https://modal.com/apps/tinof/main/{app['app_id']}", out["run_url"])
+        self.assertEqual(self.head(), out["commit"])
+        self.assertEqual(f".local/cloud-builds/{request_id}/app-full-arm64-v8a-debug.apk", out["apk"])
+        self.assertEqual(self.apk.read_bytes(), (self.tree / out["apk"]).read_bytes())
+        self.assertEqual(".local/cloud-ffmpeg/ffmpeg-n7.0.2-1", out["ffmpeg"])
+        self.assertEqual([["run", "--detach", "--name", f"shield-{request_id}", "scripts/cloud-build/modal_build.py::build",
+                           "--commit", self.head(), "--request", request_id, "--variant", "Debug", "--suffix", ".shield",
+                           "--debuggable", "false", "--code", "1580", "--name", "1.1.0-nt.10.shield"]],
+                         self.modal_calls("run"))
+        # Stopped once its status was in, and its outputs deleted from the Volume.
+        self.assertEqual([["app", "stop", "-y", app["app_id"]]], self.modal_calls("app", "stop"))
+        self.assertEqual("stopped", app["state"])
+        self.assertEqual([["volume", "rm", VOLUME, f"out/{request_id}", "-r"]], self.modal_calls("volume", "rm"))
+        self.assertFalse((self.volume / "out" / request_id).exists())
+        # A Modal build needs no gh: the FFmpeg asset came from the Volume.
+        self.assertEqual([], self.calls())
+        self.assertEqual("arm64-v8a libavcodec.a",
+                         (self.tree / out["ffmpeg"] / "static-libs/arm64-v8a/libavcodec.a").read_text())
+        # The client's output was streamed while the script waited.
+        self.assertIn(f"for request {request_id} (the fake's log line)", result.stderr)
+        self.assertTrue((self.states / f"{request_id}.modal.log").is_file())
+
+    def test_the_state_is_written_before_the_start(self):
+        self.ok()
+        self.assertTrue(self.app()["state_file_existed"])
+        self.assertTrue(self.app()["detach"])
+
+    def test_every_modal_write_follows_a_profile_check(self):
+        self.ok()
+        calls = [c["argv"] for c in self.modal_entries()]
+        writes = [i for i, c in enumerate(self.modal_entries()) if c["write"]]
+        self.assertEqual(["run", "app", "volume"], [calls[i][0] for i in writes])
+        self.assertEqual(["profile", "current"], calls[0])
+        start = writes[0]
+        # The client runs beside the script, so its call may log after the script's next read; the check that
+        # came right before its start is the last call after the preflight's.
+        preflight_end = max(i for i, c in enumerate(calls[:start]) if c[:2] == ["volume", "ls"])
+        self.assertIn(["profile", "current"], calls[preflight_end + 1:start])
+        for i in writes[1:]:
+            self.assertEqual(["profile", "current"], calls[i - 1], calls[i])
+
+    def test_the_app_is_found_by_its_name_when_the_client_prints_no_url(self):
+        self.edit_modal(lambda s: s.update(run_url="none"))
+        out = self.output(self.ok())
+        self.assertEqual(self.app()["app_id"], out["run_id"])
+
+    def test_a_benchmark_build_downloads_the_benchmark_apk(self):
+        out = self.output(self.ok(variant="Benchmark"))
+        self.assertTrue(out["apk"].endswith("/app-full-arm64-v8a-benchmark.apk"), out)
+
+    # --- the end of a build ---
+
+    def test_the_wait_budget_ends_with_75_and_the_app_is_never_stopped(self):
+        self.edit_modal(lambda s: s.update(run_polls=1000))
+        result = self.fails(75, "Run the same command again to attach to it", NUVIO_CLOUD_WAIT_MIN="0")
+        self.assertIn("keeps going", result.stderr)
+        self.assertEqual([], self.modal_calls("app", "stop"))
+        self.assertEqual(["run"], [c["argv"][0] for c in self.modal_entries() if c["write"]])
+        (state,) = self.recorded().values()
+        self.assertEqual(("dispatched", self.app()["app_id"]), (state["status"], state["run_id"]))
+
+    def test_a_rerun_attaches_to_the_recorded_app(self):
+        self.edit_modal(lambda s: s.update(run_polls=1000))
+        self.fails(75, "keeps going", NUVIO_CLOUD_WAIT_MIN="0")
+        self.modal_complete_after(2)
+        result = self.ok()
+        self.assertIn("attaching to the Modal app", result.stderr)
+        self.assertEqual(1, len(self.modal_calls("run")))
+        self.assertEqual("verified", next(iter(self.recorded().values()))["status"])
+
+    def test_a_killed_script_reattaches_with_exactly_one_run(self):
+        # Killed after the start and before it recorded the app: the app is found by its name.
+        self.edit_modal(lambda s: s.update(run_polls=1000))
+        self.fails(75, "keeps going", NUVIO_CLOUD_WAIT_MIN="0")
+        request_id, state = next(iter(self.recorded().items()))
+        state.update(status="dispatching", run_id=None, run_url=None)
+        (self.states / f"{request_id}.json").write_text(json.dumps(state))
+        self.modal_complete_after(2)
+        out = self.output(self.ok())
+        self.assertEqual(1, len(self.modal_calls("run")))
+        self.assertEqual(self.app()["app_id"], out["run_id"])
+
+    def test_a_request_without_an_app_is_abandoned_and_a_new_one_starts(self):
+        state = {"schema": 1, "host": "modal", "request_id": "debug-20261204-000000-000000", "commit": self.head(),
+                 "inputs": INPUTS, "created": "2026-12-04T00:00:00+00:00", "status": "dispatching", "run_id": None,
+                 "run_url": None}
+        self.states.mkdir(parents=True)
+        (self.states / "debug-20261204-000000-000000.json").write_text(json.dumps(state))
+        self.ok()
+        self.assertEqual(1, len(self.modal_calls("run")))
+        self.assertEqual("abandoned", self.recorded()["debug-20261204-000000-000000"]["status"])
+
+    def test_an_app_that_stops_without_a_status_failed_and_the_next_build_starts_anew(self):
+        self.edit_modal(lambda s: s.update(no_status=True))
+        result = self.fails(1, "ended without out/")
+        self.assertIn("--github", result.stderr)
+        self.assertEqual({"failed"}, {s["status"] for s in self.recorded().values()})
+        self.assertEqual([], self.downloads())
+        self.edit_modal(lambda s: s.update(no_status=False))
+        self.ok()
+        self.assertEqual(2, len(self.modal_calls("run")))
+
+    def test_a_failed_build_exits_1_with_its_tail_and_the_next_one_starts_anew(self):
+        self.edit_modal(lambda s: s.update(build_ok=False))
+        result = self.fails(1, "the Modal build ended with exit 1")
+        self.assertIn("ci_build: Gradle failed with exit 1", result.stderr)
+        self.assertIn("build.log", result.stderr)
+        self.assertIn("--github", result.stderr)
+        self.assertEqual("stopped", self.app()["state"])
+        self.assertEqual([], self.modal_calls("volume", "rm"))  # its log stays for a day
+        self.assertEqual([], self.downloads())
+        self.edit_modal(lambda s: s.update(build_ok=True))
+        self.ok()
+        self.assertEqual(2, len(self.modal_calls("run")))
+
+    def test_a_modal_run_that_fails_at_once_exits_1_at_once(self):
+        self.edit_modal(lambda s: s.update(run_fails=True))
+        result = self.fails(1, "modal run exited 1 before it started an app")
+        self.assertIn("Token missing", result.stderr)
+        self.assertIn("--github", result.stderr)
+        self.assertEqual("failed", next(iter(self.recorded().values()))["status"])
+        self.assertEqual([], self.modal_calls("app", "list")[3:])  # it did not wait out the retries
+
+    def finished_app(self):
+        """An app whose build succeeded after the script that started it stopped waiting."""
+        self.edit_modal(lambda s: s.update(run_polls=1000))
+        self.fails(75, "keeps going", NUVIO_CLOUD_WAIT_MIN="0")
+        self.modal_complete_after(1)  # the next read of its status.json ends it
+
+    def test_a_finished_build_with_its_outputs_is_downloaded(self):
+        self.finished_app()
+        result = self.ok()
+        self.assertIn("attaching to the finished Modal build", result.stderr)
+        self.assertEqual(self.app()["app_id"], self.output(result)["run_id"])
+        self.assertEqual(1, len(self.modal_calls("run")))
+        self.assertEqual("stopped", self.app()["state"])
+
+    def test_rebuild_does_not_attach_to_a_finished_build(self):
+        self.finished_app()
+        self.ok("--rebuild")
+        self.assertEqual(2, len(self.modal_calls("run")))
+
+    def test_rebuild_still_attaches_to_a_running_one(self):
+        self.edit_modal(lambda s: s.update(run_polls=1000))
+        self.fails(75, "keeps going", NUVIO_CLOUD_WAIT_MIN="0")
+        self.modal_complete_after(2)
+        result = self.ok("--rebuild")
+        self.assertIn("attaching to the Modal app", result.stderr)
+        self.assertEqual(1, len(self.modal_calls("run")))
+
+    def test_head_moved_during_the_build_stops_before_the_download(self):
+        before = self.head()
+        self.edit_modal(lambda s: s.update(move_head=str(self.tree)))
+        self.fails(1, f"during the build of {before[:12]}")
+        self.assertNotEqual(before, self.head())
+        request_id = next(iter(self.recorded()))
+        self.assertEqual([], self.modal_calls("volume", "get", VOLUME, f"out/{request_id}"))
+        self.assertEqual([], self.downloads())
+        self.assertTrue((self.volume / "out" / request_id / "status.json").is_file(), "the outputs stay for a day")
+        # Back on the commit, the same command fetches them without a new build.
+        self.edit_modal(lambda s: s.update(move_head=None))
+        git("checkout", "-q", before, cwd=self.tree)
+        self.ok()
+        self.assertEqual(1, len(self.modal_calls("run")))
+
+    # --- reuse and the hosts ---
+
+    def test_a_verified_download_is_reused(self):
+        first = self.output(self.ok())
+        self.modal_log.unlink()
+        result = self.ok()
+        self.assertEqual(first, self.output(result))
+        self.assertIn("reusing the verified download", result.stderr)
+        self.assertEqual([], [c["argv"] for c in self.modal_entries() if c["write"]])
+        self.assertEqual([], self.modal_calls("volume", "get"))
+
+    def test_the_hosts_never_share_a_request(self):
+        github = self.output(self.ok(host="github"))
+        modal = self.output(self.ok())
+        self.assertNotEqual(github["run_id"], modal["run_id"])
+        self.assertEqual(1, len(self.modal_calls("run")))
+        self.assertEqual({"github": "verified", "modal": "verified"}, {s["host"]: s["status"] for s in self.recorded().values()})
+        self.log.unlink()
+        self.assertIn("reusing the verified download", self.ok(host="github").stderr)
+        self.assertEqual([], [c for c in self.entries() if c["write"]])
+
+    def test_only_the_three_newest_downloads_stay_with_their_logs(self):
+        for code in ("1580", "1581", "1582", "1583"):
+            self.ok(code=code)
+        requests = sorted(self.recorded())
+        self.assertEqual(3, len(self.downloads()))
+        logs = sorted(p.name for p in self.states.glob("*.modal.log"))
+        self.assertEqual(sorted(f"{r}.modal.log" for r in requests), logs)
+
+    # --- verification ---
+
+    def test_a_download_that_does_not_verify_is_not_kept(self):
+        self.edit_modal(lambda s: s["artifact"].update(info_overrides={"run.host": "github"}))
+        result = self.fails(1, "is not the requested build")
+        self.assertIn("build-info run.host", result.stderr)
+        self.assertIn("--github", result.stderr)
+        self.assertEqual([], self.downloads())
+        self.assertEqual("failed", next(iter(self.recorded().values()))["status"])
+        self.assertEqual([], self.modal_calls("volume", "rm"))
+
+    def test_an_apk_signed_with_another_key_is_not_kept(self):
+        self.edit_modal(lambda s: s["artifact"].update(cert="0" * 64))
+        self.fails(1, "the Mac's CI debug keystore has " + CERT)
+
+    def test_property_key_drift_names_modal_secret(self):
+        self.write("local.properties", "NUVIO_SUPABASE_URL=https://planted.example\nTMDB_API_KEY=planted-tmdb-0123\n")
+        self.edit_modal(lambda s: s["artifact"].update(property_keys=["NUVIO_SUPABASE_URL"]))
+        result = self.ok()
+        self.assertIn("only on the Mac: TMDB_API_KEY", result.stderr)
+        self.assertIn("shield_cloud_setup.py modal-secret", result.stderr)
+
+    # --- preflight ---
+
+    def test_another_profile_is_refused_before_any_other_call(self):
+        self.edit_modal(lambda s: s.update(profile="someone-else"))
+        result = self.fails(1, "not 'tinof'")
+        self.assertIn("--github", result.stderr)
+        self.assertEqual([["profile", "current"]], [c["argv"] for c in self.modal_entries()])
+        self.assertEqual([], self.calls())
+        self.assertFalse(self.states.exists())
+
+    def test_a_modal_token_in_the_environment_is_refused(self):
+        self.fails(1, "MODAL_TOKEN_SECRET is set", MODAL_TOKEN_SECRET="planted")
+        self.assertEqual([], self.modal_entries())
+
+    def test_a_missing_secret_or_asset_names_its_setup_command(self):
+        self.edit_modal(lambda s: s["secrets"].pop(SECRET))
+        result = self.fails(1, "shield_cloud_setup.py modal-secret")
+        self.assertIn("--github", result.stderr)
+        self.edit_modal(lambda s: s["secrets"].update({SECRET: {"values": {}, "created_at": "x"}}))
+        (self.volume / "ffmpeg" / self.pin["tag"] / self.pin["asset"]).unlink()
+        self.fails(1, "shield_cloud_setup.py modal-ffmpeg")
+        shutil.rmtree(self.volume / "ffmpeg")
+        self.fails(1, "shield_cloud_setup.py modal-ffmpeg")
+        self.assertEqual([], self.modal_calls("run"))
+        self.assertFalse(self.states.exists())
+
+    def test_a_head_without_the_app_file_names_github(self):
+        git("rm", "-q", "scripts/cloud-build/modal_build.py", cwd=self.tree)
+        self.commit_and_push()
+        self.fails(1, "build it on GitHub with --github")
+        self.assertEqual([], self.modal_entries())
+
+    def test_git_and_local_preflight_errors_name_local_not_github(self):
+        self.write("notes.txt", "x\n")
+        result = self.fails(1, "or build this tree with --local")
+        self.assertNotIn("--github", result.stderr)
+        self.assertEqual([], self.modal_entries())
+
+
 class InstallScriptTest(CloudTree, unittest.TestCase):
     """shield_build_install.sh in its default mode over the real shield_cloud_build.py. --install only over a fake adb."""
 
@@ -767,6 +1126,44 @@ class InstallScriptTest(CloudTree, unittest.TestCase):
         self.assertIn("or build this tree with --local", result.stderr)
         self.assertFalse(self.log.exists())
         self.assertFalse((self.tree / ".local/shield-builds.tsv").exists())
+
+    def test_a_modal_build_is_checked_and_logged_with_its_app(self):
+        self.edit_modal(lambda s: s["artifact"].update(stamp=self.fake()["artifact"]["stamp"]))
+        result = self.install_script("--modal")
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertFalse((self.tree / "gradlew-ran").exists())
+        (app_id,) = self.modal_fake()["apps"]
+        self.assertRegex(app_id, r"^ap-")
+        row = (self.tree / ".local/shield-builds.tsv").read_text().rstrip("\n").split("\t")
+        self.assertEqual([self.head(), "com.nuvio.tv.test.shield", sha256(self.apk.read_bytes()), CERT, f"cloud:{app_id}"],
+                         row[1:])
+        self.assertIn("hlg-to-dv: libnuvio_rpu.so is the stamped build", result.stdout)
+        self.assertIn(f"libavcodec.a sha256 {self.pin['libs']['arm64-v8a/libavcodec.a']}", result.stdout)
+        self.assertFalse(self.log.exists(), "a Modal build calls no gh")
+
+    def test_github_passes_the_host_on(self):
+        result = self.install_script("--github")
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(1, len(self.commands("workflow", "run")))
+        self.assertEqual([], self.modal_entries())
+
+    def test_conflicting_build_places_exit_2_before_anything_runs(self):
+        for flags in (("--local", "--modal"), ("--modal", "--github"), ("--github", "--local"), ("--modal", "--local")):
+            with self.subTest(flags):
+                result = self.install_script(*flags)
+                self.assertEqual(2, result.returncode, result.stdout + result.stderr)
+                self.assertIn("exclude each other", result.stderr)
+        self.assertEqual(0, self.install_script("--modal", "--modal", "--help").returncode)
+        self.assertFalse(self.log.exists())
+        self.assertEqual([], self.modal_entries())
+        self.assertFalse((self.tree / "gradlew-ran").exists())
+
+    def test_the_help_shows_the_whole_header(self):
+        result = self.install_script("--help")
+        header = (self.tree / "scripts/shield_build_install.sh").read_text().split("\nset -euo pipefail\n")[0]
+        self.assertEqual(header.splitlines()[1:], result.stdout.splitlines())
+        self.assertIn("--modal", result.stdout)
+        self.assertIn("--github", result.stdout)
 
 
 if __name__ == "__main__":
