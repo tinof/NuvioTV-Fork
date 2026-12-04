@@ -754,7 +754,14 @@ the mode restore on every new player and HDR10 as Dolby Vision from a manifest a
   next sync. Planned by `fable-planner` (history rewrite of the default branch, protected features). Gate:
   `git diff <pre-fold tip> <folded tip>` is empty, each protected feature's anchors still own their commits,
   `Checks` is green on the folded SHA, and the pre-fold tip is tagged and the tag pushed. The leased force-push
-  of the default branch waits for the owner.
+  of the default branch waits for the owner. The tool landed first: `fold.py build` and `check` with their map
+  `fold.json` (36 groups). Landed: PR #111; gate pending.
+- **Decided 2026-12-04 (owner):** the fold splits the final diff by line, with no rebase, and keeps protected
+  commits pure: 2,578 bookkeeping lines and 528 lines of mixed commits leave the protected-line check as listed
+  exemptions (not taken: moving them into the feature commits).
+- **Decided 2026-12-04 (agent, recommended; owner may override):** a third exemption kind, `other-feature`
+  (29 lines), for commits that touch both features' docs: such a line stays protected by the other feature (not
+  taken: one folded commit owned by both features).
 - [U1.19][desk] Move fork code out of upstream's hot files into fork-owned files with one-line hooks, one file
   per PR, each with behavioural tests: `PlayerRuntimeControllerInitialization.kt` first, then the Shield strings
   to `strings_shield.xml` per locale (a new key instead of overriding `audio_tunneled_sub` in 38 locales), then
