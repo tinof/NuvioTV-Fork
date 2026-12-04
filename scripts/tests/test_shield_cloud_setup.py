@@ -659,6 +659,17 @@ class ShieldCloudSetupTest(unittest.TestCase):
         self.assertEqual([], self.writes())
         self.assertEqual([], self.modal_writes())
 
+    def test_check_reports_a_malformed_pin_and_still_runs_the_modal_checks(self):
+        self.everything()
+        (self.tree / "scripts/cloud-build/ffmpeg-asset.json").write_text("{}\n")
+        self.commit()
+        self.edit_modal(lambda s: s["secrets"].pop(SECRET))
+        result = self.setup("check")
+        self.assertEqual(1, result.returncode)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn("FAIL: HEAD's scripts/cloud-build/ffmpeg-asset.json is not a valid pin", result.stdout)
+        self.assertIn(f"FAIL: Modal Secret {SECRET} is not set (run modal-secret)", result.stdout)
+
     def test_check_names_a_modal_secret_that_may_be_stale(self):
         self.everything()
         with open(self.tree / "local.properties", "a") as handle:
