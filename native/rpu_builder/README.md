@@ -81,7 +81,7 @@ The build needs cargo-ndk (`cargo install cargo-ndk --locked`) and the NDK that 
 names (`ndkVersion`). It links with `-z max-page-size=16384` (`.cargo/config.toml`), and the script
 refuses a result whose LOAD segments are not 16 KB aligned. The release profile keeps
 `panic = "unwind"` (needed by `catch_unwind`), fat LTO, one codegen unit and strips symbols. This repo's CI builds
-no Rust; the library is built on the Mac (`--local`) or in the private build repo (`scripts/cloud-build/`).
+no Rust; the library is built on the Mac (`--local`) or in the cloud build (Modal, or the private build repo; `scripts/cloud-build/`).
 
 ## Codes
 
