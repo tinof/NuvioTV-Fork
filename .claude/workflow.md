@@ -37,8 +37,9 @@ self-check:     none
 - Since 2026-10-22 GitHub builds no APK or AAR: the five binary workflows (`PR Full Debug Build` and its
   comment, `Build Android TV Release`, `Build FFmpeg decoder AAR`, `Patch datasource AAR`) are disabled
   with `gh workflow disable`, and this public repo builds no binary. Since 2026-11-26 `scripts/shield_build_install.sh` builds a
-  pushed, clean HEAD in the private repo `tinof/NuvioTV-Builds` (`scripts/cloud-build/README.md`) and
-  downloads, checks and installs it; `--local` builds on the Mac. FFmpeg comes from the Mac's local module
+  pushed, clean HEAD in the cloud (`scripts/cloud-build/README.md`) and downloads, checks and installs it:
+  on Modal by default since 2026-12-05, in the private repo `tinof/NuvioTV-Builds` with `--github`;
+  `--local` builds on the Mac. FFmpeg comes from the Mac's local module
   build (`ffmpeg-decoder-downmix/README.md`), pinned in `scripts/cloud-build/ffmpeg-asset.json`. CI is the fork-only `Checks` workflow
   (`.github/workflows/checks.yml`): unit tests on every pull request into `main` or `perf/shield-pass`,
   test reports only. `/ship:land` waits for the PR's checks (`ci: pr-checks`).
@@ -134,7 +135,7 @@ none
 - Codex's sandbox cannot reach the Shield, the gitignored `docs/nvidia-shield.md` or `.local/`; device
   state and build freshness come from the probes, not from Codex.
 - The full native build (libdovi, FFmpeg decoder) never runs in this repo's CI; it runs on the Mac or in
-  the private build repo. A missing native artifact in a checkout is not a finding.
+  the cloud build (Modal, or the private build repo). A missing native artifact in a checkout is not a finding.
 
 ## Reminders
 
