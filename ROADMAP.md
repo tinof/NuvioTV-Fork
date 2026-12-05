@@ -57,7 +57,7 @@ takes 1 + the highest number ever used for that item in `ROADMAP.md`, `docs/ROAD
 
 `perf/shield-pass` is the default branch: the last synced upstream release plus the fork's commits,
 rebased at every sync (U1.5), with `main` as a mirror of upstream. This repo's CI builds no APK, so every `new-build` step needs a
-build of HEAD from `scripts/shield_build_install.sh` (in the private build repo by default, `--local` on the Mac). The device report of 2026-10-14 and its numbers
+build of HEAD from `scripts/shield_build_install.sh` (on Modal by default, `--github` in the private build repo, `--local` on the Mac). The device report of 2026-10-14 and its numbers
 are in the log; they predate every sync since, so a claim needs a fresh M1 measurement.
 
 - **Sound.** TrueHD and DTS-HD MA take the IEC61937 packer (Q1.2), E-AC3 JOC shows as Atmos on the HT-A9
@@ -618,9 +618,9 @@ the mode restore on every new player and HDR10 as Dolby Vision from a manifest a
   A `-Pdebuggable=true` build allows `run-as … tar`; it is used for heap dumps and backups, never for
   timings. It installs beside the `.shield` build under its own suffix (`.shielddbg`), never over it: a
   `--local` build without the CI keystore has a different signing key, and a cloud build carries the CI key.
-- **Builds.** `scripts/shield_build_install.sh [--local] [--suffix S] [--benchmark] [--debuggable] [--install]`
-  builds a clean, pushed HEAD in the private repo `tinof/NuvioTV-Builds` (since 2026-11-26; about 31 min debug,
-  35 min benchmark) and downloads and checks it; `--local` builds on the Mac with JDK 17. Either way it logs HEAD, package, certificate and APK hash to `.local/shield-builds.tsv`, and with
+- **Builds.** `scripts/shield_build_install.sh [--local | --github] [--suffix S] [--benchmark] [--debuggable] [--install]`
+  builds a clean, pushed HEAD on Modal (since 2026-12-05; about 20 min debug), or with `--github` in the private
+  repo `tinof/NuvioTV-Builds` (about 31 min debug, 35 min benchmark), and downloads and checks it; `--local` builds on the Mac with JDK 17. Either way it logs HEAD, package, certificate and APK hash to `.local/shield-builds.tsv`, and with
   `--install` runs `adb install -r` on `$ANDROID_SERIAL` and checks the installed hash. It builds `.shield` only
   with the CI debug keystore (`NUVIO_DEBUG_STORE_FILE`, or `~/.config/nuvio/nuvio-debug.keystore`), and it
   refuses to install when the installed app's certificate differs. Without that keystore, local builds use
