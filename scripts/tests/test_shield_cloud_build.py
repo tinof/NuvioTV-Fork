@@ -472,12 +472,6 @@ class CloudBuildTest(CloudTree, unittest.TestCase):
         out = self.output(self.ok(variant="Benchmark"))
         self.assertTrue(out["apk"].endswith("/app-full-arm64-v8a-benchmark.apk"), out)
 
-    def test_without_a_host_the_build_runs_on_github(self):
-        self.ok(host=None)
-        self.assertEqual(1, len(self.commands("workflow", "run")))
-        self.assertEqual([], self.modal_entries())
-        self.assertEqual({"github"}, {s["host"] for s in self.recorded().values()})
-
     # --- the end of a run ---
 
     def test_a_run_that_does_not_succeed_exits_1_and_the_next_one_dispatches_again(self):
@@ -769,6 +763,12 @@ class ModalCloudBuildTest(CloudTree, unittest.TestCase):
 
     # --- a build ---
 
+    def test_without_a_host_the_build_runs_on_modal(self):
+        self.ok(host=None)
+        self.assertEqual(1, len(self.modal_calls("run")))
+        self.assertEqual([], self.calls(), "a Modal build calls no gh")
+        self.assertEqual({"modal"}, {s["host"] for s in self.recorded().values()})
+
     def test_a_build_starts_waits_downloads_and_verifies(self):
         result = self.ok()
         out = self.output(result)
@@ -1033,7 +1033,7 @@ class ModalCloudBuildTest(CloudTree, unittest.TestCase):
 
 
 class InstallScriptTest(CloudTree, unittest.TestCase):
-    """shield_build_install.sh in its default mode over the real shield_cloud_build.py. --install only over a fake adb."""
+    """shield_build_install.sh in its cloud modes over the real shield_cloud_build.py. --install only over a fake adb."""
 
     RPU = b"..Java_.. built in the cloud"
     FFMPEG = b"..dcaxll.. linked in the cloud"
@@ -1072,14 +1072,15 @@ class InstallScriptTest(CloudTree, unittest.TestCase):
         stamp = {"tree": git("rev-parse", "HEAD:native/rpu_builder", cwd=self.tree), "dirty": False, "sha256": "raw",
                  "packaged_sha256": sha256(self.RPU)}
         self.edit_fake(lambda s: s["artifact"].update(stamp=stamp))
+        self.edit_modal(lambda s: s["artifact"].update(stamp=stamp))
         self.env.update(ANDROID_HOME=str(self.tmp / "sdk"), JAVA17_HOME=str(self.jdk.parent))
 
     def install_script(self, *flags):
         return subprocess.run([str(self.tree / "scripts/shield_build_install.sh"), *flags], cwd=self.tmp, env=self.env,
                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
 
-    def test_a_cloud_build_is_checked_and_logged_with_its_run(self):
-        result = self.install_script()
+    def test_a_github_build_is_checked_and_logged_with_its_run(self):
+        result = self.install_script("--github")
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertFalse((self.tree / "gradlew-ran").exists())
         run_id, = self.fake()["runs"]
@@ -1125,11 +1126,11 @@ class InstallScriptTest(CloudTree, unittest.TestCase):
         self.assertEqual(1, result.returncode, result.stdout + result.stderr)
         self.assertIn("or build this tree with --local", result.stderr)
         self.assertFalse(self.log.exists())
+        self.assertEqual([], self.modal_entries())
         self.assertFalse((self.tree / ".local/shield-builds.tsv").exists())
 
-    def test_a_modal_build_is_checked_and_logged_with_its_app(self):
-        self.edit_modal(lambda s: s["artifact"].update(stamp=self.fake()["artifact"]["stamp"]))
-        result = self.install_script("--modal")
+    def test_the_default_build_runs_on_modal_and_is_logged_with_its_app(self):
+        result = self.install_script()
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertFalse((self.tree / "gradlew-ran").exists())
         (app_id,) = self.modal_fake()["apps"]
@@ -1141,11 +1142,11 @@ class InstallScriptTest(CloudTree, unittest.TestCase):
         self.assertIn(f"libavcodec.a sha256 {self.pin['libs']['arm64-v8a/libavcodec.a']}", result.stdout)
         self.assertFalse(self.log.exists(), "a Modal build calls no gh")
 
-    def test_github_passes_the_host_on(self):
-        result = self.install_script("--github")
+    def test_modal_passes_the_host_on(self):
+        result = self.install_script("--modal")
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-        self.assertEqual(1, len(self.commands("workflow", "run")))
-        self.assertEqual([], self.modal_entries())
+        self.assertEqual(1, len(self.modal_calls("run")))
+        self.assertFalse(self.log.exists(), "a Modal build calls no gh")
 
     def test_conflicting_build_places_exit_2_before_anything_runs(self):
         for flags in (("--local", "--modal"), ("--modal", "--github"), ("--github", "--local"), ("--modal", "--local")):

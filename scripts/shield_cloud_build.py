@@ -3,8 +3,8 @@
     python3 -I scripts/shield_cloud_build.py build --variant Debug|Benchmark --suffix .shield [--debuggable]
         --version-code 1580 --version-name 1.1.0-nt.10.shield [--rebuild] [--host modal|github]
 
---host github (the default) dispatches the workflow of tinof/NuvioTV-Builds; --host modal starts the
-function of scripts/cloud-build/modal_build.py in the private Modal workspace (profile tinof).
+--host modal (the default) starts the function of scripts/cloud-build/modal_build.py in the private Modal
+workspace (profile tinof); --host github dispatches the workflow of tinof/NuvioTV-Builds.
 scripts/shield_build_install.sh runs this in its cloud mode, then gives the downloaded APK the checks and
 the install a local build gets. Progress goes to stderr. On success stdout holds key=value lines: commit,
 run_id, run_url, apk, stamp, ffmpeg (paths relative to the repository root). On Modal the run id is the
@@ -1124,8 +1124,8 @@ def main(argv=None):
     build.add_argument("--version-name", required=True)
     build.add_argument("--rebuild", action="store_true",
                        help="dispatch anew instead of reusing a download or a finished run (a running one is still attached)")
-    build.add_argument("--host", choices=("modal", "github"), default="github",
-                       help="where to build: Modal or the build repo's GitHub runner (default github)")
+    build.add_argument("--host", choices=("modal", "github"), default="modal",
+                       help="where to build: Modal or the build repo's GitHub runner (default modal)")
     args = parser.parse_args(argv)
     os.chdir(ROOT)
     try:
