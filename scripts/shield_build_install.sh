@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 # Build the full debug (or benchmark) APK and, optionally, install it on the Shield over adb with
-# `install -r` and check the installed hash. By default the build runs in the cloud: the private repo
-# tinof/NuvioTV-Builds builds HEAD, and scripts/shield_cloud_build.py downloads and verifies the APK
-# (scripts/cloud-build/README.md). --local builds this tree on the Mac with upstream's toolchain (JDK 17);
-# libnuvio_rpu.so is built first by scripts/build_rpu_builder.sh when cargo-ndk is installed.
+# `install -r` and check the installed hash. By default the build runs in the cloud: Modal builds HEAD in
+# the private workspace, and scripts/shield_cloud_build.py downloads and verifies the APK
+# (scripts/cloud-build/README.md). --github builds it in the private repo tinof/NuvioTV-Builds instead.
+# --local builds this tree on the Mac with upstream's toolchain (JDK 17); libnuvio_rpu.so is built first
+# by scripts/build_rpu_builder.sh when cargo-ndk is installed.
 #
 #   scripts/shield_build_install.sh [--local | --modal | --github] [--suffix .shield] [--benchmark]
 #                                   [--debuggable] [--install] [--rebuild] [--allow-empty-config]
 #
 # - --local       build here with Gradle: the way to build a dirty tree or a commit that is not on origin.
-# - --modal       build in the cloud on Modal (scripts/cloud-build/modal_build.py: 8 CPUs, 24 GiB).
-# - --github      build in the cloud on the build repo's GitHub runner; the cloud default without a flag.
+# - --modal       build in the cloud on Modal (scripts/cloud-build/modal_build.py: 8 CPUs, 24 GiB); the
+#                 default without a flag.
+# - --github      build in the cloud on the build repo's GitHub runner, when Modal fails or is down.
 #                 Only one of --local, --modal and --github.
 # - --suffix      applicationId suffix (default .shield, the same package CI builds).
 # - --benchmark   build :app:assembleFullBenchmark (release-like, for UI timings) instead of debug.
@@ -23,7 +25,7 @@
 #                 local.properties (compile check only: the app cannot log in).
 #
 # Cloud: the tree must be clean, untracked files included, and HEAD on an origin branch. A debug build
-# takes about 30 minutes; NUVIO_CLOUD_WAIT_MIN (default 100) bounds the wait. Exit 75 means the wait
+# takes about 20 minutes on Modal and 30 on GitHub; NUVIO_CLOUD_WAIT_MIN (default 100) bounds the wait. Exit 75 means the wait
 # ended while the run was still going: nothing is cancelled, so run the same command again to attach to
 # it. The cloud signs with the CI debug key, which must be the Mac's (apksigner and keytool need a JVM).
 #
@@ -74,7 +76,7 @@ while [ $# -gt 0 ]; do
     --install) install=true; shift ;;
     --rebuild) rebuild=true; shift ;;
     --allow-empty-config) allow_empty_config=true; shift ;;
-    -h|--help) sed -n '2,49p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,51p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
