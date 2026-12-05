@@ -90,6 +90,7 @@ Newest first. One line per step. The full text is in [`docs/ROADMAP_LOG.md`](doc
 
 | Date | Step | Items | Where |
 |------|------|-------|-------|
+| 2026-12-05 | U1.23 closed: the Shield APK builds on Modal by default, about 16 min for a debug build; `--github` keeps the build repo as the fallback. | U1 | [log](docs/ROADMAP_LOG.md), PR #114 |
 | 2026-12-04 | U1.18 closed: the fork's 453 commits are 36 commits by feature with the same tree; both protected features keep their lines, and the old history is under the tag `fold/2026-12-04/old-perf`. | U1 | [log](docs/ROADMAP_LOG.md), PR #111 |
 | 2026-12-03 | U1.5: rebased onto upstream 1.2.0-arc.4 (official 1.2.0-beta.4), 646 commits behind; both protected features verified line by line and checked on the Shield; two flaky upstream tests fixed; the Nvidia keeps for the switch-back and trailers landed in PR #108. | U1 | [log](docs/ROADMAP_LOG.md), PR #109 |
 | 2026-11-29 | DV4.13 closed: the player setting "HDR10 from a manifest", off by default, turns HDR10 manifests on and survives a reboot; the debug switch still wins when set. | DV4 | [log](docs/ROADMAP_LOG.md), PR #106 |
@@ -768,13 +769,6 @@ the mode restore on every new player and HDR10 as Dolby Vision from a manifest a
   build) and throttles any local compile (`--priority low --max-workers=2`, Kotlin in process), as the owner set
   on 2026-12-02. A skill change, in its own PR. Gate: the script tests, and the next sync's entry shows no local
   test run.
-- [U1.23][device] Build the Shield APK on Modal by default (8 cores, 24 GiB, region `eu`, the secrets in a
-  Modal Secret) and keep the GitHub build repo as `--github`. Plan approved by the owner on 2026-12-03. The
-  spike, the recipe's host mode, the Modal app and setup, and the driver (`--modal`) landed in PR #113; the
-  Secret and the Volume are set up, and two Modal builds passed verification, one after a re-attach (log).
-  Open: the default flip and its doc lines on their own branch (plan B4); the download cache only if
-  measured worth it. Gate: a `--modal` build installs on
-  the Shield, and the default command installs.
 
 ## Docs
 
