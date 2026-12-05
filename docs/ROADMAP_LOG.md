@@ -10,6 +10,29 @@ from the second. Line numbers are as of commit 8db45982c.
 From 2026-10-16, roadmap steps carry stable IDs (`<item>.<n>`, for example `R2.1`), and entries from then
 on name the step ID and the PR.
 
+## 2026-12-05: U1.23 Build the Shield APK on Modal by default (PR #114)
+
+- [U1.23][device] Build the Shield APK on Modal by default (8 cores, 24 GiB, region `eu`, the secrets in a
+  Modal Secret) and keep the GitHub build repo as `--github`. Plan approved by the owner on 2026-12-03. The
+  spike, the recipe's host mode, the Modal app and setup, and the driver (`--modal`) landed in PR #113; the
+  Secret and the Volume are set up, and two Modal builds passed verification, one after a re-attach (log).
+  Open: the default flip and its doc lines on their own branch (plan B4); the download cache only if
+  measured worth it. Gate: a `--modal` build installs on
+  the Shield, and the default command installs.
+
+- **Change (plan B4):** `scripts/shield_cloud_build.py` defaults `--host` to `modal`, and
+  `scripts/shield_build_install.sh` builds on Modal without a flag; `--github` keeps the build repo.
+  Records written before states carried a host still read as GitHub builds. The cloud-build README
+  gained the Modal setup, flow and limits; the contract, the roadmap and the native READMEs name both hosts.
+- **Evidence:** the script suites (220 tests) and `ShieldBuildScriptTest` (26) pass. Device session
+  `~/shield-snapshots/20261205-1055-u1-23-modal-default`: `--modal` built 838af41e7 as Modal app
+  `ap-3j4gvDQl1LxNJi9vmcmsHf` (Gradle 15 min, total 16 min) and verified it; `--modal --install` and the
+  flagless `--install` installed it (hash c4f34a4a… on the Shield), the second through the Modal state of
+  the same HEAD, and the `new-build` probe passed. Restore: no drift; the display mode differed only
+  because the snapshot was taken during playback.
+- **Resolution:** Modal is the default build host. B5 (a download cache) stays deferred until builds show
+  download time or JitPack failures worth it.
+
 ## 2026-12-04: U1.23 Modal builder, first part landed (PR #113)
 
 The step stays open for the default flip and the Shield installs. Plan:
