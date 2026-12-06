@@ -58,6 +58,7 @@ internal fun PlaybackVideoSection(
     settings: PlayerSettings,
     transparentLetterbox: Boolean,
     zeroDoviLevel5: Boolean,
+    dvCmV40Upgrade: com.nuvio.tv.data.local.DvCmV40UpgradeSettings,
     onUpdate: PlaybackSettingsUpdate,
     onOpenDialog: (PlaybackDialog) -> Unit
 ) {
@@ -190,6 +191,7 @@ internal fun PlaybackVideoSection(
             onToggle = { onUpdate { setZeroDoviLevel5(!zeroDoviLevel5) } },
             enabled = enabled
         )
+        DvCmV40UpgradeRows(dvCmV40Upgrade, enabled, onUpdate)
         SettingsToggleRow(
             title = stringResource(R.string.audio_strip_hdr10plus_title),
             subtitle = stringResource(R.string.audio_strip_hdr10plus_sub),

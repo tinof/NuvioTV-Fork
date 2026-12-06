@@ -1067,6 +1067,14 @@
     <string name="audio_dv5_to_dv81_sub">Rewrites Profile 5 metadata as Profile 8.1. Only for devices without a native DV5 decoder. Colours can be wrong.</string>
     <string name="audio_zero_dovi_l5_title">Ignore Dolby Vision letterbox metadata (L5)</string>
     <string name="audio_zero_dovi_l5_sub">Zeroes out Dolby Vision L5 active-area offsets during playback. Fixes darker or translucent bands along letterbox edges on files with broken L5 metadata.</string>
+    <string name="playback_dv_cm40_title">Upgrade Dolby Vision CM v2.9 to CM v4.0</string>
+    <string name="playback_dv_cm40_sub">Experimental. Adds CM v4.0 metadata to Dolby Vision MKV video that carries only CM v2.9, so the TV uses its CM v4.0 mapping. In that mode the TV ignores the title\'s CM v2.9 trims (L2). Video that already has CM v4.0 is not changed. Turn it off if the picture looks wrong.</string>
+    <string name="playback_dv_cm40_l9_title">CM v4.0: source primaries from the stream (L9)</string>
+    <string name="playback_dv_cm40_l9_sub">Reads the mastering display from the video. Off, or when the video does not state it: P3-D65, the safe default.</string>
+    <string name="playback_dv_cm40_l8_saturation_title">CM v4.0: saturation trims from L2 (L8)</string>
+    <string name="playback_dv_cm40_l8_saturation_sub">Copies the chroma weight and saturation gain of the 100-nit CM v2.9 trim. Off: no saturation trim.</string>
+    <string name="playback_dv_cm40_l8_luminance_title">CM v4.0: brightness trims from L2 (L8)</string>
+    <string name="playback_dv_cm40_l8_luminance_sub">Copies slope, offset and power of the 100-nit CM v2.9 trim. These were made for the CM v2.9 curve and can look wrong under CM v4.0. Off: no brightness trim.</string>
     <string name="playback_convert_hdr_to_dv_title">Convert HLG and HDR10+ to Dolby Vision</string>
     <string name="playback_dv_manifest_title">Scene metadata from a manifest folder</string>
     <string name="playback_dv_manifest_sub">Converted HLG takes its per-scene brightness from a playback manifest in the folder below, made ahead of time on a PC. Without a manifest the title plays with fixed metadata.</string>

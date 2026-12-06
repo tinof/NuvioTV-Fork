@@ -7,10 +7,11 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 
 use jni::objects::{JByteArray, JClass, JIntArray, JLongArray, JObject};
-use jni::sys::{jboolean, jdouble, jint, jintArray, jlong, jobjectArray, jstring};
+use jni::sys::{jboolean, jbyteArray, jdouble, jint, jintArray, jlong, jobjectArray, jstring};
 use jni::JNIEnv;
 
 use crate::api::{self, WrapperError, HANDLES, OK, PANIC};
+use crate::cm_upgrade;
 use crate::manifest::{self, DIGEST_BYTES, MAX_MANIFEST_BYTES, VERDICT_LEN};
 
 /// `body`'s value, or `on_panic` when it panics. The panic hook still runs (its message goes to
@@ -465,6 +466,44 @@ pub extern "system" fn Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeMatche
     handle: jlong,
 ) -> jint {
     guard(PANIC, || code(manifest::reset(&HANDLES, handle)))
+}
+
+/// `nativeUpgradeCmV40`: the RPU NAL in `nal[offset..offset + length]` with the CM v4.0 extension
+/// (`cm_upgrade.rs`), as a new array. Null with `codeOut[0]` 0 when the RPU stays as it is, null
+/// with the code when the call failed.
+#[no_mangle]
+pub extern "system" fn Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeUpgradeCmV40<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    nal: JByteArray<'local>,
+    offset: jint,
+    length: jint,
+    source_primaries: jint,
+    l8_from_l2: jint,
+    code_out: JIntArray<'local>,
+) -> jbyteArray {
+    let result = guard(Err(PANIC), || {
+        (|| {
+            let bytes = read_region(&mut env, &nal, offset, length)?;
+            match cm_upgrade::upgrade_cm_v40(&bytes, source_primaries, l8_from_l2)? {
+                Some(upgraded) => {
+                    let array = env.byte_array_from_slice(&upgraded);
+                    Ok(checked(&mut env, array)?.into_raw())
+                }
+                None => Ok(ptr::null_mut()),
+            }
+        })()
+        .map_err(|error: WrapperError| error.code())
+    });
+    let (array, code) = match result {
+        Ok(array) => (array, OK),
+        Err(code) => (ptr::null_mut(), code),
+    };
+    // Without a usable codeOut, Kotlin still sees the array or null.
+    guard((), || {
+        let _ = write_ints(&mut env, &code_out, &[code]);
+    });
+    array
 }
 
 #[cfg(test)]

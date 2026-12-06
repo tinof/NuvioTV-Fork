@@ -81,6 +81,9 @@ fun PlaybackSettingsContent(
     val transparentLetterbox by viewModel.transparentLetterbox.collectAsStateWithLifecycle(initialValue = false)
     val remoteButtons by viewModel.remoteButtons.collectAsStateWithLifecycle(initialValue = RemoteButtonMap.DEFAULT)
     val zeroDoviLevel5 by viewModel.zeroDoviLevel5.collectAsStateWithLifecycle(initialValue = false)
+    val dvCmV40Upgrade by viewModel.dvCmV40Upgrade.collectAsStateWithLifecycle(
+        initialValue = com.nuvio.tv.data.local.DvCmV40UpgradeSettings()
+    )
     val releaseDecoderOnBackground by viewModel.releaseDecoderOnBackground.collectAsStateWithLifecycle(initialValue = false)
     val torrentSettings by viewModel.torrentSettingsFlow.collectAsStateWithLifecycle(initialValue = TorrentSettingsData())
     val torrentCacheState by viewModel.torrentCacheState.collectAsStateWithLifecycle()
@@ -171,6 +174,7 @@ fun PlaybackSettingsContent(
                 transparentLetterbox = transparentLetterbox,
                 remoteButtons = remoteButtons,
                 zeroDoviLevel5 = zeroDoviLevel5,
+                dvCmV40Upgrade = dvCmV40Upgrade,
                 releaseDecoderOnBackground = releaseDecoderOnBackground,
                 onUpdate = onUpdate,
                 onOpenDialog = { openDialog = it },

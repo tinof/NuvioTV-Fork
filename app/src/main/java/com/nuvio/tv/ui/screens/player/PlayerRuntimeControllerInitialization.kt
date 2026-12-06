@@ -1798,6 +1798,13 @@ internal fun PlayerRuntimeController.initializePlayer(
             if (zeroDoviLevel5) {
                 Log.i(PlayerRuntimeController.TAG, "DV_L5_ZERO: enabled — will zero non-zero DV Level 5 offsets")
             }
+            // Dolby Vision CM v2.9 to CM v4.0 (Matroska): needs libnuvio_rpu.so; the strip mode removes the RPUs.
+            val dvCmV40Upgrade = deviceLocalPlayerPreferences.dvCmV40Upgrade.first().takeIf {
+                it.enabled && !stripDvRpuEnabled && DoviRpuBuilder.isAvailable()
+            }
+            if (dvCmV40Upgrade != null) {
+                Log.i(PlayerRuntimeController.TAG, "DV_CM40: enabled, $dvCmV40Upgrade")
+            }
 
             // The factory is always used. When no DV
             // feature is active it wraps with an inactive config - only the
@@ -1831,6 +1838,13 @@ internal fun PlayerRuntimeController.initializePlayer(
                             savedUrl = playerSettings.dvManifestUrl,
                             savedHdr10 = playerSettings.dvManifestHdr10,
                         ) { PlayerPlaybackNetworking.createDataSourceFactory(context, headers) },
+                        cmV40Upgrade = dvCmV40Upgrade?.takeIf { rewritesAllowed }?.let {
+                            com.nuvio.tv.core.player.DvCmV40Upgrade.Options(
+                                sourcePrimaries = it.sourcePrimaries,
+                                saturationTrims = it.saturationTrims,
+                                luminanceTrims = it.luminanceTrims,
+                            )
+                        },
                         autoSyncObservesText = autoSyncObservesText,
                         zeroDoviLevel5 = rewritesAllowed && zeroDoviLevel5
                     ).let { MkvFrameTimingExtractorsFactory(it, startMkvFrameTiming()) }
