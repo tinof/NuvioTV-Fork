@@ -83,6 +83,8 @@ Steps that need a decision or a reading from the owner. Other steps of the same 
 - **Hot-Stop session (R2.4).** The owner must be able to power-cycle the Shield during the session.
 - **Default after measuring (R2.4).** Whether Frame Rate Matching "On - start only" (`START`, which keeps
   the content frame rate after playback) replaces "On - start and stop" as the Nvidia default.
+- **CM v4.0 readings (DV8.2).** The owner's A/B on the C9 decides whether the upgrade and each of its
+  level switches stay on by default.
 
 ## Progress log
 
@@ -1140,6 +1142,25 @@ stays off. Every device session follows [M2](#m2-device-safety-protocol).
   it on by default needs FEL_PLAN gate 6. Gate: extractor unit tests with manifest fixtures: every AU
   carries the manifest's RPU, RPU lengths vary per AU, and a different encode of the same title is
   rejected. Needs: DV4.1, DV4.4, DV7.7.
+
+#### DV8: CM v4.0 for CM v2.9 titles
+
+- **Status:** Open. Asked for by the owner on 2026-12-06 as an experiment, after two releases of one
+  title with bit-identical video looked different on the C9: the one with CM v4.0 metadata (L3, L8, L9,
+  L11, L254) and the one with only CM v2.9. A CM v2.9 stream cannot give back the lost L3 and L8, so the
+  upgraded title is not expected to equal the CM v4.0 release.
+- [DV8.1][desk] RPUs with only CM v2.9 metadata gain the CM v4.0 extension during playback, in Matroska:
+  L254, a neutral L3, L9, L11 "cinema" and optionally an L8 (`native/rpu_builder/src/cm_upgrade.rs`,
+  `DvCmV40Upgrade.kt`). On by default, device-local, with one switch per level the stream can fill: L9
+  from the mastering display SEI (on), L8 saturation trims from the 100-nit L2 (on), L8 brightness trims
+  from it (off). Kept as read: RPUs with CM v4.0, unconverted Profile 7, MP4, TS and AV1. Gate: Rust
+  tests on built RPUs (every CM v2.9 block kept, the levels added, the codes) and through JNI; unit tests
+  for the L9 choice, the transformer's in-band, BlockAdditional and L5-rewrite paths, and the settings.
+- [DV8.2][device][owner][new-build] The owner's A/B on the C9 with the CM v2.9 release of the compared
+  title: the upgrade off, on with the defaults, and with each level switch changed, against the CM v4.0
+  release. Gate: the `DV_CM40` logcat lines for each run, the RPU dump read by `dovi_tool info` as CM
+  v4.0 with the expected levels, and the owner's readings in the log; the readings decide each default.
+  Needs: DV8.1.
 
 #### Owner decisions
 
