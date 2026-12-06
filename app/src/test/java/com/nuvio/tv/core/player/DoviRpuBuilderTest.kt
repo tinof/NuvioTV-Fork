@@ -94,6 +94,7 @@ class DoviRpuBuilderTest {
             20 to Code.BAD_ARGUMENT,
             21 to Code.UNKNOWN_HANDLE,
             22 to Code.JNI_FAILURE,
+            23 to Code.RPU_REWRITE,
             99 to Code.PANIC
         )
         for ((value, code) in native) {
@@ -101,7 +102,7 @@ class DoviRpuBuilderTest {
             assertEquals(value, code.value)
         }
         // The Kotlin-only codes never come from a number, nor do numbers the library lacks.
-        for (value in listOf(-1, -2, 9, 19, 23, 98, 100, Int.MIN_VALUE)) {
+        for (value in listOf(-1, -2, 9, 19, 24, 98, 100, Int.MIN_VALUE)) {
             assertEquals("$value", Code.UNKNOWN, Code.fromNative(value))
         }
         assertEquals(native.size + 2, Code.entries.size)

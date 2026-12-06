@@ -59,6 +59,7 @@ internal fun PlaybackVideoSection(
     settings: PlayerSettings,
     transparentLetterbox: Boolean,
     zeroDoviLevel5: Boolean,
+    dvCmV40Upgrade: com.nuvio.tv.data.local.DvCmV40UpgradeSettings,
     onUpdate: PlaybackSettingsUpdate,
     onOpenDialog: (PlaybackDialog) -> Unit
 ) {
@@ -121,6 +122,7 @@ internal fun PlaybackVideoSection(
             )
             DvManifestRows(settings, dvManifestRowsEnabled(enabled, stripMode, settings.convertHdrToDolbyVision), onUpdate, onOpenDialog)
         }
+        DvCmV40UpgradeRows(dvCmV40Upgrade, enabled, onUpdate)
     }
     SettingsFoldRow(SettingsFold.MORE_VIDEO, changed = videoExtrasChanged(settings, transparentLetterbox)) {
         SettingsToggleRow(

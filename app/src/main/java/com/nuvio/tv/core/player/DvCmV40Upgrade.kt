@@ -1,0 +1,121 @@
+package com.nuvio.tv.core.player
+
+import com.nuvio.tv.core.player.DoviRpuBuilder.Outcome
+
+/**
+ * Dolby Vision CM v2.9 → CM v4.0 for the RPUs a track already carries: each RPU without CM v4.0
+ * metadata gets L254, a neutral L3, L9, L11 and optionally an L8, through `libnuvio_rpu.so`
+ * (`native/rpu_builder/src/cm_upgrade.rs`). An RPU that already carries CM v4.0 stays as it is, and
+ * so does one the library cannot read.
+ *
+ * What the stream can and cannot give:
+ *  - L9 (source primaries): the mastering display SEI of the track's first AU, when
+ *    [Options.sourcePrimaries] is on and the SEI names P3-D65, BT.709 or BT.2020; else P3-D65.
+ *  - L8 (trims): a display in CM v4.0 mode ignores L2, so [Options.saturationTrims] and
+ *    [Options.luminanceTrims] copy the 100-nit L2 into an L8. On the one title compared with its
+ *    own CM v4.0 release (2026-12-06) the saturation pair was equal in L2 and L8 and the luminance
+ *    trims were not, which is why only the first is on by default.
+ *  - L3 (the colorist's L1 offsets) and L11 beyond "cinema" are not in a CM v2.9 stream; they stay
+ *    at `dovi_tool`'s safe defaults.
+ *
+ * One instance per extractor, called on its loading thread.
+ */
+internal class DvCmV40Upgrade(
+    private val options: Options = Options(),
+    private val native: Native = Native(DoviRpuBuilder::upgradeCmV40),
+    private val log: (String) -> Unit = { android.util.Log.i(TAG, it) },
+) {
+    data class Options(
+        val sourcePrimaries: Boolean = true,
+        val saturationTrims: Boolean = true,
+        val luminanceTrims: Boolean = false,
+    ) {
+        /** `l8FromL2` of [DoviRpuBuilder.upgradeCmV40]. */
+        val l8FromL2: Int
+            get() = (if (saturationTrims) DoviRpuBuilder.L8_FROM_L2_SATURATION else 0) or
+                (if (luminanceTrims) DoviRpuBuilder.L8_FROM_L2_LUMINANCE else 0)
+    }
+
+    /** [DoviRpuBuilder.upgradeCmV40], replaceable in JVM tests, which have no library. */
+    fun interface Native {
+        fun upgrade(
+            nal: ByteArray,
+            offset: Int,
+            length: Int,
+            sourcePrimaries: Int,
+            l8FromL2: Int
+        ): Outcome<ByteArray?>
+    }
+
+    // L9's index once decided; it then holds for the whole stream, so L9 never changes mid-title.
+    private var primaries: Int? = null
+    private var primariesFromSei = false
+    private var upgradeLogged = false
+    private var keepLogged = false
+    private var failureLogged = false
+
+    /**
+     * Decides L9 from the first access unit the extractor delivers, a keyframe with its SEI at a
+     * start and after a seek. Later access units do not change it.
+     */
+    fun onAccessUnit(sample: ByteArray, sampleLength: Int, nalUnitLengthFieldLength: Int) {
+        if (primaries != null) return
+        val fromSei = if (options.sourcePrimaries) {
+            val sei = HevcInitNals.readAuPrefix(sample, sampleLength, sampleLength, nalUnitLengthFieldLength).seiStatic
+            Hdr10PlusDvRpuSource.gamutOf(sei?.masteringPrimaries)
+        } else {
+            null
+        }
+        primariesFromSei = fromSei != null
+        primaries = fromSei ?: DoviRpuBuilder.PRIMARIES_SAFE_DEFAULT
+    }
+
+    /**
+     * The RPU NAL in [nal] with CM v4.0 metadata, or null when it stays as it is. An RPU that
+     * arrives before any access unit (a Matroska BlockAdditional) fixes L9 at the safe default.
+     */
+    fun upgrade(nal: ByteArray, offset: Int, length: Int): ByteArray? {
+        val index = primaries ?: DoviRpuBuilder.PRIMARIES_SAFE_DEFAULT.also { primaries = it }
+        return when (val outcome = native.upgrade(nal, offset, length, index, options.l8FromL2)) {
+            is Outcome.Ok -> {
+                val upgraded = outcome.value
+                if (upgraded != null && !upgradeLogged) {
+                    upgradeLogged = true
+                    log("DV_CM40: CM v2.9 RPUs get CM v4.0 metadata (${describe(index)})")
+                } else if (upgraded == null && !keepLogged) {
+                    keepLogged = true
+                    log("DV_CM40: an RPU stays as it is (it carries CM v4.0 already, or no display management data)")
+                }
+                upgraded
+            }
+            is Outcome.Failed -> {
+                if (!failureLogged) {
+                    failureLogged = true
+                    log("DV_CM40: an RPU stays as it is, the library answered ${outcome.code}")
+                }
+                null
+            }
+        }
+    }
+
+    private fun describe(index: Int): String {
+        val l9 = when (index) {
+            DoviRpuBuilder.PRIMARIES_P3_D65 -> "P3-D65"
+            DoviRpuBuilder.PRIMARIES_BT709 -> "BT.709"
+            DoviRpuBuilder.PRIMARIES_BT2020 -> "BT.2020"
+            else -> "P3-D65"
+        }
+        val l9Source = if (primariesFromSei) "the stream's mastering display" else "the safe default"
+        val l8 = when {
+            options.saturationTrims && options.luminanceTrims -> "saturation and luminance trims of the 100-nit L2"
+            options.saturationTrims -> "saturation trims of the 100-nit L2"
+            options.luminanceTrims -> "luminance trims of the 100-nit L2"
+            else -> "none"
+        }
+        return "L9 $l9 from $l9Source, L8 $l8, L3 neutral, L11 cinema"
+    }
+
+    private companion object {
+        const val TAG = "DvCmV40Upgrade"
+    }
+}

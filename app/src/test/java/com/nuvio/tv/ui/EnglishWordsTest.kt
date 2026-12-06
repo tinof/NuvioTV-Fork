@@ -36,6 +36,8 @@ class EnglishWordsTest {
         "p2p_consent_title",
         "p2p_download_subtitle",
         "playback_cache_vod_sub",
+        // Fork: the bitstream that carries the mastering display.
+        "playback_dv_cm40_l9_title",
         "playback_net_custom_sub",
         "player_error_card_proxy_mpv",
         "player_error_card_proxy_rejected",
