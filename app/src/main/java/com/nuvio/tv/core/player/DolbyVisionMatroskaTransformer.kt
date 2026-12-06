@@ -54,6 +54,10 @@ internal fun defaultRpuSource(
  * RPUs change per scene; [onRelease] frees their native builder. DV3.4:
  * [updateDolbyVisionConversion] replaces a track's RPU source when its first AU
  * adds static metadata.
+ *
+ * With [cmV40Upgrade], an RPU a Dolby Vision track already carries (kept as read, or
+ * just converted from Profile 7) gains the CM v4.0 extension when it has only CM v2.9
+ * metadata. Unconverted Profile 7 and stripped RPUs are not touched.
  */
 @UnstableApi
 internal class DolbyVisionMatroskaTransformer(
@@ -64,6 +68,8 @@ internal class DolbyVisionMatroskaTransformer(
     private val zeroDoviLevel5: Boolean = false,
     private val zeroLevel5Rpu: (sample: ByteArray, offset: Int, len: Int) -> Int = DoviBridge::zeroDoviLevel5NonAllocating,
     private val rpuOutputBuffer: () -> ByteArray = { DoviBridge.rpuOutBuffer },
+    // CM v2.9 RPUs gain the CM v4.0 extension; null is off.
+    private val cmV40Upgrade: DvCmV40Upgrade? = null,
     // DV2.7: the RPUs of tracks converted from HDR10 or HLG, and the scene-refresh debug switch.
     // DV3.2: the HLG composer comes from debug.nuvio.dv_hlg_canary, read once per extractor.
     // DV3.1: 8.1 from HDR10+, off with debug.nuvio.dv_hdr10plus 0 (then the first AU is not scanned).
@@ -181,7 +187,7 @@ internal class DolbyVisionMatroskaTransformer(
         if (stripRpuOnly) return ByteArray(0)
         val profile = resolveProfile(null, dolbyVisionConfigBytes)
         if (!config.shouldConvert(profile)) {
-            return if (zeroDoviLevel5 && profile != 7) zeroRpuLevel5Nal(blockAdditionalData) else null
+            return if (rewritesRpus && profile != 7) rewriteRpuNal(blockAdditionalData) else null
         }
         // Fail fast: a stream that is failing every frame stops burning two
         // libdovi calls per frame for nothing.
@@ -349,8 +355,8 @@ internal class DolbyVisionMatroskaTransformer(
         val isDv = isHevcDolbyVision(codecs, dolbyVisionConfigBytes)
         if (stripRpuOnly) return isDv
         val profile = resolveProfile(codecs, dolbyVisionConfigBytes)
-        // Unconverted Profile 7 (the AM9's native FEL path) keeps its RPUs untouched until zeroing is tried on it.
-        if (zeroDoviLevel5 && isDv && profile != 7) return true
+        // Unconverted Profile 7 (the AM9's native FEL path) keeps its RPUs untouched until a rewrite is tried on it.
+        if (rewritesRpus && isDv && profile != 7) return true
         return config.shouldConvert(profile)
     }
 
@@ -430,11 +436,12 @@ internal class DolbyVisionMatroskaTransformer(
 
         probeRpuMetadata(sample, sampleLength, nalUnitLengthFieldLength)
         sampleLiveDm(sample, sampleLength, nalUnitLengthFieldLength)
+        cmV40Upgrade?.onAccessUnit(sample, sampleLength, nalUnitLengthFieldLength)
 
         if (stripRpuOnly) {
             if (profile == 5) {
                 if (!shouldStripDv5Rpu(sample, sampleLength, nalUnitLengthFieldLength)) {
-                    if (zeroDoviLevel5 && zeroLevel5InMp4HevcSampleInto(sample, sampleLength, nalUnitLengthFieldLength)) {
+                    if (rewritesRpus && rewriteRpusInMp4HevcSampleInto(sample, sampleLength, nalUnitLengthFieldLength)) {
                         val sanitized = finishScratch()
                         return stripHdr10PlusIfEnabled(sanitized, lastTransformedLength, nalUnitLengthFieldLength) ?: sanitized
                     }
@@ -458,7 +465,7 @@ internal class DolbyVisionMatroskaTransformer(
 
         val shouldConvertSample = config.shouldConvert(profile) && !(profile == 5 && !config.convertDv5Rpu)
         if (!shouldConvertSample) {
-            if (zeroDoviLevel5 && profile != 7 && zeroLevel5InMp4HevcSampleInto(sample, sampleLength, nalUnitLengthFieldLength)) {
+            if (rewritesRpus && profile != 7 && rewriteRpusInMp4HevcSampleInto(sample, sampleLength, nalUnitLengthFieldLength)) {
                 val sanitized = finishScratch()
                 return stripHdr10PlusIfEnabled(sanitized, lastTransformedLength, nalUnitLengthFieldLength) ?: sanitized
             }
@@ -609,7 +616,7 @@ internal class DolbyVisionMatroskaTransformer(
         )
         if (outLen > 0) {
             config.stats.recordConversionMode(primaryMode)
-            return DoviBridge.rpuOutBuffer.copyOfRange(0, outLen)
+            return convertedRpu(outLen)
         }
         if (config.allowMode2Fallback && primaryMode == 2) {
             val fallbackLen = DoviBridge.convertDv7RpuToDv81NonAllocating(
@@ -617,23 +624,59 @@ internal class DolbyVisionMatroskaTransformer(
             )
             if (fallbackLen > 0) {
                 config.stats.recordConversionMode(1)
-                return DoviBridge.rpuOutBuffer.copyOfRange(0, fallbackLen)
+                return convertedRpu(fallbackLen)
             }
         }
         return null
     }
 
-    private fun zeroRpuLevel5Nal(nal: ByteArray): ByteArray? {
-        val outLen = zeroLevel5Rpu(nal, 0, nal.size)
-        return if (outLen > 0) rpuOutputBuffer().copyOfRange(0, outLen) else null
+    /** The converted 8.1 RPU in the first [outLen] bytes of [DoviBridge.rpuOutBuffer], with CM v4.0 when that is on. */
+    private fun convertedRpu(outLen: Int): ByteArray =
+        cmV40Upgrade?.upgrade(DoviBridge.rpuOutBuffer, 0, outLen) ?: DoviBridge.rpuOutBuffer.copyOfRange(0, outLen)
+
+    // The rewrites of an RPU the track already carries: zeroed L5 offsets, then the CM v4.0 extension.
+    private val rewritesRpus = zeroDoviLevel5 || cmV40Upgrade != null
+    private var rewrittenRpu = ByteArray(0)
+
+    /**
+     * Applies the rewrites that are on to the RPU NAL of [nalSize] bytes at [offset]: the new
+     * length, with the NAL at the start of [rewrittenRpu], or 0 when the NAL stays as it is.
+     */
+    private fun rewriteRpu(sample: ByteArray, offset: Int, nalSize: Int): Int {
+        var data: ByteArray? = null
+        var length = nalSize
+        if (zeroDoviLevel5) {
+            val outLen = zeroLevel5Rpu(sample, offset, nalSize)
+            if (outLen > 0) {
+                data = rpuOutputBuffer()
+                length = outLen
+            }
+        }
+        val upgraded = if (data == null) {
+            cmV40Upgrade?.upgrade(sample, offset, nalSize)
+        } else {
+            cmV40Upgrade?.upgrade(data, 0, length)
+        }
+        if (upgraded != null) {
+            data = upgraded
+            length = upgraded.size
+        }
+        rewrittenRpu = data ?: return 0
+        return length
+    }
+
+    private fun rewriteRpuNal(nal: ByteArray): ByteArray? {
+        val outLen = rewriteRpu(nal, 0, nal.size)
+        return if (outLen > 0) rewrittenRpu.copyOfRange(0, outLen) else null
     }
 
     /**
-     * Rewrites only UNSPEC 62 RPU NALs that carry non-zero Dolby Vision Level 5 offsets,
-     * leaving all other NALs (including enhancement layer NALs on native DV7) untouched.
+     * Rewrites only UNSPEC 62 RPU NALs that [rewriteRpu] changes (non-zero Dolby Vision Level 5
+     * offsets, CM v2.9 without the CM v4.0 extension), leaving all other NALs (including
+     * enhancement layer NALs on native DV7) untouched.
      * Avoids copying into [scratch] unless at least one RPU NAL is actually modified.
      */
-    private fun zeroLevel5InMp4HevcSampleInto(
+    private fun rewriteRpusInMp4HevcSampleInto(
         sample: ByteArray,
         sampleLength: Int,
         nalUnitLengthFieldLength: Int
@@ -650,7 +693,7 @@ internal class DolbyVisionMatroskaTransformer(
             if (offset + nalSize > sampleLength) return false
             val nalType = if (nalSize >= 1) nalUnitTypeAt(sample, offset) else -1
             if (nalType == NAL_TYPE_UNSPEC62) {
-                val outLen = zeroLevel5Rpu(sample, offset, nalSize)
+                val outLen = rewriteRpu(sample, offset, nalSize)
                 if (outLen > 0) {
                     if (!changed) {
                         out.reset()
@@ -660,7 +703,7 @@ internal class DolbyVisionMatroskaTransformer(
                         changed = true
                     }
                     if (!writeLengthField(out, outLen, nalUnitLengthFieldLength)) return false
-                    out.write(rpuOutputBuffer(), 0, outLen)
+                    out.write(rewrittenRpu, 0, outLen)
                 } else if (changed) {
                     if (!writeLengthField(out, nalSize, nalUnitLengthFieldLength)) return false
                     out.write(sample, offset, nalSize)
@@ -720,8 +763,14 @@ internal class DolbyVisionMatroskaTransformer(
                     if (outLen > 0) {
                         changed = true
                         consecutiveRpuFailures = 0
-                        if (!writeLengthField(out, outLen, nalUnitLengthFieldLength)) return false
-                        out.write(DoviBridge.rpuOutBuffer, 0, outLen)
+                        val upgraded = cmV40Upgrade?.upgrade(DoviBridge.rpuOutBuffer, 0, outLen)
+                        if (upgraded != null) {
+                            if (!writeLengthField(out, upgraded.size, nalUnitLengthFieldLength)) return false
+                            out.write(upgraded, 0, upgraded.size)
+                        } else {
+                            if (!writeLengthField(out, outLen, nalUnitLengthFieldLength)) return false
+                            out.write(DoviBridge.rpuOutBuffer, 0, outLen)
+                        }
                     } else {
                         // Conversion failed: DROP the RPU rather than forwarding
                         // the original P7 RPU under dvhe.08 signalling.

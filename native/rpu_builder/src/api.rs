@@ -11,6 +11,7 @@
 //! | 20 | bad argument: null or wrong-length array, unknown enum value, value out of range for the field |
 //! | 21 | unknown handle: never created, or already released |
 //! | 22 | JNI failure: a Java array could not be allocated or accessed |
+//! | 23 | an RPU the stream delivered does not parse or cannot be written again (`cm_upgrade.rs`) |
 //! | 99 | panic, caught at the JNI boundary |
 
 use std::collections::HashMap;
@@ -37,6 +38,7 @@ pub const OK: i32 = 0;
 pub const BAD_ARGUMENT: i32 = 20;
 pub const UNKNOWN_HANDLE: i32 = 21;
 pub const JNI_FAILURE: i32 = 22;
+pub const RPU_REWRITE: i32 = 23;
 pub const PANIC: i32 = 99;
 
 /// Why a call failed. [`WrapperError::code`] is the number Kotlin sees; the details only show in
@@ -49,6 +51,8 @@ pub enum WrapperError {
     BadArgument(String),
     UnknownHandle(i64),
     Jni(String),
+    /// A delivered RPU does not parse, or does not write after the rewrite.
+    Rpu(String),
 }
 
 impl WrapperError {
@@ -58,6 +62,7 @@ impl WrapperError {
             WrapperError::BadArgument(_) => BAD_ARGUMENT,
             WrapperError::UnknownHandle(_) => UNKNOWN_HANDLE,
             WrapperError::Jni(_) => JNI_FAILURE,
+            WrapperError::Rpu(_) => RPU_REWRITE,
         }
     }
 }
@@ -677,9 +682,10 @@ mod tests {
             WrapperError::BadArgument(String::new()),
             WrapperError::UnknownHandle(7),
             WrapperError::Jni(String::new()),
+            WrapperError::Rpu(String::new()),
         ];
         let codes: Vec<i32> = errors.iter().map(WrapperError::code).collect();
-        assert_eq!(codes, [1, 7, 20, 21, 22]);
+        assert_eq!(codes, [1, 7, 20, 21, 22, 23]);
         assert_eq!((OK, PANIC), (0, 99));
     }
 

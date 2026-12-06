@@ -42,6 +42,32 @@ class DeviceLocalPlayerPreferencesTest {
         assertFalse(preferences.playerStatsHudActive.first())
         assertEquals(LetterboxRenderPolicy.defaultTransparentLetterbox(), preferences.transparentLetterbox.first())
         assertFalse(preferences.zeroDoviLevel5.first())
+        // CM v2.9 to CM v4.0 is on; of its levels only the brightness trims start off.
+        assertEquals(
+            DvCmV40UpgradeSettings(
+                enabled = true,
+                sourcePrimaries = true,
+                saturationTrims = true,
+                luminanceTrims = false
+            ),
+            preferences.dvCmV40Upgrade.first()
+        )
+    }
+
+    @Test
+    fun dvCmV40UpgradePersistsEachChoiceOnDevice() = runTest {
+        val changed = DvCmV40UpgradeSettings(
+            enabled = false,
+            sourcePrimaries = false,
+            saturationTrims = false,
+            luminanceTrims = true
+        )
+        preferences.setDvCmV40Upgrade(changed)
+        assertEquals(changed, preferences.dvCmV40Upgrade.first())
+
+        val oneBack = changed.copy(sourcePrimaries = true)
+        preferences.setDvCmV40Upgrade(oneBack)
+        assertEquals(oneBack, preferences.dvCmV40Upgrade.first())
     }
 
     @Test

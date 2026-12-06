@@ -52,6 +52,9 @@ internal class DolbyVisionExtractorsFactory(
     private val injectHdr10Sei: Boolean = false,
     // DV4.1: where converted HLG tracks look up their playback manifest; null without the switch.
     private val shotLists: ShotListManifests? = null,
+    // CM v2.9 RPUs gain the CM v4.0 extension, in Matroska only (the MP4 and TS path rewrites its
+    // samples in dovi_bridge); null is off.
+    private val cmV40Upgrade: DvCmV40Upgrade.Options? = null,
     autoSyncObservesText: Boolean = false,
     private val zeroDoviLevel5: Boolean = false
 ) : ExtractorsFactory {
@@ -97,6 +100,7 @@ internal class DolbyVisionExtractorsFactory(
                     stripHdr10PlusSei = stripHdr10PlusSei,
                     injectHdr10Sei = injectHdr10Sei,
                     zeroDoviLevel5 = zeroDoviLevel5,
+                    cmV40Upgrade = cmV40Upgrade?.let { DvCmV40Upgrade(it) },
                     shotList = shotListFor(uri),
                 )
             )

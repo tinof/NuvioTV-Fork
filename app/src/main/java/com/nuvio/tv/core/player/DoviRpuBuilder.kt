@@ -47,6 +47,8 @@ internal object DoviRpuBuilder {
         UNKNOWN_HANDLE(21),
         /** A Java array could not be allocated or accessed in the library. */
         JNI_FAILURE(22),
+        /** An RPU the stream delivered does not parse, or cannot be written again ([upgradeCmV40]). */
+        RPU_REWRITE(23),
         /** A panic, caught at the JNI boundary. */
         PANIC(99),
         /** Kotlin only: the library is not loaded, or the call into it threw. */
@@ -186,6 +188,15 @@ internal object DoviRpuBuilder {
     const val PRIMARIES_BT709 = 1
     const val PRIMARIES_BT2020 = 2
 
+    /** [upgradeCmV40]: L9 keeps `dovi_tool`'s safe default, P3-D65. */
+    const val PRIMARIES_SAFE_DEFAULT = -1
+
+    /** [upgradeCmV40]: L8 takes the 100-nit L2's chroma weight and saturation gain. */
+    const val L8_FROM_L2_SATURATION = 1
+
+    /** [upgradeCmV40]: L8 takes the 100-nit L2's slope, offset and power. */
+    const val L8_FROM_L2_LUMINANCE = 2
+
     /**
      * Both RPU NALs of one shot (the `0x7C01` header and the escaped payload, no start code),
      * written once: the scene-refresh variant for the shot's first AU, the other for the rest.
@@ -259,6 +270,35 @@ internal object DoviRpuBuilder {
             ?: return Outcome.Failed(Code.UNAVAILABLE)
         if (values.size != 3) return Outcome.Failed(Code.UNKNOWN)
         return Outcome.Ok(L1(values[0], values[1], values[2]))
+    }
+
+    /**
+     * The RPU NAL in [nal] (its `0x7C01` header first) with the CM v4.0 extension added: L254, a
+     * neutral L3, L9 with [sourcePrimaries] ([PRIMARIES_P3_D65]..[PRIMARIES_BT2020], or
+     * [PRIMARIES_SAFE_DEFAULT]), L11 cinema and, per [l8FromL2] ([L8_FROM_L2_SATURATION] |
+     * [L8_FROM_L2_LUMINANCE]), an L8 copied from the 100-nit L2. Every CM v2.9 block stays as read
+     * (`native/rpu_builder/src/cm_upgrade.rs`). `Ok(null)` when the RPU stays as it is: it already
+     * carries CM v4.0, or it has no display management data.
+     */
+    fun upgradeCmV40(
+        nal: ByteArray,
+        offset: Int,
+        length: Int,
+        sourcePrimaries: Int,
+        l8FromL2: Int
+    ): Outcome<ByteArray?> {
+        if (offset < 0 || length < 0 || offset > nal.size - length) return Outcome.Failed(Code.BAD_ARGUMENT)
+        if (!nativeLoaded) return Outcome.Failed(Code.UNAVAILABLE)
+        // Stays UNKNOWN if the library returns null without setting it.
+        val codeOut = intArrayOf(Code.UNKNOWN.value)
+        val upgraded = try {
+            nativeUpgradeCmV40(nal, offset, length, sourcePrimaries, l8FromL2, codeOut)
+        } catch (t: Throwable) {
+            Log.w(TAG, "nativeUpgradeCmV40 failed: ${t.message}")
+            return Outcome.Failed(Code.UNAVAILABLE)
+        }
+        if (upgraded != null) return Outcome.Ok(upgraded)
+        return if (codeOut[0] == Code.OK.value) Outcome.Ok(null) else Outcome.Failed(Code.fromNative(codeOut[0]))
     }
 
     /** One shot's RPUs: [l1] written with the builder's params, in both scene-refresh variants. */
@@ -649,4 +689,15 @@ internal object DoviRpuBuilder {
 
     @JvmStatic
     private external fun nativeMatcherReset(matcher: Long): Int
+
+    // The upgraded NAL; null with codeOut[0] 0 when the RPU stays as it is, else with the code.
+    @JvmStatic
+    private external fun nativeUpgradeCmV40(
+        nal: ByteArray,
+        offset: Int,
+        length: Int,
+        sourcePrimaries: Int,
+        l8FromL2: Int,
+        codeOut: IntArray
+    ): ByteArray?
 }

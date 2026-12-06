@@ -17,6 +17,9 @@ crate-type = ["cdylib"]
 # Pinned to an hdr-analyze commit on main; moving it is described in README.md. The rev's first
 # seven characters are also in the version string (src/api.rs, VERSION), which a test checks.
 dovi_rpu_builder = { git = "https://github.com/tinof/hdr-analyze", rev = "eb727a02c33f6ca251d460e9aec1ddaf52ab344d" }
+# The RPU parser and writer dovi_rpu_builder already links, for cm_upgrade.rs; the same
+# requirement, so Cargo keeps the one locked copy.
+dolby_vision = "3.4"
 jni = { version = "0.21", default-features = false }
 
 [features]

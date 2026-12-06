@@ -80,6 +80,7 @@ class PlaybackSettingsViewModel @Inject constructor(
         layout: com.nuvio.tv.data.local.PlayerControlLayout?) = playerSettingsDataStore.saveControlLayout(snapshot, layout)
     val transparentLetterbox: Flow<Boolean> = deviceLocalPlayerPreferences.transparentLetterbox
     val zeroDoviLevel5: Flow<Boolean> = deviceLocalPlayerPreferences.zeroDoviLevel5
+    val dvCmV40Upgrade: Flow<com.nuvio.tv.data.local.DvCmV40UpgradeSettings> = deviceLocalPlayerPreferences.dvCmV40Upgrade
     val releaseDecoderOnBackground: Flow<Boolean> = deviceLocalPlayerPreferences.releaseDecoderOnBackground
     val trailerSettings: Flow<TrailerSettings> = trailerSettingsDataStore.settings
     val torrentSettingsFlow: Flow<TorrentSettingsData> = torrentSettings.settings
@@ -418,6 +419,10 @@ class PlaybackSettingsViewModel @Inject constructor(
 
     suspend fun setZeroDoviLevel5(enabled: Boolean) {
         deviceLocalPlayerPreferences.setZeroDoviLevel5(enabled)
+    }
+
+    suspend fun setDvCmV40Upgrade(settings: com.nuvio.tv.data.local.DvCmV40UpgradeSettings) {
+        deviceLocalPlayerPreferences.setDvCmV40Upgrade(settings)
     }
 
     suspend fun setUseLibass(enabled: Boolean) {
