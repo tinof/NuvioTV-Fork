@@ -177,7 +177,7 @@ internal class Hdr10PlusDvRpuSource(
         }
 
         /** The L9 index of the gamut [primaries] name, or null when they name none. */
-        private fun gamutOf(primaries: FloatArray?): Int? {
+        internal fun gamutOf(primaries: FloatArray?): Int? {
             if (primaries == null || primaries.size < 6) return null
             return GAMUTS.firstOrNull { (_, gamut) ->
                 gamut.indices.all { abs(primaries[it] - gamut[it]) <= PRIMARIES_TOLERANCE }

@@ -4,6 +4,7 @@
 //! - `api`: the logic with no JNI types (arguments, the handle table, the codes); host-tested.
 //! - `manifest`: the playback manifest (DV4.6): parse, the source, track and composer checks,
 //!   the manifest's builder and the AU matcher, on the same handle table.
+//! - `cm_upgrade`: the CM v4.0 extension for a delivered CM v2.9 RPU.
 //! - `ffi`: the exported `Java_*` functions, each inside `catch_unwind`.
 //!
 //! A separate `cdylib`, not part of `libdovi_bridge.so`: the vendored `libdovi.a` carries its own
@@ -11,6 +12,7 @@
 //! `rust_eh_personality` (`docs/dv-conversion/DESIGN.md` 2.7).
 
 mod api;
+mod cm_upgrade;
 mod ffi;
 mod manifest;
 
