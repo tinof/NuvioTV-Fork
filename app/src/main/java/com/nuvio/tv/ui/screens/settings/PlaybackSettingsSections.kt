@@ -53,6 +53,7 @@ internal fun PlaybackSettingsSections(
     p2p: P2pSettingsUi,
     transparentLetterbox: Boolean,
     zeroDoviLevel5: Boolean,
+    dvCmV40Upgrade: com.nuvio.tv.data.local.DvCmV40UpgradeSettings,
     releaseDecoderOnBackground: Boolean,
     onUpdate: PlaybackSettingsUpdate,
     onOpenDialog: (PlaybackDialog) -> Unit,
@@ -110,6 +111,7 @@ internal fun PlaybackSettingsSections(
                         transparentLetterbox = transparentLetterbox,
                         remoteButtons = remoteButtons,
                         zeroDoviLevel5 = zeroDoviLevel5,
+                        dvCmV40Upgrade = dvCmV40Upgrade,
                         releaseDecoderOnBackground = releaseDecoderOnBackground,
                         onUpdate = onUpdate,
                         onOpenDialog = onOpenDialog,
@@ -134,6 +136,7 @@ private fun PlaybackSectionContent(
     transparentLetterbox: Boolean,
     remoteButtons: RemoteButtonMap,
     zeroDoviLevel5: Boolean,
+    dvCmV40Upgrade: com.nuvio.tv.data.local.DvCmV40UpgradeSettings,
     releaseDecoderOnBackground: Boolean,
     onUpdate: PlaybackSettingsUpdate,
     onOpenDialog: (PlaybackDialog) -> Unit,
@@ -176,7 +179,7 @@ private fun PlaybackSectionContent(
         }
         PlaybackSection.AUDIO -> PlaybackAudioSection(playerSettings, onUpdate, onOpenDialog)
         PlaybackSection.SUBTITLES -> PlaybackSubtitlesSection(playerSettings, onUpdate, onOpenDialog)
-        PlaybackSection.VIDEO -> PlaybackVideoSection(playerSettings, transparentLetterbox, zeroDoviLevel5, onUpdate, onOpenDialog)
+        PlaybackSection.VIDEO -> PlaybackVideoSection(playerSettings, transparentLetterbox, zeroDoviLevel5, dvCmV40Upgrade, onUpdate, onOpenDialog)
         PlaybackSection.BUFFER_NETWORK -> PlaybackBufferNetworkSection(playerSettings, onUpdate, onMemorySettingChanged)
         PlaybackSection.P2P -> PlaybackP2pSection(p2p, onUpdate, onOpenDialog, onClearTorrentCache)
     }

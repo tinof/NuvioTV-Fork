@@ -133,6 +133,7 @@ class PlaybackSettingsOrganizationTest {
                         p2p = P2pSettingsUi(),
                         transparentLetterbox = false,
                         zeroDoviLevel5 = false,
+                        dvCmV40Upgrade = com.nuvio.tv.data.local.DvCmV40UpgradeSettings(),
                         releaseDecoderOnBackground = false,
                         onUpdate = {},
                         onOpenDialog = {},

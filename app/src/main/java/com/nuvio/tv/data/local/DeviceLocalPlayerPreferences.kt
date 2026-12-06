@@ -17,6 +17,19 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
+ * Dolby Vision CM v2.9 to CM v4.0 (`core/player/DvCmV40Upgrade.kt`): [enabled] adds the CM v4.0
+ * extension to RPUs that lack it. [sourcePrimaries] takes L9 from the stream's mastering display
+ * instead of the P3-D65 default; [saturationTrims] and [luminanceTrims] copy the 100-nit L2 trim
+ * into an L8.
+ */
+data class DvCmV40UpgradeSettings(
+    val enabled: Boolean = true,
+    val sourcePrimaries: Boolean = true,
+    val saturationTrims: Boolean = true,
+    val luminanceTrims: Boolean = false,
+)
+
+/**
  * Device-local player preferences that are NOT tied to any profile.
  * These values stay on the device and are never synced across devices or profiles.
  *
@@ -24,6 +37,7 @@ import javax.inject.Singleton
  *  - aspectMode  (player aspect ratio mode)
  *  - transparentLetterbox  (true-black bars; device compositor behavior)
  *  - zeroDoviLevel5  (ignore Dolby Vision L5 letterbox offsets; TV/device DV pipeline workaround)
+ *  - dvCmV40Upgrade  (Dolby Vision CM v2.9 to CM v4.0 and its per-level choices; depends on the TV)
  *  - tunneledSurfaceFill  (ExoPlayer surface fill while tunneling; does not affect aspectMode)
  *  - playerStatsHudButtonEnabled  (whether stats overlay button is available in stream info)
  *  - playerStatsHudActive  (whether playback stats HUD is turned on by the user)
@@ -47,6 +61,10 @@ class DeviceLocalPlayerPreferences @Inject constructor(
     private val aspectModeKey = stringPreferencesKey("aspect_mode")
     private val transparentLetterboxKey = booleanPreferencesKey("transparent_letterbox")
     private val zeroDoviLevel5Key = booleanPreferencesKey("zero_dovi_level5")
+    private val dvCmV40UpgradeKey = booleanPreferencesKey("dv_cm_v40_upgrade")
+    private val dvCmV40SourcePrimariesKey = booleanPreferencesKey("dv_cm_v40_source_primaries")
+    private val dvCmV40SaturationTrimsKey = booleanPreferencesKey("dv_cm_v40_saturation_trims")
+    private val dvCmV40LuminanceTrimsKey = booleanPreferencesKey("dv_cm_v40_luminance_trims")
     private val tunneledSurfaceFillKey = booleanPreferencesKey("tunneled_surface_fill")
     private val playerStatsHudButtonEnabledKey = booleanPreferencesKey("player_stats_hud_enabled")
     private val playerStatsHudActiveKey = booleanPreferencesKey("player_stats_hud_active")
@@ -104,6 +122,25 @@ class DeviceLocalPlayerPreferences @Inject constructor(
     suspend fun setZeroDoviLevel5(enabled: Boolean) {
         store.edit { prefs ->
             prefs[zeroDoviLevel5Key] = enabled
+        }
+    }
+
+    val dvCmV40Upgrade: Flow<DvCmV40UpgradeSettings> = store.data.map { prefs ->
+        val defaults = DvCmV40UpgradeSettings()
+        DvCmV40UpgradeSettings(
+            enabled = prefs[dvCmV40UpgradeKey] ?: defaults.enabled,
+            sourcePrimaries = prefs[dvCmV40SourcePrimariesKey] ?: defaults.sourcePrimaries,
+            saturationTrims = prefs[dvCmV40SaturationTrimsKey] ?: defaults.saturationTrims,
+            luminanceTrims = prefs[dvCmV40LuminanceTrimsKey] ?: defaults.luminanceTrims,
+        )
+    }
+
+    suspend fun setDvCmV40Upgrade(settings: DvCmV40UpgradeSettings) {
+        store.edit { prefs ->
+            prefs[dvCmV40UpgradeKey] = settings.enabled
+            prefs[dvCmV40SourcePrimariesKey] = settings.sourcePrimaries
+            prefs[dvCmV40SaturationTrimsKey] = settings.saturationTrims
+            prefs[dvCmV40LuminanceTrimsKey] = settings.luminanceTrims
         }
     }
 

@@ -234,6 +234,7 @@ dependencies = [
 name = "nuvio_rpu"
 version = "0.1.0"
 dependencies = [
+ "dolby_vision",
  "dovi84_composer",
  "dovi_rpu_builder",
  "jni",

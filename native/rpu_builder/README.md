@@ -12,6 +12,7 @@ and the AU matcher. The Kotlin side is `app/src/main/java/com/nuvio/tv/core/play
 
 - `src/api.rs`: the logic with no JNI types: argument decoding, the handle table, the codes.
 - `src/manifest.rs`: the playback manifest calls, with no JNI types, and the test manifest.
+- `src/cm_upgrade.rs`: the CM v4.0 extension for a CM v2.9 RPU the stream delivered, with no JNI types.
 - `src/ffi.rs`: the `Java_com_nuvio_tv_core_player_DoviRpuBuilder_native*` exports, each inside
   `catch_unwind`.
 - `src/fixture_tests.rs`, `tests-fixtures/`: the wrapper against hdr-analyze's committed
@@ -24,7 +25,7 @@ The vendored `DV7/libdovi/*/lib/libdovi.a` is a Rust staticlib with its own copy
 staticlib in `libdovi_bridge.so` fails to link under fat LTO on the duplicate unmangled
 `rust_eh_personality`, and links without LTO only while both archives come from the same rustc
 (`DESIGN.md` 2.7). As its own `cdylib` the builder needs only `libc`, `libm` and `libdl`, exports only
-the 18 `Java_*` functions, and is loaded by its own `System.loadLibrary("nuvio_rpu")`. Without it
+the 19 `Java_*` functions, and is loaded by its own `System.loadLibrary("nuvio_rpu")`. Without it
 (armeabi-v7a, a build without cargo-ndk) `DoviRpuBuilder.isAvailable()` is false and playback stays
 native.
 
@@ -71,7 +72,8 @@ They start one JVM with `-Xcheck:jni` in the test process and call every `Java_*
 `JNIEnv` and Java arrays: static 8.4 (bt2100, canary) and an 8.1 case equal the fixtures through
 JNI, `nativeHdr10PlusL1` fills its out array, `nativeHdr10PlusFrame` gives one key per HDR10+ scene and
 `nativeSourceRange81` the fixtures' 7..3079, wrong-length and null arrays are code 20, a released
-handle is code 21, the manifest exports parse, check, match and reset the test manifest with AU bytes
+handle is code 21, `nativeUpgradeCmV40` returns what `cm_upgrade.rs` returns for a NAL inside a larger
+array, the manifest exports parse, check, match and reset the test manifest with AU bytes
 inside a larger array, and no call leaves a Java exception pending. jni finds `libjvm` through
 `JAVA_HOME` (without it, macOS's default `/usr/libexec/java_home`, or the `java` on `PATH` on Linux)
 and loads `$JAVA_HOME/lib/server/libjvm.dylib` by its full path, so macOS needs no
@@ -101,13 +103,15 @@ Every call returns one of these (Kotlin: `DoviRpuBuilder.Code`). A code is never
 | 20 | `BAD_ARGUMENT` | a null or wrong-length array, an unknown enum value, a value that does not fit its field (negative, or above 65535 for a 16-bit field) |
 | 21 | `UNKNOWN_HANDLE` | a handle never created or already released |
 | 22 | `JNI_FAILURE` | a Java array could not be allocated or accessed (the pending exception is cleared) |
+| 23 | `RPU_REWRITE` | an RPU the stream delivered does not parse, or cannot be written again (`nativeUpgradeCmV40`) |
 | 99 | `PANIC` | a panic, caught at the JNI boundary |
 | - | `UNAVAILABLE` | Kotlin only: the library is not loaded, or the call threw |
 | - | `UNKNOWN` | Kotlin only: a number the library should not return |
 
 1 to 8 are `dovi_rpu_builder::Error::code`. `nativeCreate*`, `nativeManifestParse`,
 `nativeManifestCreateBuilder` and `nativeMatcherCreate` return a handle > 0 or the negated code;
-`nativeRenderShot` returns null and sets `codeOut[0]`.
+`nativeRenderShot` returns null and sets `codeOut[0]`. `nativeUpgradeCmV40` returns the new NAL, or null
+with `codeOut[0]` 0 when the RPU stays as it is, or null with the code.
 
 `nativeHdr10PlusFrame` (DV3.1) fills `[min, avg, max, k0, k1, k2, k3]`: the L1 of `nativeHdr10PlusL1` and
 two 64-bit hashes of the payload's `SceneKey`, the fields `dovi_tool`'s scene rule compares. The app
@@ -118,6 +122,25 @@ changes, writes the 16 HDR10+ fixtures byte for byte. `nativeSourceRange81` fill
 `source_range_81`, or `[-1, -1]` when the mastering display is not plausible. `nativeCreate` takes
 L9's source primaries last (0 P3-D65, 1 BT.709, 2 BT.2020; read under CM v4.0, which otherwise keeps
 `CmMetadata::mkvdovi_default`), as `mkvdovi` detects them for the title.
+
+## CM v2.9 to CM v4.0
+
+`nativeUpgradeCmV40(nal, offset, length, sourcePrimaries, l8FromL2, codeOut)` takes one RPU NAL (its
+`0x7C01` header first, escaped as the stream carries it) and returns it with the CM v4.0 extension: L254,
+a neutral L3, L9, L11 "cinema" (the crate's `CmV40DmData::default_safe`) and optionally an L8. Every CM
+v2.9 block, the mapping and the profile stay as read, and the CRC is computed again. An RPU that already
+carries CM v4.0, or has no display management data, stays as it is.
+
+- `sourcePrimaries`: L9's index (0 P3-D65, 1 BT.709, 2 BT.2020), or -1 for the safe default, P3-D65.
+- `l8FromL2`: bit 1 copies the chroma weight and saturation gain of the L2 block for 100 nits
+  (`target_max_pq` 2081) into an L8 for the same target, bit 2 its slope, offset and power. A display in
+  CM v4.0 mode reads L8 and ignores L2. No L8 is written when the RPU has no 100-nit L2 or the copied
+  trims are all neutral.
+
+A CM v2.9 stream holds nothing to fill L3 (the colorist's offsets to L1) from. On the one title compared
+with its own CM v4.0 release (2026-12-06, 1103 frames, 4 shots), the saturation pair was equal in L2 and
+L8 in every shot and slope, offset and power were not, so the app copies only the first by default.
+The Kotlin side is `DvCmV40Upgrade.kt`; it covers Matroska only.
 
 ## Playback manifest (DV4.6)
 

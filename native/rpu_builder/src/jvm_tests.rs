@@ -9,7 +9,8 @@ use jni::objects::{JByteArray, JClass, JIntArray, JLongArray, JObject, JObjectAr
 use jni::sys::{jint, jintArray, jlong, JNI_FALSE, JNI_TRUE};
 use jni::{InitArgsBuilder, JNIEnv, JNIVersion, JavaVM};
 
-use crate::api::{self, BAD_ARGUMENT, OK, UNKNOWN_HANDLE};
+use crate::api::{self, BAD_ARGUMENT, OK, RPU_REWRITE, UNKNOWN_HANDLE};
+use crate::cm_upgrade::{self, DEFAULT_PRIMARIES, L8_SATURATION};
 use crate::ffi::{
     Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeCreate as native_create,
     Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeCreateStatic84 as native_create_static_84,
@@ -28,6 +29,7 @@ use crate::ffi::{
     Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeRenderShot as native_render_shot,
     Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeSourceRange81 as native_source_range_81,
     Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeStatic84L1 as native_static_84_l1,
+    Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeUpgradeCmV40 as native_upgrade_cm_v40,
     Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeVersion as native_version,
 };
 use crate::fixture_tests::{fixture, json, payloads, push_record, shots};
@@ -757,5 +759,109 @@ fn the_manifests_builder_renders_through_jni() {
         for handle in [builder, static_84, manifest] {
             assert_eq!(release(env, handle), OK);
         }
+    });
+}
+
+/// nativeUpgradeCmV40 on `length` bytes from `offset` of `array`: `Ok(Some(nal))`, `Ok(None)` when
+/// it returns null with `codeOut[0]` 0, or `Err(codeOut[0])`.
+fn upgrade_cm_v40(
+    env: &mut JNIEnv<'_>,
+    array: Option<&[u8]>,
+    [offset, length]: [jint; 2],
+    [source_primaries, l8_from_l2]: [jint; 2],
+) -> Result<Option<Vec<u8>>, jint> {
+    let nal = bytes(env, array);
+    let code_out = ints(env, &[-1]);
+    let (call_env, class) = args(env);
+    let code_arg = same(env, &code_out);
+    let raw = native_upgrade_cm_v40(
+        call_env,
+        class,
+        nal,
+        offset,
+        length,
+        source_primaries,
+        l8_from_l2,
+        code_arg,
+    );
+    assert_no_exception(env, "nativeUpgradeCmV40");
+    let code = read_ints(env, &code_out)[0];
+    if raw.is_null() {
+        return if code == OK { Ok(None) } else { Err(code) };
+    }
+    assert_eq!(code, OK, "codeOut beside an array");
+    // SAFETY: a local reference to the byte[] the export just returned.
+    let upgraded = unsafe { JByteArray::from_raw(raw) };
+    Ok(Some(env.convert_byte_array(upgraded).unwrap()))
+}
+
+#[test]
+fn a_cm_v29_rpu_gains_cm_v40_through_jni() {
+    with_env(|env| {
+        let cm_v29 = create(env, [81, 0, 29, 29], None, None, Some(&[0, 0, 276, 276]));
+        let cm_v40 = create(env, [81, 0, 40, 40], None, None, Some(&[0, 0, 276, 276]));
+        let [nal, _] = render_shot(env, cm_v29, [7, 1200, 3079]).unwrap();
+        let [kept, _] = render_shot(env, cm_v40, [7, 1200, 3079]).unwrap();
+        for handle in [cm_v29, cm_v40] {
+            assert_eq!(release(env, handle), OK);
+        }
+
+        // The NAL inside a larger array, as the sample buffer holds it.
+        let buffer = [&[0xAA; 3][..], &nal, &[0xBB; 2]].concat();
+        let range = [3, nal.len() as jint];
+        for choices in [[DEFAULT_PRIMARIES, 0], [2, L8_SATURATION]] {
+            let expected = cm_upgrade::upgrade_cm_v40(&nal, choices[0], choices[1]).unwrap();
+            assert!(expected.is_some());
+            assert_eq!(
+                upgrade_cm_v40(env, Some(&buffer), range, choices),
+                Ok(expected)
+            );
+        }
+
+        // An RPU with CM v4.0 stays: null, and codeOut says it is no failure.
+        let whole = [0, kept.len() as jint];
+        assert_eq!(
+            upgrade_cm_v40(env, Some(&kept), whole, [DEFAULT_PRIMARIES, 0]),
+            Ok(None)
+        );
+
+        // Not an RPU, unknown choices, and a range outside the array.
+        assert_eq!(
+            upgrade_cm_v40(env, Some(&buffer), [0, 3], [DEFAULT_PRIMARIES, 0]),
+            Err(RPU_REWRITE)
+        );
+        assert_eq!(
+            upgrade_cm_v40(env, Some(&buffer), range, [3, 0]),
+            Err(BAD_ARGUMENT)
+        );
+        assert_eq!(
+            upgrade_cm_v40(env, Some(&buffer), range, [DEFAULT_PRIMARIES, 4]),
+            Err(BAD_ARGUMENT)
+        );
+        let past_the_end = [3, buffer.len() as jint];
+        assert_eq!(
+            upgrade_cm_v40(env, Some(&buffer), past_the_end, [DEFAULT_PRIMARIES, 0]),
+            Err(BAD_ARGUMENT)
+        );
+        assert_eq!(
+            upgrade_cm_v40(env, None, [0, 0], [DEFAULT_PRIMARIES, 0]),
+            Err(BAD_ARGUMENT)
+        );
+
+        // Without a codeOut the array still comes back, and no exception is left.
+        let array = bytes(env, Some(&nal));
+        let (call_env, class) = args(env);
+        let raw = native_upgrade_cm_v40(
+            call_env,
+            class,
+            array,
+            0,
+            nal.len() as jint,
+            DEFAULT_PRIMARIES,
+            0,
+            null_ints(),
+        );
+        assert_no_exception(env, "nativeUpgradeCmV40");
+        assert!(!raw.is_null());
     });
 }
