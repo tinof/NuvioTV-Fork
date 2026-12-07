@@ -10,6 +10,42 @@ from the second. Line numbers are as of commit 8db45982c.
 From 2026-10-16, roadmap steps carry stable IDs (`<item>.<n>`, for example `R2.1`), and entries from then
 on name the step ID and the PR.
 
+## 2026-12-07: DV8.1 CM v4.0 metadata for CM v2.9 Dolby Vision titles (PR #116)
+
+- [DV8.1][desk] RPUs with only CM v2.9 metadata gain the CM v4.0 extension during playback, in Matroska:
+  L254, a neutral L3, L9, L11 "cinema" and optionally an L8 (`native/rpu_builder/src/cm_upgrade.rs`,
+  `DvCmV40Upgrade.kt`). On by default, device-local, with one switch per level the stream can fill: L9
+  from the mastering display SEI (on), L8 saturation trims from the 100-nit L2 (on), L8 brightness trims
+  from it (off). Kept as read: RPUs with CM v4.0, unconverted Profile 7, MP4, TS and AV1. Gate: Rust
+  tests on built RPUs (every CM v2.9 block kept, the levels added, the codes) and through JNI; unit tests
+  for the L9 choice, the transformer's in-band, BlockAdditional and L5-rewrite paths, and the settings.
+
+- **Why (owner, 2026-12-06):** two releases of one title with bit-identical video looked different on the
+  C9: one carries CM v4.0 metadata (L3, L8, L9, L11, L254), the other only CM v2.9. A CM v2.9 stream
+  cannot give back the lost L3 and L8, so the upgraded title is not expected to equal the CM v4.0 release.
+- **Change:** `libnuvio_rpu.so` gains `nativeUpgradeCmV40` (`cm_upgrade.rs`): the `dolby_vision` crate's
+  `CmV40DmData::default_safe`, L9 replaced when the stream names its primaries, and an L8 for 100 nits
+  copied from the L2 for 100 nits by group. `DvCmV40Upgrade.kt` decides L9 once per stream from the
+  mastering display SEI of the first access unit; `DolbyVisionMatroskaTransformer` applies it to in-band
+  and BlockAdditional RPUs kept as read, after the L5 rewrite, and to RPUs just converted from Profile 7.
+  The settings are device-local; the playback video page has the switch and one row per level.
+- **Measured on the compared title (1,103 frames, 4 shots):** the L2 for 100 nits and the real L8 for 100
+  nits have the same chroma weight and saturation gain in every shot (1843 / 1843), and different slope,
+  offset and power (for example L2 1373 / 2036 / 1162 against L8 2017 / 2079 / 1929). The real L3 offsets
+  are not neutral (average offsets 1507, 1513, 2048 and 1974; minimum offsets such as 2116 and 2061). Hence the defaults: saturation copy on,
+  brightness copy off, L3 neutral.
+- **Evidence:** `cargo test --features jvm-tests` in `native/rpu_builder`: 56 passed, with clippy and
+  rustfmt clean (not run in CI). All 1,103 RPUs of the CM v2.9 release through `upgrade_cm_v40`:
+  `dovi_tool info --summary` reads them as DM version 2 (CM v4.0), Profile 7, with the L2 trims, L5 and
+  L6 kept and, with the saturation bit, "L8 trims: 100 nits". The app's unit tests in CI on PR #116,
+  among them `DvCmV40UpgradeTest` and `DeviceLocalPlayerPreferencesTest`.
+- **Review:** CodeRabbit raised one finding, fixed: two rows toggled before the first write reached the
+  screen put the first choice back (`twoDvCmV40ChoicesMadeFromOneShownStateBothStay`, red in CI before
+  the fix). The Neon extra pass said LGTM and noted that a stale `libnuvio_rpu.so` without the new
+  export would throw on every RPU.
+- **Not covered:** MP4, TS, AV1 and unconverted Profile 7. Nothing ran on the Shield; DV8.2 is the device
+  step.
+
 ## 2026-12-05: U1.23 Build the Shield APK on Modal by default (PR #114)
 
 - [U1.23][device] Build the Shield APK on Modal by default (8 cores, 24 GiB, region `eu`, the secrets in a
