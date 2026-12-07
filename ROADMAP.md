@@ -92,6 +92,7 @@ Newest first. One line per step. The full text is in [`docs/ROADMAP_LOG.md`](doc
 
 | Date | Step | Items | Where |
 |------|------|-------|-------|
+| 2026-12-07 | DV8.1 closed: Dolby Vision MKV titles with only CM v2.9 metadata get the CM v4.0 extension during playback, on by default, with switches for L9 and the two L8 trim groups; the owner's A/B on the C9 is DV8.2. | DV8 | [log](docs/ROADMAP_LOG.md), PR #116 |
 | 2026-12-05 | U1.23 closed: the Shield APK builds on Modal by default, about 16 min for a debug build; `--github` keeps the build repo as the fallback. | U1 | [log](docs/ROADMAP_LOG.md), PR #114 |
 | 2026-12-04 | U1.18 closed: the fork's 453 commits are 36 commits by feature with the same tree; both protected features keep their lines, and the old history is under the tag `fold/2026-12-04/old-perf`. | U1 | [log](docs/ROADMAP_LOG.md), PR #111 |
 | 2026-12-03 | U1.5: rebased onto upstream 1.2.0-arc.4 (official 1.2.0-beta.4), 646 commits behind; both protected features verified line by line and checked on the Shield; two flaky upstream tests fixed; the Nvidia keeps for the switch-back and trailers landed in PR #108. | U1 | [log](docs/ROADMAP_LOG.md), PR #109 |
@@ -1145,22 +1146,12 @@ stays off. Every device session follows [M2](#m2-device-safety-protocol).
 
 #### DV8: CM v4.0 for CM v2.9 titles
 
-- **Status:** Open. Asked for by the owner on 2026-12-06 as an experiment, after two releases of one
-  title with bit-identical video looked different on the C9: the one with CM v4.0 metadata (L3, L8, L9,
-  L11, L254) and the one with only CM v2.9. A CM v2.9 stream cannot give back the lost L3 and L8, so the
-  upgraded title is not expected to equal the CM v4.0 release.
-- [DV8.1][desk] RPUs with only CM v2.9 metadata gain the CM v4.0 extension during playback, in Matroska:
-  L254, a neutral L3, L9, L11 "cinema" and optionally an L8 (`native/rpu_builder/src/cm_upgrade.rs`,
-  `DvCmV40Upgrade.kt`). On by default, device-local, with one switch per level the stream can fill: L9
-  from the mastering display SEI (on), L8 saturation trims from the 100-nit L2 (on), L8 brightness trims
-  from it (off). Kept as read: RPUs with CM v4.0, unconverted Profile 7, MP4, TS and AV1. Gate: Rust
-  tests on built RPUs (every CM v2.9 block kept, the levels added, the codes) and through JNI; unit tests
-  for the L9 choice, the transformer's in-band, BlockAdditional and L5-rewrite paths, and the settings.
+- **Status:** Open. The upgrade is in the player, on by default, with its three level switches (DV8.1,
+  PR #116, log). Open: the owner's A/B on the C9, which decides each default (DV8.2).
 - [DV8.2][device][owner][new-build] The owner's A/B on the C9 with the CM v2.9 release of the compared
   title: the upgrade off, on with the defaults, and with each level switch changed, against the CM v4.0
   release. Gate: the `DV_CM40` logcat lines for each run, the RPU dump read by `dovi_tool info` as CM
   v4.0 with the expected levels, and the owner's readings in the log; the readings decide each default.
-  Needs: DV8.1.
 
 #### Owner decisions
 
