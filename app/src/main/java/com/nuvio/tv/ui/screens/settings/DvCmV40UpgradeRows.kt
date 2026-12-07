@@ -20,7 +20,10 @@ internal fun DvCmV40UpgradeRows(
         title = stringResource(R.string.playback_dv_cm40_title),
         subtitle = stringResource(R.string.playback_dv_cm40_sub),
         checked = settings.enabled,
-        onToggle = { onUpdate { setDvCmV40Upgrade(settings.copy(enabled = !settings.enabled)) } },
+        onToggle = {
+            val upgradeEnabled = !settings.enabled
+            onUpdate { updateDvCmV40Upgrade { it.copy(enabled = upgradeEnabled) } }
+        },
         enabled = enabled
     )
     val levelRowsEnabled = enabled && settings.enabled
@@ -28,21 +31,30 @@ internal fun DvCmV40UpgradeRows(
         title = stringResource(R.string.playback_dv_cm40_l9_title),
         subtitle = stringResource(R.string.playback_dv_cm40_l9_sub),
         checked = settings.sourcePrimaries,
-        onToggle = { onUpdate { setDvCmV40Upgrade(settings.copy(sourcePrimaries = !settings.sourcePrimaries)) } },
+        onToggle = {
+            val sourcePrimaries = !settings.sourcePrimaries
+            onUpdate { updateDvCmV40Upgrade { it.copy(sourcePrimaries = sourcePrimaries) } }
+        },
         enabled = levelRowsEnabled
     )
     SettingsToggleRow(
         title = stringResource(R.string.playback_dv_cm40_l8_saturation_title),
         subtitle = stringResource(R.string.playback_dv_cm40_l8_saturation_sub),
         checked = settings.saturationTrims,
-        onToggle = { onUpdate { setDvCmV40Upgrade(settings.copy(saturationTrims = !settings.saturationTrims)) } },
+        onToggle = {
+            val saturationTrims = !settings.saturationTrims
+            onUpdate { updateDvCmV40Upgrade { it.copy(saturationTrims = saturationTrims) } }
+        },
         enabled = levelRowsEnabled
     )
     SettingsToggleRow(
         title = stringResource(R.string.playback_dv_cm40_l8_luminance_title),
         subtitle = stringResource(R.string.playback_dv_cm40_l8_luminance_sub),
         checked = settings.luminanceTrims,
-        onToggle = { onUpdate { setDvCmV40Upgrade(settings.copy(luminanceTrims = !settings.luminanceTrims)) } },
+        onToggle = {
+            val luminanceTrims = !settings.luminanceTrims
+            onUpdate { updateDvCmV40Upgrade { it.copy(luminanceTrims = luminanceTrims) } }
+        },
         enabled = levelRowsEnabled
     )
 }

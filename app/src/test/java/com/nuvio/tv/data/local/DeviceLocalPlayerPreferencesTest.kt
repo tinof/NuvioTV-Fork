@@ -71,6 +71,20 @@ class DeviceLocalPlayerPreferencesTest {
     }
 
     @Test
+    fun twoDvCmV40ChoicesMadeFromOneShownStateBothStay() = runTest {
+        // Two rows toggled before the first write reaches the screen: both callbacks hold the same shown state.
+        val shown = preferences.dvCmV40Upgrade.first()
+        val sourcePrimaries = !shown.sourcePrimaries
+        val saturationTrims = !shown.saturationTrims
+        preferences.updateDvCmV40Upgrade { it.copy(sourcePrimaries = sourcePrimaries) }
+        preferences.updateDvCmV40Upgrade { it.copy(saturationTrims = saturationTrims) }
+
+        val stored = preferences.dvCmV40Upgrade.first()
+        assertFalse(stored.sourcePrimaries)
+        assertFalse(stored.saturationTrims)
+    }
+
+    @Test
     fun transparentLetterboxPersistsOnDevice() = runTest {
         preferences.setTransparentLetterbox(true)
         assertTrue(preferences.transparentLetterbox.first())

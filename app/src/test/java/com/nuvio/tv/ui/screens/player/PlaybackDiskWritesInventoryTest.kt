@@ -303,6 +303,7 @@ class PlaybackDiskWritesInventoryTest {
             "data/local/DeviceLocalPlayerPreferences.kt: edit {} in setTransparentLetterbox",
             "data/local/DeviceLocalPlayerPreferences.kt: edit {} in setTunneledSurfaceFill",
             "data/local/DeviceLocalPlayerPreferences.kt: edit {} in setZeroDoviLevel5",
+            "data/local/DeviceLocalPlayerPreferences.kt: edit {} in updateDvCmV40Upgrade",
             "data/local/ProfileDataStoreFactory.kt: createNewFile in prepareStoreFile",
             "data/local/ProfileDataStoreFactory.kt: edit {} in clearProfileScopedData",
             "data/local/ProfileDataStoreFactory.kt: edit {} in retireStores",
