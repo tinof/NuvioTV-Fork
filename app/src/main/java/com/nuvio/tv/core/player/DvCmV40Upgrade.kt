@@ -26,6 +26,9 @@ import com.nuvio.tv.core.player.DoviRpuGuard.Verdict
  *  - L3 (the colorist's L1 offsets) and L11 beyond "cinema" are not in a CM v2.9 stream; they stay
  *    at `dovi_tool`'s safe defaults.
  *
+ * The first RPU of each outcome is logged, and [onRelease] logs how many RPUs had which outcome:
+ * a title whose RPUs are only partly upgraded changes its mapping from frame to frame.
+ *
  * One instance per extractor, called on its loading thread.
  */
 internal class DvCmV40Upgrade(
@@ -70,6 +73,10 @@ internal class DvCmV40Upgrade(
     private var keepLogged = false
     private var failureLogged = false
     private var refusalLogged = false
+    private var upgradedCount = 0L
+    private var keptCount = 0L
+    private var refusedCount = 0L
+    private var failedCount = 0L
     private var plainHeader = ByteArray(0)
 
     /**
@@ -128,6 +135,7 @@ internal class DvCmV40Upgrade(
                     upgraded[0] = header0
                     upgraded[1] = header1
                 }
+                if (upgraded != null) upgradedCount++ else keptCount++
                 if (upgraded != null && !upgradeLogged) {
                     upgradeLogged = true
                     log("DV_CM40: CM v2.9 RPUs get CM v4.0 metadata (${describe(index)})")
@@ -138,6 +146,7 @@ internal class DvCmV40Upgrade(
                 upgraded
             }
             is Outcome.Failed -> {
+                failedCount++
                 if (!failureLogged) {
                     failureLogged = true
                     log("DV_CM40: an RPU stays as it is, the library answered ${outcome.code}")
@@ -148,11 +157,29 @@ internal class DvCmV40Upgrade(
     }
 
     private fun refused(verdict: Verdict): ByteArray? {
+        refusedCount++
         if (!refusalLogged) {
             refusalLogged = true
             log("DV_CM40: an RPU stays as it is, the RPU check answered $verdict")
         }
         return null
+    }
+
+    /**
+     * Logs what became of the RPUs since the last call, when there were any. The extractor is
+     * released when the player closes the title.
+     */
+    fun onRelease() {
+        if (upgradedCount + keptCount + refusedCount + failedCount == 0L) return
+        log(
+            "DV_CM40: closed: $upgradedCount RPUs upgraded, " +
+                "$keptCount kept (CM v4.0 already, or no display management data), " +
+                "$refusedCount refused by the RPU check, $failedCount failed in the library"
+        )
+        upgradedCount = 0
+        keptCount = 0
+        refusedCount = 0
+        failedCount = 0
     }
 
     /** The NAL at [offset] in a buffer of this instance, with the header `7C 01`. */
