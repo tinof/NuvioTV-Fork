@@ -334,6 +334,14 @@ public class MatroskaExtractor implements Extractor {
       return null;
     }
 
+    /**
+     * Fork (DV8.3): the mastering display an HEVC track on the transform path states before its first
+     * sample, at track init: the container's chromaticities (R G B W as x y pairs) and the hvcC's
+     * static metadata SEI, each null when absent.
+     */
+    default void onHevcMasteringDisplay(
+        @Nullable float[] containerPrimaries, @Nullable DvSeiStatic hvcCSeiStatic) {}
+
     /** Fork (DV2.7): the extractor starts reading at a new position, after a seek or a resync. */
     default void onReset() {}
 
@@ -5526,6 +5534,10 @@ public class MatroskaExtractor implements Extractor {
           && dolbyVisionSampleTransformer != null && dolbyVisionSampleTransformer.needsDolbyVisionIdr()) {
         primer = new DolbyVisionPrimer();
         format = format.buildUpon().setCustomData(primer).build();
+      }
+      // Fork (DV8.3): L9 of the CM v4.0 upgrade is decided from these, wherever playback starts.
+      if (isHevc && requiresDolbyVisionTransform) {
+        dolbyVisionSampleTransformer.onHevcMasteringDisplay(masteringPrimaries(), hevcSeiStatic);
       }
     }
 
