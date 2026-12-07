@@ -15,8 +15,10 @@ import com.nuvio.tv.core.player.DoviRpuGuard.Verdict
  * header carries a layer or temporal id is read through a copy with that header and keeps its own.
  *
  * What the stream can and cannot give:
- *  - L9 (source primaries): the mastering display SEI of the track's first AU, when
- *    [Options.sourcePrimaries] is on and the SEI names P3-D65, BT.709 or BT.2020; else P3-D65.
+ *  - L9 (source primaries): the track's mastering display when [Options.sourcePrimaries] is on and
+ *    it names P3-D65, BT.709 or BT.2020; else P3-D65. It is read at track init from the container
+ *    and the hvcC ([onTrack]), and only when neither states it from the first access unit delivered
+ *    ([onAccessUnit]): that one differs between a playback from the start and a resumed one.
  *  - L8 (trims): a display in CM v4.0 mode ignores L2, so [Options.saturationTrims] and
  *    [Options.luminanceTrims] copy the 100-nit L2 into an L8. On the one title compared with its
  *    own CM v4.0 release (2026-12-06) the saturation pair was equal in L2 and L8 and the luminance
@@ -63,7 +65,7 @@ internal class DvCmV40Upgrade(
 
     // L9's index once decided; it then holds for the whole stream, so L9 never changes mid-title.
     private var primaries: Int? = null
-    private var primariesFromSei = false
+    private var primariesSource = FROM_DEFAULT
     private var upgradeLogged = false
     private var keepLogged = false
     private var failureLogged = false
@@ -71,8 +73,22 @@ internal class DvCmV40Upgrade(
     private var plainHeader = ByteArray(0)
 
     /**
+     * Decides L9 at track init from the mastering display the track states before any sample: the
+     * container's (Matroska MasteringMetadata, R G B as x y pairs), then the hvcC's SEI, the order
+     * the conversion of HDR10+ tracks reads them in. Both are the same wherever playback starts.
+     * Without either, [onAccessUnit] decides.
+     */
+    fun onTrack(containerPrimaries: FloatArray?, hvcCPrimaries: FloatArray?) {
+        if (primaries != null || !options.sourcePrimaries) return
+        val fromContainer = Hdr10PlusDvRpuSource.gamutOf(containerPrimaries)
+        val index = fromContainer ?: Hdr10PlusDvRpuSource.gamutOf(hvcCPrimaries) ?: return
+        primaries = index
+        primariesSource = if (fromContainer != null) FROM_CONTAINER else FROM_STREAM
+    }
+
+    /**
      * Decides L9 from the first access unit the extractor delivers, a keyframe with its SEI at a
-     * start and after a seek. Later access units do not change it.
+     * start and after a seek, unless [onTrack] has. Later access units do not change it.
      */
     fun onAccessUnit(sample: ByteArray, sampleLength: Int, nalUnitLengthFieldLength: Int) {
         if (primaries != null) return
@@ -82,13 +98,14 @@ internal class DvCmV40Upgrade(
         } else {
             null
         }
-        primariesFromSei = fromSei != null
         primaries = fromSei ?: DoviRpuBuilder.PRIMARIES_SAFE_DEFAULT
+        primariesSource = if (fromSei != null) FROM_STREAM else FROM_DEFAULT
     }
 
     /**
      * The RPU NAL in [nal] with CM v4.0 metadata, or null when it stays as it is. An RPU that
-     * arrives before any access unit (a Matroska BlockAdditional) fixes L9 at the safe default.
+     * arrives before L9 is decided (a Matroska BlockAdditional converted from Profile 7, on a track
+     * whose container and hvcC state no mastering display) fixes it at the safe default.
      */
     fun upgrade(nal: ByteArray, offset: Int, length: Int): ByteArray? {
         val index = primaries ?: DoviRpuBuilder.PRIMARIES_SAFE_DEFAULT.also { primaries = it }
@@ -154,18 +171,22 @@ internal class DvCmV40Upgrade(
             DoviRpuBuilder.PRIMARIES_BT2020 -> "BT.2020"
             else -> "P3-D65"
         }
-        val l9Source = if (primariesFromSei) "the stream's mastering display" else "the safe default"
         val l8 = when {
             options.saturationTrims && options.luminanceTrims -> "saturation and luminance trims of the 100-nit L2"
             options.saturationTrims -> "saturation trims of the 100-nit L2"
             options.luminanceTrims -> "luminance trims of the 100-nit L2"
             else -> "none"
         }
-        return "L9 $l9 from $l9Source, L8 $l8, L3 neutral, L11 cinema"
+        return "L9 $l9 from $primariesSource, L8 $l8, L3 neutral, L11 cinema"
     }
 
     private companion object {
         const val TAG = "DvCmV40Upgrade"
+
+        // Where L9 came from, as the log line names it.
+        const val FROM_CONTAINER = "the container's mastering display"
+        const val FROM_STREAM = "the stream's mastering display"
+        const val FROM_DEFAULT = "the safe default"
 
         // An HEVC NAL of type 62 in layer 0, temporal id 0: the header libdovi and the crate write.
         const val RPU_HEADER_0: Byte = 0x7C
