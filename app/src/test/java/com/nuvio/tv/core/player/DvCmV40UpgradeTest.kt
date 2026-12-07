@@ -432,12 +432,31 @@ class DvCmV40UpgradeTest {
     }
 
     @Test
-    fun `a BlockAdditional RPU is upgraded in the hook`() {
+    fun `a BlockAdditional RPU kept as read is not sent to the library`() {
+        // No path appends it to its sample, so an upgrade would be lost work.
         val native = appending()
         val transformer = transformer(upgrade(native))
-        assertArrayEquals(rpu.marked(), transformer.onDolbyVisionBlockAdditionalData(rpu, 0x64766343, null))
-        native.answer = { Outcome.Ok(null) }
         assertNull(transformer.onDolbyVisionBlockAdditionalData(rpu, 0x64766343, null))
+        assertTrue(native.calls.isEmpty())
+
+        val au = sample(idr)
+        val result = transformer.transformHevcSample(au, au.size, 4, rpu, null)
+        assertSame(au, result)
+        assertTrue(native.calls.isEmpty())
+    }
+
+    @Test
+    fun `the L5 rewrite of a BlockAdditional RPU is as before the upgrade`() {
+        val zeroed = byteArrayOf(0x7C, 0x01, 0x19, 0x08, 0x09, 0x70)
+        val native = appending()
+        val transformer = transformer(
+            upgrade(native),
+            zeroDoviLevel5 = true,
+            zeroLevel5Rpu = { _, _, _ -> zeroed.size },
+            rpuOutputBuffer = { zeroed + ByteArray(8) },
+        )
+        assertArrayEquals(zeroed, transformer.onDolbyVisionBlockAdditionalData(rpu, 0x64766343, null))
+        assertTrue(native.calls.isEmpty())
     }
 
     @Test
