@@ -92,6 +92,7 @@ Newest first. One line per step. The full text is in [`docs/ROADMAP_LOG.md`](doc
 
 | Date | Step | Items | Where |
 |------|------|-------|-------|
+| 2026-12-07 | DV8.3 closed: the CM v4.0 upgrade checks an RPU before the library reads it, takes RPU NALs with a layer id, decides L9 per track at track init so a resume and a start agree, and logs its counts when a title closes. | DV8 | [log](docs/ROADMAP_LOG.md), PR #117 |
 | 2026-12-07 | DV8.1 closed: Dolby Vision MKV titles with only CM v2.9 metadata get the CM v4.0 extension during playback, on by default, with switches for L9 and the two L8 trim groups; the owner's A/B on the C9 is DV8.2. | DV8 | [log](docs/ROADMAP_LOG.md), PR #116 |
 | 2026-12-05 | U1.23 closed: the Shield APK builds on Modal by default, about 16 min for a debug build; `--github` keeps the build repo as the fallback. | U1 | [log](docs/ROADMAP_LOG.md), PR #114 |
 | 2026-12-04 | U1.18 closed: the fork's 453 commits are 36 commits by feature with the same tree; both protected features keep their lines, and the old history is under the tag `fold/2026-12-04/old-perf`. | U1 | [log](docs/ROADMAP_LOG.md), PR #111 |
@@ -1146,31 +1147,22 @@ stays off. Every device session follows [M2](#m2-device-safety-protocol).
 
 #### DV8: CM v4.0 for CM v2.9 titles
 
-- **Status:** Open. The upgrade is in the player, on by default, with its three level switches (DV8.1,
-  PR #116, log). Open: the fixes from the review of 2026-12-07 (DV8.3), then the owner's A/B on the C9,
-  which decides each default (DV8.2), and unlabelled Profile 5 (DV8.4).
+- **Status:** Open. The upgrade is in the player, on by default, with its three level switches, an RPU
+  check before the library and L9 decided per track at init (DV8.1, DV8.3; log). Open: the owner's A/B
+  on the C9, which decides each default (DV8.2), and unlabelled Profile 5 (DV8.4).
 - [DV8.2][device][owner][new-build] The owner's A/B on the C9 with the CM v2.9 release of the compared
   title: the upgrade off, on with the defaults, and with each level switch changed, against the CM v4.0
   release. Gate: the `DV_CM40` logcat lines for each run, the RPU dump read by `dovi_tool info` as CM
   v4.0 with the expected levels, and the owner's readings in the log; the readings decide each default.
-  Needs: DV8.3, so that L9 is the same for a run from the start and a resumed one.
-- [DV8.3][desk] Four fixes from the review of DV8.1 on 2026-12-07, and the counts. (a) An RPU the stream
-  delivers passes `DoviRpuGuard` before `libnuvio_rpu.so` reads it, as before libdovi: the `dolby_vision`
-  crate reads the whole RPU before it compares the checksum and sizes two allocations from counts in it.
-  (b) An RPU NAL whose header is not `7C 01` (a layer or temporal id) is upgraded too and keeps its
-  header. (c) L9 is decided at track init from the container's mastering display, then the hvcC's SEI,
-  before the first access unit delivered, so a resumed playback and one from the start agree. (d) A
-  BlockAdditional RPU kept as read is no longer sent to the library: the extractor never appends it to
-  its sample, so the work was lost; the log entry of DV8.1 is corrected. (e) `DV_CM40` logs the RPUs
-  upgraded, kept, refused by the check and failed in the library when the player closes. Gate: unit
-  tests for each of (a) to (e) in `DvCmV40UpgradeTest`, with the guard's shared RPU cases for (a).
+  It runs on a build with DV8.3 (PR #117), where L9 is the same for a run from the start and a resumed
+  one; the `DV_CM40: closed:` line of a run names the RPUs upgraded, kept, refused and failed.
 - [DV8.4][desk] An unlabelled Profile 5 track that the first sample relabels (`relabelFromFirstSample`)
   takes the transform path, so its RPUs get the L5 rewrite and the CM v4.0 upgrade like a labelled
   one. Today `requiresDolbyVisionTransform` is decided at track init, from the HEVC codec string, and
   never again. The profile has to reach `transformHevcSample` too: the relabelled track has no config
   bytes, so the transformer resolves no profile and its Profile 5 branches do not see the track. Gate:
   an extractor test with an unlabelled Profile 5 file whose RPUs reach the transformer after the
-  relabel, with the upgrade on and with the RPU strip on. Needs: DV8.3.
+  relabel, with the upgrade on and with the RPU strip on.
 
 #### Owner decisions
 
