@@ -1,12 +1,18 @@
 package com.nuvio.tv.core.player
 
 import com.nuvio.tv.core.player.DoviRpuBuilder.Outcome
+import com.nuvio.tv.core.player.DoviRpuGuard.Verdict
 
 /**
  * Dolby Vision CM v2.9 → CM v4.0 for the RPUs a track already carries: each RPU without CM v4.0
  * metadata gets L254, a neutral L3, L9, L11 and optionally an L8, through `libnuvio_rpu.so`
  * (`native/rpu_builder/src/cm_upgrade.rs`). An RPU that already carries CM v4.0 stays as it is, and
  * so does one the library cannot read.
+ *
+ * The library never sees an RPU [DoviRpuGuard] refuses, as libdovi does not (`dovi_rpu_guard.h`): the
+ * `dolby_vision` crate reads the whole RPU before it compares the checksum, and sizes two allocations
+ * from counts in it. The library and the check take an RPU NAL with the header `7C 01`; one whose
+ * header carries a layer or temporal id is read through a copy with that header and keeps its own.
  *
  * What the stream can and cannot give:
  *  - L9 (source primaries): the mastering display SEI of the track's first AU, when
@@ -24,6 +30,9 @@ internal class DvCmV40Upgrade(
     private val options: Options = Options(),
     private val native: Native = Native(DoviRpuBuilder::upgradeCmV40),
     private val log: (String) -> Unit = { android.util.Log.i(TAG, it) },
+    private val check: Check = Check { nal, offset, length ->
+        DoviRpuGuard.check(nal, offset, length, escaped = true).verdict
+    },
 ) {
     data class Options(
         val sourcePrimaries: Boolean = true,
@@ -47,12 +56,19 @@ internal class DvCmV40Upgrade(
         ): Outcome<ByteArray?>
     }
 
+    /** [DoviRpuGuard.check] for an RPU NAL, replaceable in JVM tests whose RPUs are a few marker bytes. */
+    fun interface Check {
+        fun verdict(nal: ByteArray, offset: Int, length: Int): Verdict
+    }
+
     // L9's index once decided; it then holds for the whole stream, so L9 never changes mid-title.
     private var primaries: Int? = null
     private var primariesFromSei = false
     private var upgradeLogged = false
     private var keepLogged = false
     private var failureLogged = false
+    private var refusalLogged = false
+    private var plainHeader = ByteArray(0)
 
     /**
      * Decides L9 from the first access unit the extractor delivers, a keyframe with its SEI at a
@@ -76,9 +92,25 @@ internal class DvCmV40Upgrade(
      */
     fun upgrade(nal: ByteArray, offset: Int, length: Int): ByteArray? {
         val index = primaries ?: DoviRpuBuilder.PRIMARIES_SAFE_DEFAULT.also { primaries = it }
-        return when (val outcome = native.upgrade(nal, offset, length, index, options.l8FromL2)) {
+        if (length < 2 || offset < 0 || offset > nal.size - length || !isRpuNal(nal[offset])) {
+            return refused(Verdict.BAD_START)
+        }
+        // Before the copy below; the guard refuses the same size.
+        if (length > DoviRpuGuard.MAX_RPU_BYTES) return refused(Verdict.TOO_LARGE)
+        val header0 = nal[offset]
+        val header1 = nal[offset + 1]
+        val plain = header0 == RPU_HEADER_0 && header1 == RPU_HEADER_1
+        val data = if (plain) nal else withPlainHeader(nal, offset, length)
+        val start = if (plain) offset else 0
+        val verdict = check.verdict(data, start, length)
+        if (verdict != Verdict.OK) return refused(verdict)
+        return when (val outcome = native.upgrade(data, start, length, index, options.l8FromL2)) {
             is Outcome.Ok -> {
                 val upgraded = outcome.value
+                if (upgraded != null && !plain && upgraded.size >= 2) {
+                    upgraded[0] = header0
+                    upgraded[1] = header1
+                }
                 if (upgraded != null && !upgradeLogged) {
                     upgradeLogged = true
                     log("DV_CM40: CM v2.9 RPUs get CM v4.0 metadata (${describe(index)})")
@@ -96,6 +128,23 @@ internal class DvCmV40Upgrade(
                 null
             }
         }
+    }
+
+    private fun refused(verdict: Verdict): ByteArray? {
+        if (!refusalLogged) {
+            refusalLogged = true
+            log("DV_CM40: an RPU stays as it is, the RPU check answered $verdict")
+        }
+        return null
+    }
+
+    /** The NAL at [offset] in a buffer of this instance, with the header `7C 01`. */
+    private fun withPlainHeader(nal: ByteArray, offset: Int, length: Int): ByteArray {
+        if (plainHeader.size < length) plainHeader = ByteArray(length)
+        System.arraycopy(nal, offset, plainHeader, 0, length)
+        plainHeader[0] = RPU_HEADER_0
+        plainHeader[1] = RPU_HEADER_1
+        return plainHeader
     }
 
     private fun describe(index: Int): String {
@@ -117,5 +166,12 @@ internal class DvCmV40Upgrade(
 
     private companion object {
         const val TAG = "DvCmV40Upgrade"
+
+        // An HEVC NAL of type 62 in layer 0, temporal id 0: the header libdovi and the crate write.
+        const val RPU_HEADER_0: Byte = 0x7C
+        const val RPU_HEADER_1: Byte = 0x01
+        const val NAL_TYPE_UNSPEC62 = 62
+
+        fun isRpuNal(header0: Byte): Boolean = ((header0.toInt() and 0xFF) ushr 1) and 0x3F == NAL_TYPE_UNSPEC62
     }
 }
