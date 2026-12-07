@@ -55,9 +55,10 @@ internal fun defaultRpuSource(
  * [updateDolbyVisionConversion] replaces a track's RPU source when its first AU
  * adds static metadata.
  *
- * With [cmV40Upgrade], an RPU a Dolby Vision track already carries (kept as read, or
- * just converted from Profile 7) gains the CM v4.0 extension when it has only CM v2.9
- * metadata. Unconverted Profile 7 and stripped RPUs are not touched.
+ * With [cmV40Upgrade], an RPU a Dolby Vision track already carries (in the sample and kept
+ * as read, or just converted from Profile 7) gains the CM v4.0 extension when it has only
+ * CM v2.9 metadata. Unconverted Profile 7 and stripped RPUs are not touched, and neither is
+ * a BlockAdditional RPU kept as read, which no path appends to its sample.
  */
 @UnstableApi
 internal class DolbyVisionMatroskaTransformer(
@@ -187,7 +188,10 @@ internal class DolbyVisionMatroskaTransformer(
         if (stripRpuOnly) return ByteArray(0)
         val profile = resolveProfile(null, dolbyVisionConfigBytes)
         if (!config.shouldConvert(profile)) {
-            return if (rewritesRpus && profile != 7) rewriteRpuNal(blockAdditionalData) else null
+            // Upstream's L5 rewrite only. A BlockAdditional RPU kept as read never reaches its sample
+            // (transformHevcSample appends one only when it converts it), so the CM v4.0 upgrade
+            // has nothing to change here.
+            return if (zeroDoviLevel5 && profile != 7) zeroRpuLevel5Nal(blockAdditionalData) else null
         }
         // Fail fast: a stream that is failing every frame stops burning two
         // libdovi calls per frame for nothing.
@@ -669,9 +673,9 @@ internal class DolbyVisionMatroskaTransformer(
         return length
     }
 
-    private fun rewriteRpuNal(nal: ByteArray): ByteArray? {
-        val outLen = rewriteRpu(nal, 0, nal.size)
-        return if (outLen > 0) rewrittenRpu.copyOfRange(0, outLen) else null
+    private fun zeroRpuLevel5Nal(nal: ByteArray): ByteArray? {
+        val outLen = zeroLevel5Rpu(nal, 0, nal.size)
+        return if (outLen > 0) rpuOutputBuffer().copyOfRange(0, outLen) else null
     }
 
     /**
