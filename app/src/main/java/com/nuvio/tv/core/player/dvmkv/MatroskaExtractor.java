@@ -333,7 +333,13 @@ public class MatroskaExtractor implements Extractor {
      * static metadata SEI, each null when absent.
      */
     default void onHevcMasteringDisplay(
-        @Nullable float[] containerPrimaries, @Nullable DvSeiStatic hvcCSeiStatic) {}
+        int trackId, @Nullable float[] containerPrimaries, @Nullable DvSeiStatic hvcCSeiStatic) {}
+
+    /**
+     * Fork (DV8.3): the track whose BlockAdditional data or sample the next call carries. One
+     * transformer serves every track of the file.
+     */
+    default void onDolbyVisionTrack(int trackId) {}
 
     /** Fork (DV2.7): the extractor starts reading at a new position, after a seek or a resync. */
     default void onReset() {}
@@ -2459,6 +2465,7 @@ public class MatroskaExtractor implements Extractor {
 
       if (dolbyVisionSampleTransformer != null && !track.hasContentEncryption) {
         try {
+          dolbyVisionSampleTransformer.onDolbyVisionTrack(track.number);
           byte[] transformed =
               dolbyVisionSampleTransformer.onDolbyVisionBlockAdditionalData(
                   blockAdditionalData, track.blockAddIdType, track.dolbyVisionConfigBytes);
@@ -2859,6 +2866,7 @@ public class MatroskaExtractor implements Extractor {
       if (track.requiresDolbyVisionTransform) {
         try {
           dolbyVisionSampleTransformer.onSampleTimeUs(blockTimeUs);
+          dolbyVisionSampleTransformer.onDolbyVisionTrack(track.number);
           byte[] transformedPayload;
           if (track.isDolbyVisionConverted()) {
             // Fork (DV2.7): frame 0 is the track's first AU in the Cluster that held it when the
@@ -4714,7 +4722,7 @@ public class MatroskaExtractor implements Extractor {
               && dolbyVisionSampleTransformer.probesFirstSample(codecs, dolbyVisionConfigBytes);
       // Fork (DV8.3): L9 of the CM v4.0 upgrade is decided from these, wherever playback starts.
       if (isHevc && requiresDolbyVisionTransform) {
-        dolbyVisionSampleTransformer.onHevcMasteringDisplay(masteringPrimaries(), hevcSeiStatic);
+        dolbyVisionSampleTransformer.onHevcMasteringDisplay(number, masteringPrimaries(), hevcSeiStatic);
       }
     }
 
