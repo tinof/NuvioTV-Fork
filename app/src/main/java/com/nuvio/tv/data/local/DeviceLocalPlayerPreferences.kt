@@ -2,6 +2,7 @@ package com.nuvio.tv.data.local
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -125,9 +126,23 @@ class DeviceLocalPlayerPreferences @Inject constructor(
         }
     }
 
-    val dvCmV40Upgrade: Flow<DvCmV40UpgradeSettings> = store.data.map { prefs ->
+    val dvCmV40Upgrade: Flow<DvCmV40UpgradeSettings> = store.data.map { prefs -> readDvCmV40Upgrade(prefs) }
+
+    suspend fun setDvCmV40Upgrade(settings: DvCmV40UpgradeSettings) {
+        updateDvCmV40Upgrade { settings }
+    }
+
+    /**
+     * Applies [change] to the stored settings inside one edit, so two choices made from the same
+     * shown state both stay.
+     */
+    suspend fun updateDvCmV40Upgrade(change: (DvCmV40UpgradeSettings) -> DvCmV40UpgradeSettings) {
+        store.edit { prefs -> writeDvCmV40Upgrade(prefs, change(readDvCmV40Upgrade(prefs))) }
+    }
+
+    private fun readDvCmV40Upgrade(prefs: Preferences): DvCmV40UpgradeSettings {
         val defaults = DvCmV40UpgradeSettings()
-        DvCmV40UpgradeSettings(
+        return DvCmV40UpgradeSettings(
             enabled = prefs[dvCmV40UpgradeKey] ?: defaults.enabled,
             sourcePrimaries = prefs[dvCmV40SourcePrimariesKey] ?: defaults.sourcePrimaries,
             saturationTrims = prefs[dvCmV40SaturationTrimsKey] ?: defaults.saturationTrims,
@@ -135,13 +150,11 @@ class DeviceLocalPlayerPreferences @Inject constructor(
         )
     }
 
-    suspend fun setDvCmV40Upgrade(settings: DvCmV40UpgradeSettings) {
-        store.edit { prefs ->
-            prefs[dvCmV40UpgradeKey] = settings.enabled
-            prefs[dvCmV40SourcePrimariesKey] = settings.sourcePrimaries
-            prefs[dvCmV40SaturationTrimsKey] = settings.saturationTrims
-            prefs[dvCmV40LuminanceTrimsKey] = settings.luminanceTrims
-        }
+    private fun writeDvCmV40Upgrade(prefs: MutablePreferences, settings: DvCmV40UpgradeSettings) {
+        prefs[dvCmV40UpgradeKey] = settings.enabled
+        prefs[dvCmV40SourcePrimariesKey] = settings.sourcePrimaries
+        prefs[dvCmV40SaturationTrimsKey] = settings.saturationTrims
+        prefs[dvCmV40LuminanceTrimsKey] = settings.luminanceTrims
     }
 
     val tunneledSurfaceFill: Flow<Boolean> = store.data.map { prefs ->

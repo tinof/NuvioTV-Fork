@@ -421,8 +421,10 @@ class PlaybackSettingsViewModel @Inject constructor(
         deviceLocalPlayerPreferences.setZeroDoviLevel5(enabled)
     }
 
-    suspend fun setDvCmV40Upgrade(settings: com.nuvio.tv.data.local.DvCmV40UpgradeSettings) {
-        deviceLocalPlayerPreferences.setDvCmV40Upgrade(settings)
+    suspend fun updateDvCmV40Upgrade(
+        change: (com.nuvio.tv.data.local.DvCmV40UpgradeSettings) -> com.nuvio.tv.data.local.DvCmV40UpgradeSettings
+    ) {
+        deviceLocalPlayerPreferences.updateDvCmV40Upgrade(change)
     }
 
     suspend fun setUseLibass(enabled: Boolean) {
