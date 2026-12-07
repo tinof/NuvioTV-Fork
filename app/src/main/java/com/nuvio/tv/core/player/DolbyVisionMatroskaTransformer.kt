@@ -315,6 +315,10 @@ internal class DolbyVisionMatroskaTransformer(
         return null
     }
 
+    override fun onHevcMasteringDisplay(containerPrimaries: FloatArray?, hvcCSeiStatic: DvSeiStatic?) {
+        cmV40Upgrade?.onTrack(containerPrimaries, hvcCSeiStatic?.masteringPrimaries)
+    }
+
     override fun onRelease() {
         for (injector in convertedTracks.values) injector.release()
         convertedTracks.clear()

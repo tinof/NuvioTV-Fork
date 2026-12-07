@@ -57,6 +57,10 @@ class DvCmV40UpgradeTest {
         137 to fakeMasteringPayload(listOf(8500 to 39850, 6550 to 2300, 35400 to 14600))
     )
 
+    // R, G, B and the white point, as the container and the parsed SEI give them.
+    private val bt2020 = floatArrayOf(0.708f, 0.292f, 0.170f, 0.797f, 0.131f, 0.046f, 0.3127f, 0.3290f)
+    private val p3 = floatArrayOf(0.680f, 0.320f, 0.265f, 0.690f, 0.150f, 0.060f, 0.3127f, 0.3290f)
+
     private fun sample(vararg nals: ByteArray): ByteArray {
         val out = ByteArrayOutputStream()
         for (nal in nals) {
@@ -128,7 +132,76 @@ class DvCmV40UpgradeTest {
         assertEquals(DoviRpuBuilder.L8_FROM_L2_SATURATION, options.l8FromL2)
     }
 
-    // L9: the first access unit decides.
+    // L9: the track decides at init, else the first access unit.
+
+    @Test
+    fun `the track's mastering display names L9, the container's before the hvcC's`() {
+        for ((container, hvcC, index) in listOf(
+            Triple(bt2020, p3, DoviRpuBuilder.PRIMARIES_BT2020),
+            Triple(null, bt2020, DoviRpuBuilder.PRIMARIES_BT2020),
+            Triple(p3, null, DoviRpuBuilder.PRIMARIES_P3_D65),
+            // Chromaticities that name no gamut leave it to the next source.
+            Triple(floatArrayOf(0.5f, 0.5f, 0.3f, 0.6f, 0.2f, 0.1f), bt2020, DoviRpuBuilder.PRIMARIES_BT2020),
+        )) {
+            val native = appending()
+            val upgrade = upgrade(native)
+            upgrade.onTrack(container, hvcC)
+            upgrade.upgrade(rpu, 0, rpu.size)
+            assertEquals(index, native.calls.single().sourcePrimaries)
+        }
+    }
+
+    @Test
+    fun `a resumed playback gets the L9 of a playback from the start`() {
+        // From the start the first access unit carries the SEI; after a resume it may not.
+        val fromStart = sample(p3Sei, idr, rpu)
+        val resumed = sample(idr, rpu)
+        for (firstDelivered in listOf(fromStart, resumed)) {
+            val native = appending()
+            val upgrade = upgrade(native)
+            upgrade.onTrack(bt2020, null)
+            upgrade.onAccessUnit(firstDelivered, firstDelivered.size, 4)
+            upgrade.upgrade(rpu, 0, rpu.size)
+            assertEquals(DoviRpuBuilder.PRIMARIES_BT2020, native.calls.single().sourcePrimaries)
+        }
+    }
+
+    @Test
+    fun `a track that states no mastering display leaves L9 to the first access unit`() {
+        val native = appending()
+        val upgrade = upgrade(native)
+        upgrade.onTrack(null, null)
+        val au = sample(bt2020Sei, idr, rpu)
+        upgrade.onAccessUnit(au, au.size, 4)
+        upgrade.upgrade(rpu, 0, rpu.size)
+        assertEquals(DoviRpuBuilder.PRIMARIES_BT2020, native.calls.single().sourcePrimaries)
+    }
+
+    @Test
+    fun `with the choice off, the track's mastering display is not read`() {
+        val native = appending()
+        val upgrade = upgrade(native, DvCmV40Upgrade.Options(sourcePrimaries = false))
+        upgrade.onTrack(bt2020, bt2020)
+        upgrade.upgrade(rpu, 0, rpu.size)
+        assertEquals(DoviRpuBuilder.PRIMARIES_SAFE_DEFAULT, native.calls.single().sourcePrimaries)
+    }
+
+    @Test
+    fun `the log line names where L9 came from`() {
+        fun line(decide: (DvCmV40Upgrade) -> Unit): String {
+            val lines = mutableListOf<String>()
+            val upgrade = DvCmV40Upgrade(DvCmV40Upgrade.Options(), appending(), log = { lines += it }, check = anyRpu)
+            decide(upgrade)
+            upgrade.upgrade(rpu, 0, rpu.size)
+            return lines.single()
+        }
+        val container = line { it.onTrack(bt2020, p3) }
+        assertTrue(container, container.contains("L9 BT.2020 from the container's mastering display"))
+        val hvcC = line { it.onTrack(null, bt2020) }
+        assertTrue(hvcC, hvcC.contains("L9 BT.2020 from the stream's mastering display"))
+        val none = line { it.onTrack(null, null) }
+        assertTrue(none, none.contains("L9 P3-D65 from the safe default"))
+    }
 
     @Test
     fun `the first access unit's mastering display names L9`() {
@@ -329,6 +402,16 @@ class DvCmV40UpgradeTest {
         // The access unit was seen before its RPU: L9 comes from its SEI.
         assertEquals(DoviRpuBuilder.PRIMARIES_P3_D65, native.calls.first().sourcePrimaries)
         assertEquals(rpu.toList(), native.calls.first().nal)
+    }
+
+    @Test
+    fun `the transformer hands the track's mastering display to the upgrade`() {
+        val native = appending()
+        val transformer = transformer(upgrade(native))
+        transformer.onHevcMasteringDisplay(null, DvSeiStatic(masteringPrimaries = bt2020))
+        // The first access unit delivered has no SEI, as after a resume.
+        transformer.transform(sample(idr, rpu))
+        assertEquals(DoviRpuBuilder.PRIMARIES_BT2020, native.calls.single().sourcePrimaries)
     }
 
     @Test
