@@ -458,10 +458,49 @@ class DvCmV40UpgradeTest {
     fun `the transformer hands the track's mastering display to the upgrade`() {
         val native = appending()
         val transformer = transformer(upgrade(native))
-        transformer.onHevcMasteringDisplay(null, DvSeiStatic(masteringPrimaries = bt2020))
+        transformer.onHevcMasteringDisplay(1, null, DvSeiStatic(masteringPrimaries = bt2020))
         // The first access unit delivered has no SEI, as after a resume.
+        transformer.onDolbyVisionTrack(1)
         transformer.transform(sample(idr, rpu))
         assertEquals(DoviRpuBuilder.PRIMARIES_BT2020, native.calls.single().sourcePrimaries)
+    }
+
+    @Test
+    fun `each track of a file gets the L9 of its own mastering display`() {
+        val native = appending()
+        val transformer = transformer(upgrade(native))
+        // Track 1 states BT.2020 and track 2 P3-D65, both at track init, before any sample.
+        transformer.onHevcMasteringDisplay(1, null, DvSeiStatic(masteringPrimaries = bt2020))
+        transformer.onHevcMasteringDisplay(2, null, DvSeiStatic(masteringPrimaries = p3))
+        // Track 2 delivers the first sample.
+        transformer.onDolbyVisionTrack(2)
+        transformer.transform(sample(p3Sei, idr, rpu))
+        transformer.onDolbyVisionTrack(1)
+        transformer.transform(sample(idr, rpu))
+        transformer.onDolbyVisionTrack(2)
+        transformer.transform(sample(idr, rpu))
+        assertEquals(
+            listOf(DoviRpuBuilder.PRIMARIES_P3_D65, DoviRpuBuilder.PRIMARIES_BT2020, DoviRpuBuilder.PRIMARIES_P3_D65),
+            native.calls.map { it.sourcePrimaries }
+        )
+    }
+
+    @Test
+    fun `a track that states nothing at init takes its own first access unit, not another track's display`() {
+        val native = appending()
+        val upgrade = upgrade(native)
+        upgrade.onTrack(bt2020, null, trackId = 1)
+        upgrade.onTrack(null, null, trackId = 2)
+        upgrade.selectTrack(2)
+        val au = sample(p3Sei, idr, rpu)
+        upgrade.onAccessUnit(au, au.size, 4)
+        upgrade.upgrade(rpu, 0, rpu.size)
+        upgrade.selectTrack(1)
+        upgrade.upgrade(rpu, 0, rpu.size)
+        assertEquals(
+            listOf(DoviRpuBuilder.PRIMARIES_P3_D65, DoviRpuBuilder.PRIMARIES_BT2020),
+            native.calls.map { it.sourcePrimaries }
+        )
     }
 
     @Test

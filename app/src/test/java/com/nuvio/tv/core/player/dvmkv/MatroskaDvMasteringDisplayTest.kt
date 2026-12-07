@@ -1,20 +1,29 @@
 package com.nuvio.tv.core.player.dvmkv
 
+import android.text.TextUtils
+import android.util.SparseArray
 import androidx.media3.common.C
 import androidx.media3.common.DataReader
+import androidx.media3.common.Format
 import androidx.media3.common.ParserException
+import androidx.media3.common.util.ParsableByteArray
 import androidx.media3.extractor.DefaultExtractorInput
 import androidx.media3.extractor.Extractor
 import androidx.media3.extractor.ExtractorOutput
 import androidx.media3.extractor.PositionHolder
+import androidx.media3.extractor.TrackOutput
 import androidx.media3.extractor.text.SubtitleParser
 import com.nuvio.tv.core.player.DolbyVisionBaseLayerColorTest
 import com.nuvio.tv.core.player.DvSeiStatic
 import com.nuvio.tv.core.player.HevcColourFixtures
 import com.nuvio.tv.core.player.fakeMasteringPayload
 import com.nuvio.tv.core.player.fakeSeiNal
+import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkStatic
+import io.mockk.unmockkStatic
 import java.io.ByteArrayOutputStream
+import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -29,19 +38,79 @@ import org.junit.Test
  */
 class MatroskaDvMasteringDisplayTest {
 
+    // Media3's Log needs TextUtils, a stub on the JVM.
     @Before
-    fun dolbyVisionMode() {
+    fun setUp() {
         DolbyVisionCompatibility.setHdr10BaseLayerModeActive(false)
+        mockkStatic(TextUtils::class)
+        every { TextUtils.isEmpty(any()) } answers { firstArg<CharSequence?>().isNullOrEmpty() }
+    }
+
+    @After
+    fun releaseTextUtils() {
+        unmockkStatic(TextUtils::class)
     }
 
     private class Recording(private val transforms: Boolean = true) : MatroskaExtractor.DolbyVisionSampleTransformer {
         val calls = mutableListOf<Pair<FloatArray?, DvSeiStatic?>>()
 
+        /** Every call in order: `display <track>`, `track <track>`, `sample`. */
+        val events = mutableListOf<String>()
+
         override fun shouldTransform(codecs: String?, dolbyVisionConfigBytes: ByteArray?) = transforms
 
-        override fun onHevcMasteringDisplay(containerPrimaries: FloatArray?, hvcCSeiStatic: DvSeiStatic?) {
+        override fun onHevcMasteringDisplay(trackId: Int, containerPrimaries: FloatArray?, hvcCSeiStatic: DvSeiStatic?) {
             calls += containerPrimaries to hvcCSeiStatic
+            events += "display $trackId"
         }
+
+        override fun onDolbyVisionTrack(trackId: Int) {
+            events += "track $trackId"
+        }
+
+        override fun transformHevcSample(
+            sampleLengthDelimitedData: ByteArray?,
+            sampleLength: Int,
+            nalUnitLengthFieldLength: Int,
+            blockAdditionalData: ByteArray?,
+            dolbyVisionConfigBytes: ByteArray?
+        ): ByteArray? {
+            events += "sample"
+            return null
+        }
+    }
+
+    /** The JVM stub SparseArray keeps nothing; the extractor needs one that does to reach a Cluster. */
+    private class MapSparseArray<E> : SparseArray<E>() {
+        private val map = sortedMapOf<Int, E>()
+        override fun get(key: Int): E? = map[key]
+        override fun put(key: Int, value: E) {
+            map[key] = value
+        }
+        override fun size(): Int = map.size
+        override fun valueAt(index: Int): E = map.values.elementAt(index)
+    }
+
+    private class LiveExtractor(transformer: DolbyVisionSampleTransformer) :
+        MatroskaExtractor(SubtitleParser.Factory.UNSUPPORTED, 0, transformer) {
+        init {
+            MatroskaExtractor::class.java.getDeclaredField("tracks")
+                .apply { isAccessible = true }
+                .set(this, MapSparseArray<Any>())
+        }
+    }
+
+    private class ConsumingTrackOutput : TrackOutput {
+        override fun format(format: Format) = Unit
+
+        override fun sampleData(input: DataReader, length: Int, allowEndOfInput: Boolean, sampleDataPart: Int): Int =
+            input.read(ByteArray(length), 0, length)
+
+        override fun sampleData(data: ParsableByteArray, length: Int, sampleDataPart: Int) {
+            data.skipBytes(length)
+        }
+
+        override fun sampleMetadata(timeUs: Long, flags: Int, size: Int, offset: Int, cryptoData: TrackOutput.CryptoData?) = Unit
     }
 
     // R, G, B and the white point, as MasteringMetadata orders its chromaticities.
@@ -88,6 +157,30 @@ class MatroskaDvMasteringDisplayTest {
     }
 
     @Test
+    fun `each track reports its own mastering display and is named before its samples`() {
+        val recording = Recording()
+        val p3Track = track(hvcC(fakeSeiNal(137 to fakeMasteringPayload())), colour = null, number = 2)
+        val bt2020Track = track(hvcC(), colour = element(0x55B0, masteringMetadata(bt2020)), number = 1)
+        // An IDR slice per block: track 2 delivers the first sample, then track 1.
+        val slice = byteArrayOf(0, 0, 0, 5, 0x26, 0x01, 0xAF.toByte(), 0x00, 0x10)
+        val cluster = element(
+            0x1F43B675,
+            uint(0xE7, 0),
+            element(0xA3, byteArrayOf(0x82.toByte(), 0, 0, 0x80.toByte()), slice),
+            element(0xA3, byteArrayOf(0x81.toByte(), 0, 0, 0x80.toByte()), slice),
+        )
+        read(bt2020Track + p3Track, recording, cluster)
+
+        assertEquals(
+            listOf("display 1", "display 2", "track 2", "sample", "track 1", "sample"),
+            recording.events
+        )
+        assertArrayEquals(bt2020, recording.calls[0].first, 0f)
+        assertNull(recording.calls[1].first)
+        assertTrue(recording.calls[1].second!!.masteringPrimaries != null)
+    }
+
+    @Test
     fun `a track off the transform path is not reported`() {
         val recording = Recording(transforms = false)
         readTracks(track(hvcC(), colour = element(0x55B0, masteringMetadata(bt2020))), recording)
@@ -95,11 +188,11 @@ class MatroskaDvMasteringDisplayTest {
     }
 
     /** A Profile 8 HEVC track entry with [hvcC] as its CodecPrivate and [colour] in its Video element. */
-    private fun track(hvcC: ByteArray, colour: ByteArray?): ByteArray {
+    private fun track(hvcC: ByteArray, colour: ByteArray?, number: Int = 1): ByteArray {
         val video = listOfNotNull(uint(0xB0, 3840), uint(0xBA, 2160), colour)
         return element(
             0xAE,
-            uint(0xD7, 1),
+            uint(0xD7, number),
             uint(0x83, 1),
             element(0x86, "V_MPEGH/ISO/HEVC".toByteArray()),
             element(0x63A2, hvcC),
@@ -112,12 +205,17 @@ class MatroskaDvMasteringDisplayTest {
         )
     }
 
-    private fun readTracks(trackEntry: ByteArray, transformer: MatroskaExtractor.DolbyVisionSampleTransformer) {
+    private fun readTracks(trackEntry: ByteArray, transformer: MatroskaExtractor.DolbyVisionSampleTransformer) =
+        read(trackEntry, transformer, cluster = ByteArray(0))
+
+    private fun read(trackEntries: ByteArray, transformer: MatroskaExtractor.DolbyVisionSampleTransformer, cluster: ByteArray) {
         val header = element(0x1A45DFA3, element(0x4282, "matroska".toByteArray()), uint(0x4287, 4), uint(0x4285, 2))
         val info = element(0x1549A966, uint(0x2AD7B1, 1_000_000))
-        val file = header + element(0x18538067, info, element(0x1654AE6B, trackEntry))
-        val extractor = MatroskaExtractor(SubtitleParser.Factory.UNSUPPORTED, 0, transformer)
-        extractor.init(mockk<ExtractorOutput>(relaxed = true))
+        val file = header + element(0x18538067, info, element(0x1654AE6B, trackEntries), cluster)
+        val extractor = LiveExtractor(transformer)
+        val output = mockk<ExtractorOutput>(relaxed = true)
+        every { output.track(any(), any()) } answers { ConsumingTrackOutput() }
+        extractor.init(output)
         var position = 0
         val reader = object : DataReader {
             override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
@@ -131,7 +229,7 @@ class MatroskaDvMasteringDisplayTest {
         val input = DefaultExtractorInput(reader, 0, file.size.toLong())
         val holder = PositionHolder()
         try {
-            repeat(50) {
+            repeat(200) {
                 if (extractor.read(input, holder) == Extractor.RESULT_END_OF_INPUT) return
             }
         } catch (e: ParserException) {
