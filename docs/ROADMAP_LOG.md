@@ -10,6 +10,44 @@ from the second. Line numbers are as of commit 8db45982c.
 From 2026-10-16, roadmap steps carry stable IDs (`<item>.<n>`, for example `R2.1`), and entries from then
 on name the step ID and the PR.
 
+## 2026-12-07: DV8.3 Review fixes of the CM v4.0 upgrade (PR #117)
+
+- [DV8.3][desk] Four fixes from the review of DV8.1 on 2026-12-07, and the counts. (a) An RPU the stream
+  delivers passes `DoviRpuGuard` before `libnuvio_rpu.so` reads it, as before libdovi: the `dolby_vision`
+  crate reads the whole RPU before it compares the checksum and sizes two allocations from counts in it.
+  (b) An RPU NAL whose header is not `7C 01` (a layer or temporal id) is upgraded too and keeps its
+  header. (c) L9 is decided at track init from the container's mastering display, then the hvcC's SEI,
+  before the first access unit delivered, so a resumed playback and one from the start agree. (d) A
+  BlockAdditional RPU kept as read is no longer sent to the library: the extractor never appends it to
+  its sample, so the work was lost; the log entry of DV8.1 is corrected. (e) `DV_CM40` logs the RPUs
+  upgraded, kept, refused by the check and failed in the library when the player closes. Gate: unit
+  tests for each of (a) to (e) in `DvCmV40UpgradeTest`, with the guard's shared RPU cases for (a).
+
+- **Why:** a review of DV8.1 by Gemini 4 Carbon on 2026-12-07 raised five findings as P1. Each was read
+  against the code: all five paths exist as described, and none was reproduced as a crash. The fifth (an unlabelled Profile 5 track never takes the transform path) is DV8.4.
+- **Change:** `DvCmV40Upgrade.upgrade` refuses bytes that are not a type 62 NAL or exceed
+  `DoviRpuGuard.MAX_RPU_BYTES`, runs `DoviRpuGuard.check`, and reads a NAL whose header is not `7C 01`
+  through a copy with that header, then puts the NAL's own header back. The extractor's new hooks
+  `onHevcMasteringDisplay` and `onDolbyVisionTrack` give the upgrade each HEVC track's MasteringMetadata
+  and hvcC SEI at track init and name the track before its samples; the first access unit delivered
+  decides L9 only for a track that states neither. The BlockAdditional hook of a track that is not
+  converted is upstream's again (the L5 rewrite alone). `onRelease` logs
+  `DV_CM40: closed: N RPUs upgraded, N kept (...), N refused by the RPU check, N failed in the library`.
+- **Evidence:** `DvCmV40UpgradeTest` (33 tests) and `MatroskaDvMasteringDisplayTest` (5) on the Mac, and
+  the `Checks` workflow on PR #117. For (a): `without another check, the RPU guard decides what the
+  library reads` with the shared cases `p8-no-cmv40`, `block-count-huge` and `pivots-1000`. For (b): `an
+  RPU NAL with a layer or temporal id is read with the plain header and keeps its own`. For (c): `a
+  resumed playback gets the L9 of a playback from the start` and the extractor tests with a container
+  and an hvcC mastering display. For (d): `a BlockAdditional RPU kept as read is not sent to the
+  library`. For (e): `closing logs how many RPUs were upgraded, kept, refused and failed`.
+- **Review:** CodeRabbit raised one finding, fixed: with two video tracks in one file the first track's
+  mastering display decided L9 for both (`each track of a file gets the L9 of its own mastering
+  display`, red before the fix). The Neon extra pass did not run: the Gemini five-hour limit read 29%.
+- **Not covered:** nothing ran on the Shield, and no damaged RPU was shown to end the process there.
+  The Rust library is unchanged, so it still reads what it is given; the check sits in Kotlin, in front
+  of its one caller. A title whose mastering display is only in the SEI of its first frame, with none
+  in the container or the hvcC, still gets the safe default after a resume.
+
 ## 2026-12-07: DV8.1 CM v4.0 metadata for CM v2.9 Dolby Vision titles (PR #116)
 
 - [DV8.1][desk] RPUs with only CM v2.9 metadata gain the CM v4.0 extension during playback, in Matroska:
