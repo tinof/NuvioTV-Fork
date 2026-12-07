@@ -29,7 +29,8 @@ import com.nuvio.tv.core.player.DoviRpuGuard.Verdict
  * The first RPU of each outcome is logged, and [onRelease] logs how many RPUs had which outcome:
  * a title whose RPUs are only partly upgraded changes its mapping from frame to frame.
  *
- * One instance per extractor, called on its loading thread.
+ * One instance per extractor, called on its loading thread. L9 is kept per track ([selectTrack]):
+ * a file can hold video tracks with different mastering displays.
  */
 internal class DvCmV40Upgrade(
     private val options: Options = Options(),
@@ -66,9 +67,19 @@ internal class DvCmV40Upgrade(
         fun verdict(nal: ByteArray, offset: Int, length: Int): Verdict
     }
 
-    // L9's index once decided; it then holds for the whole stream, so L9 never changes mid-title.
-    private var primaries: Int? = null
-    private var primariesSource = FROM_DEFAULT
+    // A track's L9: its index once decided, which then holds for the whole stream, so L9 never
+    // changes mid-title, and where it came from.
+    private class L9(var index: Int? = null, var source: String = FROM_DEFAULT)
+
+    private val l9ByTrack = HashMap<Int, L9>()
+    private var l9 = l9Of(DEFAULT_TRACK)
+
+    private fun l9Of(trackId: Int): L9 = l9ByTrack.getOrPut(trackId) { L9() }
+
+    /** The track whose access units and RPUs the next calls carry. */
+    fun selectTrack(trackId: Int) {
+        l9 = l9Of(trackId)
+    }
     private var upgradeLogged = false
     private var keepLogged = false
     private var failureLogged = false
@@ -80,33 +91,34 @@ internal class DvCmV40Upgrade(
     private var plainHeader = ByteArray(0)
 
     /**
-     * Decides L9 at track init from the mastering display the track states before any sample: the
+     * Decides L9 of [trackId] at track init from the mastering display it states before any sample: the
      * container's (Matroska MasteringMetadata, R G B as x y pairs), then the hvcC's SEI, the order
      * the conversion of HDR10+ tracks reads them in. Both are the same wherever playback starts.
      * Without either, [onAccessUnit] decides.
      */
-    fun onTrack(containerPrimaries: FloatArray?, hvcCPrimaries: FloatArray?) {
-        if (primaries != null || !options.sourcePrimaries) return
+    fun onTrack(containerPrimaries: FloatArray?, hvcCPrimaries: FloatArray?, trackId: Int = DEFAULT_TRACK) {
+        val track = l9Of(trackId)
+        if (track.index != null || !options.sourcePrimaries) return
         val fromContainer = Hdr10PlusDvRpuSource.gamutOf(containerPrimaries)
         val index = fromContainer ?: Hdr10PlusDvRpuSource.gamutOf(hvcCPrimaries) ?: return
-        primaries = index
-        primariesSource = if (fromContainer != null) FROM_CONTAINER else FROM_STREAM
+        track.index = index
+        track.source = if (fromContainer != null) FROM_CONTAINER else FROM_STREAM
     }
 
     /**
-     * Decides L9 from the first access unit the extractor delivers, a keyframe with its SEI at a
-     * start and after a seek, unless [onTrack] has. Later access units do not change it.
+     * Decides L9 from the first access unit the extractor delivers for the track, a keyframe with
+     * its SEI at a start and after a seek, unless [onTrack] has. Later access units do not change it.
      */
     fun onAccessUnit(sample: ByteArray, sampleLength: Int, nalUnitLengthFieldLength: Int) {
-        if (primaries != null) return
+        if (l9.index != null) return
         val fromSei = if (options.sourcePrimaries) {
             val sei = HevcInitNals.readAuPrefix(sample, sampleLength, sampleLength, nalUnitLengthFieldLength).seiStatic
             Hdr10PlusDvRpuSource.gamutOf(sei?.masteringPrimaries)
         } else {
             null
         }
-        primaries = fromSei ?: DoviRpuBuilder.PRIMARIES_SAFE_DEFAULT
-        primariesSource = if (fromSei != null) FROM_STREAM else FROM_DEFAULT
+        l9.index = fromSei ?: DoviRpuBuilder.PRIMARIES_SAFE_DEFAULT
+        l9.source = if (fromSei != null) FROM_STREAM else FROM_DEFAULT
     }
 
     /**
@@ -115,7 +127,7 @@ internal class DvCmV40Upgrade(
      * whose container and hvcC state no mastering display) fixes it at the safe default.
      */
     fun upgrade(nal: ByteArray, offset: Int, length: Int): ByteArray? {
-        val index = primaries ?: DoviRpuBuilder.PRIMARIES_SAFE_DEFAULT.also { primaries = it }
+        val index = l9.index ?: DoviRpuBuilder.PRIMARIES_SAFE_DEFAULT.also { l9.index = it }
         if (length < 2 || offset < 0 || offset > nal.size - length || !isRpuNal(nal[offset])) {
             return refused(Verdict.BAD_START)
         }
@@ -192,7 +204,7 @@ internal class DvCmV40Upgrade(
     }
 
     private fun describe(index: Int): String {
-        val l9 = when (index) {
+        val name = when (index) {
             DoviRpuBuilder.PRIMARIES_P3_D65 -> "P3-D65"
             DoviRpuBuilder.PRIMARIES_BT709 -> "BT.709"
             DoviRpuBuilder.PRIMARIES_BT2020 -> "BT.2020"
@@ -204,11 +216,14 @@ internal class DvCmV40Upgrade(
             options.luminanceTrims -> "luminance trims of the 100-nit L2"
             else -> "none"
         }
-        return "L9 $l9 from $primariesSource, L8 $l8, L3 neutral, L11 cinema"
+        return "L9 $name from ${l9.source}, L8 $l8, L3 neutral, L11 cinema"
     }
 
     private companion object {
         const val TAG = "DvCmV40Upgrade"
+
+        // The track of a caller that names none.
+        const val DEFAULT_TRACK = -1
 
         // Where L9 came from, as the log line names it.
         const val FROM_CONTAINER = "the container's mastering display"
