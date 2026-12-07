@@ -326,6 +326,7 @@ internal class DolbyVisionMatroskaTransformer(
     override fun onRelease() {
         for (injector in convertedTracks.values) injector.release()
         convertedTracks.clear()
+        cmV40Upgrade?.onRelease()
     }
 
     override fun injectDolbyVisionRpu(

@@ -297,6 +297,56 @@ class DvCmV40UpgradeTest {
         assertTrue(lines[2], lines[2].contains("RPU_REWRITE"))
     }
 
+    @Test
+    fun `closing logs how many RPUs were upgraded, kept, refused and failed`() {
+        val lines = mutableListOf<String>()
+        val native = appending()
+        var verdict = Verdict.OK
+        val upgrade = DvCmV40Upgrade(DvCmV40Upgrade.Options(), native, log = { lines += it }, check = { _, _, _ -> verdict })
+        repeat(4) { upgrade.upgrade(rpu, 0, rpu.size) }
+        native.answer = { Outcome.Ok(null) }
+        repeat(3) { upgrade.upgrade(rpu, 0, rpu.size) }
+        native.answer = { Outcome.Failed(Code.RPU_REWRITE) }
+        repeat(2) { upgrade.upgrade(rpu, 0, rpu.size) }
+        verdict = Verdict.BAD_CRC
+        upgrade.upgrade(rpu, 0, rpu.size)
+        // Not an RPU NAL: refused before the check.
+        upgrade.upgrade(idr, 0, idr.size)
+
+        upgrade.onRelease()
+
+        assertEquals(
+            "DV_CM40: closed: 4 RPUs upgraded, 3 kept (CM v4.0 already, or no display management data), " +
+                "2 refused by the RPU check, 2 failed in the library",
+            lines.last()
+        )
+        // A second release has nothing new to say.
+        val logged = lines.size
+        upgrade.onRelease()
+        assertEquals(logged, lines.size)
+    }
+
+    @Test
+    fun `closing a title that had no RPU logs nothing`() {
+        val lines = mutableListOf<String>()
+        val upgrade = DvCmV40Upgrade(DvCmV40Upgrade.Options(), appending(), log = { lines += it }, check = anyRpu)
+        val au = sample(p3Sei, idr)
+        upgrade.onAccessUnit(au, au.size, 4)
+        upgrade.onRelease()
+        assertTrue(lines.isEmpty())
+    }
+
+    @Test
+    fun `the transformer's release closes the upgrade`() {
+        val lines = mutableListOf<String>()
+        val transformer = transformer(
+            DvCmV40Upgrade(DvCmV40Upgrade.Options(), appending(), log = { lines += it }, check = anyRpu)
+        )
+        repeat(2) { transformer.transform(sample(idr, rpu)) }
+        transformer.onRelease()
+        assertTrue(lines.last(), lines.last().startsWith("DV_CM40: closed: 2 RPUs upgraded, 0 kept"))
+    }
+
     // The check before the library, and the NAL header.
 
     @Test
