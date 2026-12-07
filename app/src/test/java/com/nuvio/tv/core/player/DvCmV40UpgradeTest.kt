@@ -3,6 +3,7 @@ package com.nuvio.tv.core.player
 import androidx.media3.common.util.UnstableApi
 import com.nuvio.tv.core.player.DoviRpuBuilder.Code
 import com.nuvio.tv.core.player.DoviRpuBuilder.Outcome
+import com.nuvio.tv.core.player.DoviRpuGuard.Verdict
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -65,8 +66,23 @@ class DvCmV40UpgradeTest {
         return out.toByteArray()
     }
 
-    private fun upgrade(native: DvCmV40Upgrade.Native, options: DvCmV40Upgrade.Options = DvCmV40Upgrade.Options()) =
-        DvCmV40Upgrade(options, native, log = {})
+    // The RPUs here are a few marker bytes, which the real check refuses.
+    private val anyRpu = DvCmV40Upgrade.Check { _, _, _ -> Verdict.OK }
+
+    private fun upgrade(
+        native: DvCmV40Upgrade.Native,
+        options: DvCmV40Upgrade.Options = DvCmV40Upgrade.Options(),
+        check: DvCmV40Upgrade.Check = anyRpu,
+    ) = DvCmV40Upgrade(options, native, log = {}, check = check)
+
+    /** A case of `dovi/rpu-guard-cases.txt`, the RPUs both guards are tested against. */
+    private fun guardCase(name: String): ByteArray {
+        val hex = javaClass.classLoader!!.getResourceAsStream("dovi/rpu-guard-cases.txt")!!.bufferedReader().readLines()
+            .map { it.trim().split(Regex("\\s+")) }
+            .single { it.first() == name }
+            .last()
+        return ByteArray(hex.length / 2) { hex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+    }
 
     private fun transformer(
         upgrade: DvCmV40Upgrade?,
@@ -194,7 +210,7 @@ class DvCmV40UpgradeTest {
     fun `each kind of answer is logged once`() {
         val lines = mutableListOf<String>()
         val native = appending()
-        val upgrade = DvCmV40Upgrade(DvCmV40Upgrade.Options(), native, log = { lines += it })
+        val upgrade = DvCmV40Upgrade(DvCmV40Upgrade.Options(), native, log = { lines += it }, check = anyRpu)
         val au = sample(p3Sei, idr, rpu)
         upgrade.onAccessUnit(au, au.size, 4)
         repeat(3) { upgrade.upgrade(rpu, 0, rpu.size) }
@@ -206,6 +222,80 @@ class DvCmV40UpgradeTest {
         assertTrue(lines[0], lines[0].contains("L9 P3-D65 from the stream's mastering display"))
         assertTrue(lines[0], lines[0].contains("L8 saturation trims of the 100-nit L2"))
         assertTrue(lines[2], lines[2].contains("RPU_REWRITE"))
+    }
+
+    // The check before the library, and the NAL header.
+
+    @Test
+    fun `an RPU the check refuses never reaches the library`() {
+        val lines = mutableListOf<String>()
+        val native = appending()
+        val upgrade = DvCmV40Upgrade(
+            DvCmV40Upgrade.Options(), native, log = { lines += it }, check = { _, _, _ -> Verdict.BAD_CRC }
+        )
+        repeat(3) { assertNull(upgrade.upgrade(rpu, 0, rpu.size)) }
+        assertTrue(native.calls.isEmpty())
+        assertEquals(1, lines.size)
+        assertTrue(lines[0], lines[0].contains("the RPU check answered BAD_CRC"))
+    }
+
+    @Test
+    fun `without another check, the RPU guard decides what the library reads`() {
+        val native = appending()
+        val upgrade = DvCmV40Upgrade(DvCmV40Upgrade.Options(), native, log = {})
+        val valid = guardCase("p8-no-cmv40")
+        assertArrayEquals(valid.marked(), upgrade.upgrade(valid, 0, valid.size))
+
+        // A count that sizes an allocation in the library, and one changed bit.
+        val damaged = valid.copyOf().also { it[it.size / 2] = (it[it.size / 2].toInt() xor 1).toByte() }
+        for (refused in listOf(guardCase("block-count-huge"), guardCase("pivots-1000"), damaged, rpu)) {
+            assertNull(upgrade.upgrade(refused, 0, refused.size))
+        }
+        assertEquals(listOf(valid.toList()), native.calls.map { it.nal })
+    }
+
+    @Test
+    fun `an RPU NAL with a layer or temporal id is read with the plain header and keeps its own`() {
+        val headers = listOf(byteArrayOf(0x7C, 0x09), byteArrayOf(0x7C, 0x02), byteArrayOf(0x7D, 0x01))
+        for (header in headers) {
+            val checked = mutableListOf<List<Byte>>()
+            val native = appending()
+            val upgrade = upgrade(native, check = { nal, offset, length ->
+                checked += nal.copyOfRange(offset, offset + length).toList()
+                Verdict.OK
+            })
+            val own = header + rpu.copyOfRange(2, rpu.size)
+            val padded = byteArrayOf(0x55) + own + byteArrayOf(0x66)
+
+            assertArrayEquals(own.marked(), upgrade.upgrade(padded, 1, own.size))
+            assertEquals(listOf(rpu.toList()), checked)
+            assertEquals(rpu.toList(), native.calls.single().nal)
+            // The caller's sample is not written to.
+            assertArrayEquals(byteArrayOf(0x55) + own + byteArrayOf(0x66), padded)
+        }
+    }
+
+    @Test
+    fun `a real RPU with a layer id passes the guard and keeps its header`() {
+        val native = appending()
+        val upgrade = DvCmV40Upgrade(DvCmV40Upgrade.Options(), native, log = {})
+        val valid = guardCase("p8-no-cmv40")
+        val layered = valid.copyOf().also { it[1] = 0x09 }
+        assertArrayEquals(layered.marked(), upgrade.upgrade(layered, 0, layered.size))
+        assertEquals(valid.toList(), native.calls.single().nal)
+    }
+
+    @Test
+    fun `bytes that are not an RPU NAL are refused before the check`() {
+        val native = appending()
+        val upgrade = upgrade(native, check = { _, _, _ -> throw AssertionError("checked") })
+        assertNull(upgrade.upgrade(idr, 0, idr.size))
+        assertNull(upgrade.upgrade(rpu, 0, 1))
+        assertNull(upgrade.upgrade(rpu, 4, rpu.size))
+        assertNull(upgrade.upgrade(rpu, -1, 2))
+        val oversized = byteArrayOf(0x7C, 0x09) + ByteArray(DoviRpuGuard.MAX_RPU_BYTES)
+        assertNull(upgrade.upgrade(oversized, 0, oversized.size))
+        assertTrue(native.calls.isEmpty())
     }
 
     // The Matroska transformer.
