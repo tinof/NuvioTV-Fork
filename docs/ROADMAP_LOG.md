@@ -45,6 +45,10 @@ on name the step ID and the PR.
   export would throw on every RPU.
 - **Not covered:** MP4, TS, AV1 and unconverted Profile 7. Nothing ran on the Shield; DV8.2 is the device
   step.
+- **Correction (2026-12-07, DV8.3):** a BlockAdditional RPU kept as read was not covered either. The hook
+  upgraded it, but the extractor appends a BlockAdditional RPU to its sample only when it converts it, so
+  the result was dropped; the unit test read the hook's return value only. DV8.3 takes that upgrade out.
+  BlockAdditional RPUs converted from Profile 7 were and are upgraded.
 
 ## 2026-12-05: U1.23 Build the Shield APK on Modal by default (PR #114)
 
