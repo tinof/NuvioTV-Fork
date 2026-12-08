@@ -1066,7 +1066,8 @@ stays off. Every device session follows [M2](#m2-device-safety-protocol).
   falls back to L1 only (owner, 2026-12-08: A/B switch; old manifests stay as they are). Gate: on a
   look fixture every AU's RPU equals `mkvdovi --look auto`'s; static 8.4, static 8.1, HDR10+ and HLG
   manifest RPUs are byte-identical across the pin move; a manifest without `look` renders as before;
-  the APK carries the new JNI export. Needs: DV4.10.
+  the APK carries the new JNI export. Needs: DV4.10. Landed: PR #119; gate pending (fixture parity and
+  the 349 byte-identical outputs passed; the APK export check waits for the next Shield build).
 
 #### DV5: T2 and T3, analysed on the Shield
 
