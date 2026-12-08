@@ -221,7 +221,8 @@ elif name == "cargo":
     elif args[:1] == ["ndk"]:
         lib = Path(args[args.index("-o") + 1]) / "arm64-v8a/libnuvio_rpu.so"
         lib.parent.mkdir(parents=True, exist_ok=True)
-        lib.write_bytes(elf(b"Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeRenderShot nuvio_rpu 0.1.0"))
+        lib.write_bytes(elf(b"Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeRenderShot "
+                            b"Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeRenderManifestShot nuvio_rpu 0.1.0"))
     else:
         sys.exit(f"fake cargo: {args}")
 elif name in ("rustup", "sudo"):
