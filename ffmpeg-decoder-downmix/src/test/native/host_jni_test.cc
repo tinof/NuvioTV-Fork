@@ -211,6 +211,7 @@ bool readPackets(const char* path, InputStream* out) {
   out->sampleRate = (int)le32(all, 4);
   out->channels = (int)le32(all, 8);
   out->frameSamples = (int)le32(all, 12);
+  if (out->sampleRate <= 0 || out->channels <= 0 || out->frameSamples <= 0) return false;
   size_t extra = le32(all, 16), pos = 20;
   if (pos + extra > all.size()) return false;
   out->extraData.assign(all.begin() + (long)pos, all.begin() + (long)(pos + extra));

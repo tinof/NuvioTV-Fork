@@ -357,11 +357,28 @@ def run_hd(env):
 
 
 
+def case_bad_packet_header(env):
+    """A packet file whose header gives no sample rate or no samples per packet is refused before
+    decoding, so input times cannot all collapse to zero."""
+    pkts, _, _ = env.make_flac("in_flac_48000_2ch_16bit_b4608", 48000, 2, 16, 4608)
+    data = open(pkts, "rb").read()
+    for field, offset in (("sample rate", 4), ("samples per packet", 12)):
+        bad = env.path("bad_%d.pkts" % offset)
+        with open(bad, "wb") as f:
+            f.write(data[:offset] + struct.pack("<I", 0) + data[offset + 4:])
+        p = subprocess.run([env.driver, "--codec", "flac", "--in", bad, "--target", str(TARGET_DTS_HD),
+                            "--out", env.path("bad.dts"), "--oracle", env.path("bad.s32")],
+                           capture_output=True, text=True)
+        check(p.returncode == 2 and "cannot read flac input" in p.stderr,
+              "packet file with %s 0 is refused (rc=%d)" % (field, p.returncode))
+
+
 def run_flac(env):
     """FLAC sources: 16-bit 44.1 kHz with 4096-sample blocks (resampled), 24-bit 48 kHz with
     32768-sample blocks (64 units from one packet, so the output buffer grows), and 16-bit mono.
     At 48 kHz the resampler only converts the sample format, so the DTS-HD MA carries the FLAC
     PCM bit for bit. (64 core-only units fit the initial 131070-byte buffer.)"""
+    case_bad_packet_header(env)
     for rate, nch, bits, block in ((44100, 2, 16, 4096), (48000, 2, 24, 32768), (48000, 1, 16, 4608)):
         tag = "flac_%d_%dch_%dbit_b%d" % (rate, nch, bits, block)
         pkts, pcm, packets = env.make_flac("in_" + tag, rate, nch, bits, block)
