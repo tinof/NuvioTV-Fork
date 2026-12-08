@@ -37,19 +37,22 @@ class NativeApkTest(unittest.TestCase):
     def test_complete_native_feature_set(self):
         with tempfile.TemporaryDirectory() as root:
             result = module.verify(self.archive(root), "arm64-v8a")
-            self.assertEqual(5, len(result["nativeLibraries"]))
+            self.assertEqual(4, len(result["nativeLibraries"]))
+            self.assertNotIn("lib/arm64-v8a/libass.so", result["nativeLibraries"])
             self.assertIn("lib/arm64-v8a/libnuvio_rpu.so", result["nativeLibraries"])
 
     def test_armeabi_v7a_does_not_need_the_rpu_builder(self):
         with tempfile.TemporaryDirectory() as root:
             apk = self.archive(root, abi="armeabi-v7a", machine=40, elf_class=1)
             result = module.verify(apk, "armeabi-v7a")
-            self.assertEqual(4, len(result["nativeLibraries"]))
+            self.assertEqual(3, len(result["nativeLibraries"]))
 
     def test_missing_bridge_and_stub_are_rejected(self):
         with tempfile.TemporaryDirectory() as root:
             with self.assertRaisesRegex(ValueError, "Missing native"):
                 module.verify(self.archive(root, skip="libdovi_bridge.so"), "arm64-v8a")
+            with self.assertRaisesRegex(ValueError, "libasskt.so"):
+                module.verify(self.archive(root, skip="libasskt.so"), "arm64-v8a")
             with self.assertRaisesRegex(ValueError, "real libdovi"):
                 module.verify(self.archive(root, real=False), "arm64-v8a")
 
@@ -78,7 +81,7 @@ class NativeApkTest(unittest.TestCase):
             stderr = io.StringIO()
             with contextlib.redirect_stderr(stderr):
                 result = module.verify(apk, "arm64-v8a", allow_missing_rpu_builder=True)
-            self.assertEqual(4, len(result["nativeLibraries"]))
+            self.assertEqual(3, len(result["nativeLibraries"]))
             self.assertIn("notice: no libnuvio_rpu.so", stderr.getvalue())
             # The other libraries stay required.
             with self.assertRaisesRegex(ValueError, "Missing native"):

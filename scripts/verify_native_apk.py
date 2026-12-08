@@ -8,7 +8,8 @@ import zipfile
 from pathlib import Path
 
 MACHINES = {"arm64-v8a": (2, 183), "armeabi-v7a": (1, 40)}
-REQUIRED = {"libdovi_bridge.so", "libffmpegJNI.so", "libass.so", "libasskt.so"}
+# The libass AAR (app/libs/nuvio-libass-release.aar) ships libass inside libasskt.so; there is no libass.so.
+REQUIRED = {"libdovi_bridge.so", "libffmpegJNI.so", "libasskt.so"}
 # Dolby Vision conversion (ROADMAP DV2.2), built by scripts/build_rpu_builder.sh for arm64-v8a only.
 RPU_BUILDER = "libnuvio_rpu.so"
 # Two exports the app calls and the version string. nativeRenderManifestShot (DV4.14) keeps out a library

@@ -275,7 +275,6 @@ elif name == "gradlew":
     members = {
         "lib/arm64-v8a/libffmpegJNI.so": elf(b"module build: dcaxll writer"),
         "lib/arm64-v8a/libdovi_bridge.so": elf(b"dovi-bridge-libdovi-capi-0.2 dovi_convert_rpu_with_mode"),
-        "lib/arm64-v8a/libass.so": elf(b"libass"),
         "lib/arm64-v8a/libasskt.so": elf(b"libasskt"),
     }
     if rpu.exists():
@@ -680,13 +679,13 @@ class CiBuildCases:
         self.assertIn("protected-apk failed", result.stderr)
         self.assertFalse(self.out.exists())
 
-    def test_the_native_check_only_warns(self):
-        # verify_native_apk.py still requires libass.so, which current APKs no longer carry, so it is
-        # report-only; protected-apk stays the gate.
-        result = self.ci_build(FAKE_APK_DROP="libass")
-        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-        self.assertIn(f"{self.WARNING}verify_native_apk.py failed", result.stderr)
-        self.assertTrue(self.out.exists())
+    def test_an_apk_without_the_subtitle_renderer_is_not_staged(self):
+        # protected-apk does not look at libasskt.so; verify_native_apk.py does.
+        result = self.ci_build(FAKE_APK_DROP="libasskt")
+        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+        self.assertIn("verify_native_apk.py failed", result.stderr)
+        self.assertIn("libasskt.so", result.stderr)
+        self.assertFalse(self.out.exists())
 
     def test_a_failed_gradle_build_fails(self):
         result = self.ci_build(FAKE_GRADLE_EXIT="1")
