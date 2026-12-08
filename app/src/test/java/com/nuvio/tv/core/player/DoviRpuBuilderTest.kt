@@ -191,6 +191,19 @@ class DoviRpuBuilderTest {
         assertArrayEquals(byteArrayOf(0, 0, 0, 0x7C, 0x01, 4, 5), destination)
     }
 
+    @Test
+    fun `a render call's two NALs become a shot, anything else is unknown`() {
+        val refresh = byteArrayOf(0x7C, 0x01, 1)
+        val held = byteArrayOf(0x7C, 0x01, 0)
+        val shot = (DoviRpuBuilder.shotRpuOf(arrayOf(refresh, held)) as Outcome.Ok).value
+        assertArrayEquals(refresh, shot.toByteArray(sceneRefresh = true))
+        assertArrayEquals(held, shot.toByteArray(sceneRefresh = false))
+        val unknown = Outcome.Failed(Code.UNKNOWN)
+        assertEquals(unknown, DoviRpuBuilder.shotRpuOf(arrayOf(refresh)))
+        assertEquals(unknown, DoviRpuBuilder.shotRpuOf(arrayOf(refresh, held, held)))
+        assertEquals(unknown, DoviRpuBuilder.shotRpuOf(arrayOf(refresh, null)))
+    }
+
     private val digest = ByteArray(DoviRpuBuilder.DIGEST_BYTES)
 
     @Test
@@ -202,6 +215,8 @@ class DoviRpuBuilderTest {
         assertEquals(Code.UNAVAILABLE, DoviRpuBuilder.checkManifestTrack(manifest, digest, 3840, 2160, 1, 1000))
         assertEquals(Code.UNAVAILABLE, DoviRpuBuilder.checkManifestComposer(manifest, HlgComposer.BT2100))
         assertEquals(unavailable, DoviRpuBuilder.createManifestBuilder(manifest))
+        assertEquals(unavailable, DoviRpuBuilder.renderManifestShot(Handle(3), 0, L1(0, 1283, 3079)))
+        assertEquals(unavailable, DoviRpuBuilder.manifestLookName(manifest))
         assertEquals(unavailable, DoviRpuBuilder.createMatcher(manifest))
         assertEquals(unavailable, DoviRpuBuilder.matchAu(matcher, 0, ByteArray(4), 0, 4, laced = false))
         assertEquals(Code.UNAVAILABLE, DoviRpuBuilder.resetMatcher(matcher))
@@ -222,6 +237,9 @@ class DoviRpuBuilderTest {
         assertEquals(Code.BAD_ARGUMENT, DoviRpuBuilder.checkManifestTrack(manifest, digest, -1, 2160, 1, 1000))
         assertEquals(Code.BAD_ARGUMENT, DoviRpuBuilder.checkManifestTrack(manifest, digest, 3840, -1, 1, 1000))
         assertEquals(badArgument, DoviRpuBuilder.parseManifest(ByteArray(DoviRpuBuilder.MAX_MANIFEST_BYTES + 1)))
+        // DV4.14: a negative shot or an L1 that does not fit, before the library is asked.
+        assertEquals(badArgument, DoviRpuBuilder.renderManifestShot(Handle(3), -1, L1(0, 1283, 3079)))
+        assertEquals(badArgument, DoviRpuBuilder.renderManifestShot(Handle(3), 0, L1(0, 65_536, 3079)))
         val matcher = MatcherHandle(2)
         val data = ByteArray(10)
         for ((offset, length) in listOf(-1 to 2, 0 to -1, 9 to 2, 11 to 0, Int.MAX_VALUE to Int.MAX_VALUE)) {
