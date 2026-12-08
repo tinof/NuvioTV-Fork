@@ -10,6 +10,36 @@ from the second. Line numbers are as of commit 8db45982c.
 From 2026-10-16, roadmap steps carry stable IDs (`<item>.<n>`, for example `R2.1`), and entries from then
 on name the step ID and the PR.
 
+## 2026-12-08: Q6.17 FLAC takes the DTS transcode; dcaxll 7516511 (PR #118)
+
+- [Q6.17][desk] FLAC 1.0 and 2.0 take the transcode too (owner, 2026-12-08), offered only when the linked
+  FFmpeg renderer accepts FLAC; the dcaxll copy moves to dts-hdma `7516511` with its defaults. Gate: unit tests
+  (`AacToDtsRoutingTest`, `DtsTranscodeSourceTest`) and the host test with its FLAC cases (DTS-HD MA bit-exact
+  to 16- and 24-bit 48 kHz FLAC).
+
+- **Why:** the owner played a series with a FLAC 2.0 track on the Shield; the setting skipped it, so the
+  HT-A9 got PCM and no Neural:X. The owner's dts-hdma repository had a newer writer (adaptive LPC and a
+  segment search, both opt-in).
+- **Change:** `DtsTranscodeTargets.isSource` (module) and `AacToDtsRouting.isEligibleSource` (app) accept
+  mono and stereo FLAC. The app offers FLAC only when `FfmpegRendererDtsHd.transcodesFlac` says the linked
+  renderer's own rule takes it; the AAR in `app/libs` takes AAC only. The setting reads "Transcode AAC and
+  FLAC to DTS"; its key is unchanged. `dcaxll_enc.{c,h}` are copied from `7516511`; `dtshd_stage.c` keeps
+  the defaults, so adaptive prediction and the segment search stay off (Q6.19).
+- **Evidence:** the host test (`ffmpeg-decoder-downmix/src/test/native`, host FFmpeg n7.0.2 with the FLAC
+  decoder) passes, and its 21 AAC output streams hash the same before and after the writer update. FLAC
+  cases: 16-bit 44.1 kHz with 4096-sample blocks, 24-bit 48 kHz with 32768-sample blocks (the output
+  buffer grew 34 times; largest unit 4500 B, bound 5447) and 16-bit mono 48 kHz, on both targets. At
+  48 kHz the XLL decodes to the FLAC PCM bit for bit. `:app:testFullDebugUnitTest` (13,031 tests) and
+  the module's unit tests pass; the `Checks` workflow ran on PR #118.
+- **Review:** CodeRabbit raised seven findings. One was fixed: the host driver took a FLAC packet file
+  with sample rate 0 (crash) or 0 samples per packet (red test `packet file with ... 0 is refused`). Three
+  test-strength findings got stricter checks that pass on the code (plain core units, core alignment and
+  SNR, full length at 44.1 kHz). Two on the writer's segment search and hybrid code are unreachable here:
+  `dtshd_stage.c` uses `dcaxll_config_default`, which turns both off. One on an I/O error after a whole
+  packet record is caught by the full-length checks. The Neon extra pass said LGTM.
+- **Not covered:** nothing ran on the Shield or the HT-A9 (Q6.18). FLAC above 48 kHz is resampled to
+  48 kHz instead of playing at its own rate as PCM.
+
 ## 2026-12-07: DV8.3 Review fixes of the CM v4.0 upgrade (PR #117)
 
 - [DV8.3][desk] Four fixes from the review of DV8.1 on 2026-12-07, and the counts. (a) An RPU the stream
