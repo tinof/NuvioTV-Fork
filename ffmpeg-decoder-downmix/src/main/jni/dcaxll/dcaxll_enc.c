@@ -8,15 +8,21 @@
  */
 #include "dcaxll_enc.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
-#define NSEG         2                 /* segments per frame */
-#define SEG_LOG2     8
-#define SEG_SAMPLES  (1 << SEG_LOG2)   /* 256 */
+#define FRAME_LOG2   9                 /* 512 samples per frame */
+#define MAX_SEG_LOG2 8                 /* 2 segments x 256 samples (the default) */
+#define MIN_SEG_LOG2 6                 /* 8 segments x 64 samples */
+#define MAX_NSEG     (1 << (FRAME_LOG2 - MIN_SEG_LOG2))
+#define MAX_SEG      (1 << MAX_SEG_LOG2)
 #define NABITS       5                 /* storage width 24, 1 set, 1 band */
 #define MAX_ORDER    3
-#define MAX_ISO      255               /* nIsoSamples is SEG_LOG2 bits */
+#define MAX_ADAPT    DCAXLL_MAX_ADAPT_ORDER
+#define MAX_ISO      255               /* nIsoSamples has the segment's log2 bits */
+
+_Static_assert(MAX_NSEG == DCAXLL_MAX_SEGMENTS, "dcaxll_unit_info holds every segment");
 #define CHMASK_BITS  8                 /* nBits4ChMask */
 
 #define SYNC_EXSS 0x64582025u
@@ -27,7 +33,9 @@ enum { CODE_ZERO = 0, CODE_LINEAR = 1, CODE_RICE = 2, CODE_HYBRID = 3 };
 
 typedef struct segcode {
     int type;
-    int param;            /* Rice k, or linear width (0 for CODE_ZERO) */
+    int param;            /* part B: Rice k, or linear width (0 for CODE_ZERO) */
+    int npa;              /* part A samples: the adaptive order in segment 0, else 0 */
+    int pa;               /* part A: Rice k, or linear width */
     int hw;               /* hybrid linear width */
     int niso;
     uint32_t bits;        /* parameter + sample bits of this channel */
@@ -36,19 +44,24 @@ typedef struct segcode {
 
 /* worst case per segment: 2 flag bits + per channel (params + iso list +
  * 256 samples * 32 bits), rounded up generously */
-#define SEGBUF_BYTES (8 + DCAXLL_MAX_CHANNELS * (8 + MAX_ISO + 1 + SEG_SAMPLES * 4))
+#define SEGBUF_BYTES (8 + DCAXLL_MAX_CHANNELS * (8 + MAX_ISO + 1 + MAX_SEG * 4))
 
 struct dcaxll_enc {
     dcaxll_config cfg;
     int32_t x[DCAXLL_MAX_CHANNELS][DCAXLL_UNIT_SAMPLES];
     int32_t res[MAX_ORDER + 1][DCAXLL_UNIT_SAMPLES];
-    uint32_t u[DCAXLL_UNIT_SAMPLES];
-    segcode cand[NSEG];                         /* scratch for one order */
-    segcode code[DCAXLL_MAX_CHANNELS][NSEG];   /* chosen codes */
+    int32_t lres[DCAXLL_UNIT_SAMPLES];              /* one adaptive candidate */
+    uint32_t u[MAX_SEG];
+    segcode cand[MAX_NSEG];                         /* scratch for one candidate */
+    segcode code[DCAXLL_MAX_CHANNELS][MAX_NSEG];   /* chosen codes */
+    segcode trial[DCAXLL_MAX_CHANNELS][MAX_NSEG];  /* segment search scratch */
     int32_t best_res[DCAXLL_MAX_CHANNELS][DCAXLL_UNIT_SAMPLES];
-    int order[DCAXLL_MAX_CHANNELS];
-    uint8_t seg[NSEG][SEGBUF_BYTES];
-    size_t seg_bytes[NSEG];
+    int order[DCAXLL_MAX_CHANNELS];                 /* fixed order (adapt = 0) */
+    int adapt[DCAXLL_MAX_CHANNELS];                 /* adaptive order, 0 = none */
+    int refl[DCAXLL_MAX_CHANNELS][MAX_ADAPT];       /* signed table indices */
+    int seg_log2;                                   /* samples per segment, log2 */
+    uint8_t seg[MAX_NSEG][SEGBUF_BYTES];
+    size_t seg_bytes[MAX_NSEG];
 };
 
 /* ------------------------------------------------------------------ */
@@ -166,6 +179,8 @@ void dcaxll_config_default(dcaxll_config *cfg, int channels)
     /* Swift-like delivery grammar (Swift notes section 7, rows 5-6): fixed
      * orders 0/1, Rice for every active segment, no hybrid Rice. */
     cfg->max_fixed_order = 1;
+    cfg->max_adapt_order = 0;
+    cfg->seg_search = 0;
     cfg->allow_linear = 0;
     cfg->allow_hybrid = 0;
     cfg->max_unary = 22;
@@ -180,6 +195,7 @@ dcaxll_enc *dcaxll_enc_create(const dcaxll_config *cfg)
         (cfg->exss_profile != DCAXLL_EXSS_OFFICIAL &&
          cfg->exss_profile != DCAXLL_EXSS_MINIMAL) ||
         cfg->max_fixed_order < 0 || cfg->max_fixed_order > MAX_ORDER ||
+        cfg->max_adapt_order < 0 || cfg->max_adapt_order > MAX_ADAPT ||
         cfg->max_unary < 0 || cfg->max_unary > 32 || cfg->min_size_bits < 1 || cfg->min_size_bits > 16)
         return NULL;
     dcaxll_enc *e = calloc(1, sizeof(*e));
@@ -196,115 +212,213 @@ void dcaxll_enc_destroy(dcaxll_enc *enc)
 /* ------------------------------------------------------------------ */
 /* Entropy code choice for one channel in one segment (§4.6)          */
 
-static void choose_code(const dcaxll_config *cfg, const uint32_t *u, int seg, segcode *sc)
+static uint64_t rice_bits(const uint32_t *u, int n, unsigned k)
 {
-    const uint32_t alloc_bits = seg == 0 ? 2 * NABITS : NABITS; /* part A + part B */
+    uint64_t sum = 0;
+    for (int i = 0; i < n; i++)
+        sum += u[i] >> k;
+    return sum + (uint64_t)n * (1 + k);
+}
+
+/* Cheapest Rice parameter for n values whose quotients all stay within the
+ * unary bound cap (0 = unbounded); the smallest one on a tie. The cost is
+ * convex in k (the quotient sum halves with rounding, the remainder bits
+ * grow linearly), so a walk from an estimate finds the same k as a full
+ * search. */
+static unsigned rice_best(const uint32_t *u, int n, uint32_t maxu, uint64_t sum,
+                          uint32_t cap, uint64_t *bits)
+{
+    const unsigned kmax = bitlen(maxu);    /* every quotient 0; more only adds bits */
+    unsigned kmin = 0;
+    while (cap && (maxu >> kmin) > cap)
+        kmin++;
+    unsigned k = bitlen((uint32_t)(sum / (uint64_t)n));
+    if (k < kmin)
+        k = kmin;
+    if (k > kmax)
+        k = kmax;
+    uint64_t c = rice_bits(u, n, k);
+    int moved = 0;
+    while (k > kmin) {
+        uint64_t d = rice_bits(u, n, k - 1);
+        if (d > c)
+            break;
+        c = d; k--; moved = 1;
+    }
+    while (!moved && k < kmax) {
+        uint64_t d = rice_bits(u, n, k + 1);
+        if (d >= c)
+            break;
+        c = d; k++;
+    }
+    *bits = c;
+    return k;
+}
+
+static unsigned linear_width(uint32_t maxu)
+{
+    unsigned w = bitlen(maxu);
+    return w == 1 ? 2 : w;                 /* width 1 cannot be signalled */
+}
+
+/* u holds the n samples of the segment. The first npa of them are part A
+ * (the warm-up samples of an adaptive predictor, segment 0 only) and have a
+ * code parameter of their own; first = segment 0, which always carries the
+ * part A parameter field. */
+static void choose_code(const dcaxll_config *cfg, const uint32_t *u, int n, int seg_log2,
+                        int npa, int first, segcode *sc)
+{
+    const uint32_t alloc_bits = first ? 2 * NABITS : NABITS; /* part A + part B */
     const uint32_t cap = (uint32_t)cfg->max_unary;
-    uint32_t maxu = 0;
-    for (int i = 0; i < SEG_SAMPLES; i++)
-        if (u[i] > maxu)
-            maxu = u[i];
+    const uint32_t *ub = u + npa;
+    const int nb = n - npa;
+    uint32_t maxa = 0, maxb = 0;
+    uint64_t suma = 0, sumb = 0;
+    for (int i = 0; i < npa; i++) {
+        if (u[i] > maxa)
+            maxa = u[i];
+        suma += u[i];
+    }
+    for (int i = 0; i < nb; i++) {
+        if (ub[i] > maxb)
+            maxb = ub[i];
+        sumb += ub[i];
+    }
 
     sc->niso = 0;
     sc->hw = 0;
-    if (maxu == 0) {                       /* linear, width 0: all zero */
+    sc->npa = npa;
+    sc->pa = 0;
+    if (maxa == 0 && maxb == 0) {          /* linear, width 0: all zero */
         sc->type = CODE_ZERO;
         sc->param = 0;
         sc->bits = 1 + alloc_bits;
         return;
     }
 
-    const unsigned mbl = bitlen(maxu);
-    uint32_t best = UINT32_MAX;
-    int best_type = CODE_RICE, best_k = 31;
+    const unsigned mbl = bitlen(maxb);
+    uint64_t best = UINT64_MAX;
+    int best_type = CODE_RICE, best_k = 31, best_pa = 0;
     uint32_t best_t = 0;
 
     if (cfg->allow_linear) {
-        unsigned w = mbl < 2 ? 2 : mbl;    /* width 1 cannot be signalled */
-        best = 1 + alloc_bits + (uint32_t)SEG_SAMPLES * w;
+        unsigned wa = linear_width(maxa), wb = linear_width(maxb);
+        best = 1 + alloc_bits + (uint64_t)npa * wa + (uint64_t)nb * wb;
         best_type = CODE_LINEAR;
-        best_k = (int)w;
+        best_k = (int)wb;
+        best_pa = (int)wa;
     }
 
-    /* k beyond mbl only adds bits; k = mbl gives every quotient 0. */
-    for (unsigned k = 0; k <= mbl && k <= 31; k++) {
-        const uint32_t maxq = maxu >> k;
-        /* hybrid: isolate every sample whose quotient exceeds t, coded with
-         * width hw = mbl (the largest sample is always isolated first). */
-        uint32_t t = maxq;
-        if (cfg->allow_hybrid) {
-            uint32_t gain_t = (uint32_t)mbl + 8 > k + 1 ? (uint32_t)mbl + 8 - (k + 1) : 0;
-            t = gain_t;                    /* q + 1 + k > hw + 8 -> isolate */
-            if (cap && cap < t)
+    /* part A of a Rice or hybrid segment: Rice with its own parameter */
+    uint64_t bits_a = 0;
+    unsigned ka = 0;
+    if (npa)
+        ka = rice_best(u, npa, maxa, suma, cap, &bits_a);
+
+    if (!cfg->allow_hybrid) {
+        uint64_t bits_b;
+        unsigned k = rice_best(ub, nb, maxb, sumb, cap, &bits_b);
+        uint64_t c = 2 + alloc_bits + bits_a + bits_b;
+        if (c < best) {
+            best = c; best_type = CODE_RICE; best_k = (int)k; best_pa = (int)ka;
+        }
+    } else {
+        const uint32_t max_iso = (1u << seg_log2) - 1;
+        /* k beyond mbl only adds bits; k = mbl gives every quotient 0. */
+        for (unsigned k = 0; k <= mbl && k <= 31; k++) {
+            const uint32_t maxq = maxb >> k;
+            /* hybrid: isolate every sample whose quotient exceeds t, coded with
+             * width hw = mbl (the largest sample is always isolated first). */
+            uint32_t t = (uint32_t)mbl + 8 > k + 1 ? (uint32_t)mbl + 8 - (k + 1) : 0;
+            if (cap && cap < t)            /* q + 1 + k > hw + 8 -> isolate */
                 t = cap;
-        }
-        uint64_t sum_all = 0, sum_keep = 0;
-        uint32_t niso = 0;
-        for (int i = 0; i < SEG_SAMPLES; i++) {
-            uint32_t q = u[i] >> k;
-            sum_all += q;
-            if (q > t)
-                niso++;
-            else
-                sum_keep += q;
-        }
-        if (!cap || maxq <= cap) {
-            uint64_t c = 2 + alloc_bits + sum_all + (uint64_t)SEG_SAMPLES * (1 + k);
-            if (c < best) {
-                best = (uint32_t)c; best_type = CODE_RICE; best_k = (int)k;
+            uint64_t sum_all = 0, sum_keep = 0;
+            uint32_t niso = 0;
+            for (int i = 0; i < nb; i++) {
+                uint32_t q = ub[i] >> k;
+                sum_all += q;
+                if (q > t)
+                    niso++;
+                else
+                    sum_keep += q;
             }
-        }
-        if (cfg->allow_hybrid && niso > 0 && niso <= MAX_ISO) {
-            uint64_t c = 2 + NABITS + alloc_bits + SEG_LOG2 + (uint64_t)niso * (SEG_LOG2 + mbl) +
-                         sum_keep + (uint64_t)(SEG_SAMPLES - niso) * (1 + k);
-            if (c < best) {
-                best = (uint32_t)c; best_type = CODE_HYBRID; best_k = (int)k; best_t = t;
+            if (!cap || maxq <= cap) {
+                uint64_t c = 2 + alloc_bits + bits_a + sum_all + (uint64_t)nb * (1 + k);
+                if (c < best) {
+                    best = c; best_type = CODE_RICE; best_k = (int)k; best_pa = (int)ka;
+                }
+            }
+            if (niso > 0 && niso <= max_iso && mbl >= 1) {
+                uint64_t c = 2 + NABITS + alloc_bits + bits_a + (uint64_t)seg_log2 +
+                             (uint64_t)niso * ((uint64_t)seg_log2 + mbl) +
+                             sum_keep + (uint64_t)(nb - (int)niso) * (1 + k);
+                if (c < best) {
+                    best = c; best_type = CODE_HYBRID; best_k = (int)k; best_pa = (int)ka;
+                    best_t = t;
+                }
             }
         }
     }
 
     sc->type = best_type;
     sc->param = best_k;
-    sc->bits = best;
+    sc->pa = best_pa;
+    sc->bits = (uint32_t)best;
     if (best_type == CODE_HYBRID) {
         sc->hw = (int)mbl;
-        for (int i = 0; i < SEG_SAMPLES; i++)
-            if ((u[i] >> best_k) > best_t)
+        for (int i = 0; i < nb; i++)
+            if ((ub[i] >> best_k) > best_t)
                 sc->iso[sc->niso++] = (uint8_t)i;
     }
 }
 
-/* Writes the samples of one channel. Returns 0, or -1 if a Rice quotient
- * would exceed the configured unary bound (cannot happen by construction). */
-static int write_samples(bw *b, const uint32_t *u, const segcode *sc, uint32_t cap)
+static int put_rice(bw *b, uint32_t v, unsigned k, uint32_t cap)
 {
+    if (cap && (v >> k) > cap)
+        return -1;
+    bw_zeros(b, v >> k);
+    bw_put(b, 1, 1);
+    bw_put(b, k, v);
+    return 0;
+}
+
+/* Writes the n samples of one channel: part A, then part B. Returns 0, or -1
+ * if a Rice quotient would exceed the configured unary bound (cannot happen
+ * by construction). */
+static int write_samples(bw *b, const uint32_t *u, int n, int seg_log2, const segcode *sc,
+                         uint32_t cap)
+{
+    const uint32_t *ub = u + sc->npa;
+    const int nb = n - sc->npa;
     switch (sc->type) {
     case CODE_ZERO:
         break;
     case CODE_LINEAR:
-        for (int i = 0; i < SEG_SAMPLES; i++)
-            bw_put(b, (unsigned)sc->param, u[i]);
+        for (int i = 0; i < sc->npa; i++)
+            bw_put(b, (unsigned)sc->pa, u[i]);
+        for (int i = 0; i < nb; i++)
+            bw_put(b, (unsigned)sc->param, ub[i]);
         break;
     case CODE_RICE:
     case CODE_HYBRID: {
         const unsigned k = (unsigned)sc->param;
         int next_iso = 0;
+        for (int i = 0; i < sc->npa; i++)
+            if (put_rice(b, u[i], (unsigned)sc->pa, cap) < 0)
+                return -1;
         if (sc->type == CODE_HYBRID) {
-            bw_put(b, SEG_LOG2, (uint32_t)sc->niso);
+            bw_put(b, (unsigned)seg_log2, (uint32_t)sc->niso);
             for (int j = 0; j < sc->niso; j++)
-                bw_put(b, SEG_LOG2, sc->iso[j]);
+                bw_put(b, (unsigned)seg_log2, sc->iso[j]);
         }
-        for (int i = 0; i < SEG_SAMPLES; i++) {
+        for (int i = 0; i < nb; i++) {
             if (next_iso < sc->niso && sc->iso[next_iso] == i) {
-                bw_put(b, (unsigned)sc->hw, u[i]);
+                bw_put(b, (unsigned)sc->hw, ub[i]);
                 next_iso++;
                 continue;
             }
-            if (cap && (u[i] >> k) > cap)
+            if (put_rice(b, ub[i], k, cap) < 0)
                 return -1;
-            bw_zeros(b, u[i] >> k);
-            bw_put(b, 1, 1);
-            bw_put(b, k, u[i]);
         }
         break;
     }
@@ -312,12 +426,150 @@ static int write_samples(bw *b, const uint32_t *u, const segcode *sc, uint32_t c
     return 0;
 }
 
-/* Chooses the fixed predictor order and the entropy codes of channel c. */
+/* Codes of one channel for a whole frame of residuals in the given segment
+ * layout. Returns the parameter and sample bits. */
+static uint64_t code_frame(dcaxll_enc *e, const int32_t *res, int npa, int seg_log2, segcode *out)
+{
+    const int n = 1 << seg_log2, nseg = DCAXLL_UNIT_SAMPLES >> seg_log2;
+    uint64_t total = 0;
+    for (int s = 0; s < nseg; s++) {
+        for (int i = 0; i < n; i++)
+            e->u[i] = zigzag(res[s * n + i]);
+        choose_code(&e->cfg, e->u, n, seg_log2, s == 0 ? npa : 0, s == 0, &out[s]);
+        total += out[s].bits;
+    }
+    return total;
+}
+
+/* ------------------------------------------------------------------ */
+/* Adaptive prediction (§4.5a)                                        */
+
+/* Quantised reflection coefficients, Q16 (ETSI TS 102 114 table; the decoder
+ * reads a signed 8-bit index into it). */
+static const uint16_t refl_table[128] = {
+        0,  3070,  5110,  7140,  9156, 11154, 13132, 15085,
+    17010, 18904, 20764, 22588, 24373, 26117, 27818, 29474,
+    31085, 32648, 34164, 35631, 37049, 38418, 39738, 41008,
+    42230, 43404, 44530, 45609, 46642, 47630, 48575, 49477,
+    50337, 51157, 51937, 52681, 53387, 54059, 54697, 55302,
+    55876, 56421, 56937, 57426, 57888, 58326, 58741, 59132,
+    59502, 59852, 60182, 60494, 60789, 61066, 61328, 61576,
+    61809, 62029, 62236, 62431, 62615, 62788, 62951, 63105,
+    63250, 63386, 63514, 63635, 63749, 63855, 63956, 64051,
+    64140, 64224, 64302, 64376, 64446, 64512, 64573, 64631,
+    64686, 64737, 64785, 64830, 64873, 64913, 64950, 64986,
+    65019, 65050, 65079, 65107, 65133, 65157, 65180, 65202,
+    65222, 65241, 65259, 65275, 65291, 65306, 65320, 65333,
+    65345, 65357, 65368, 65378, 65387, 65396, 65405, 65413,
+    65420, 65427, 65434, 65440, 65446, 65451, 65456, 65461,
+    65466, 65470, 65474, 65478, 65481, 65485, 65488, 65491
+};
+
+static int refl_quantise(double k)
+{
+    const double target = fabs(k) * 65536.0;
+    int lo = 0, hi = 127;
+    while (lo < hi) {                      /* first entry >= target */
+        int mid = (lo + hi) / 2;
+        if (refl_table[mid] < target)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    if (lo > 0 && target - refl_table[lo - 1] <= refl_table[lo] - target)
+        lo--;
+    return k < 0 ? -lo : lo;
+}
+
+/* Burg's lattice method over the frame: stage m picks the reflection
+ * coefficient that minimises the forward plus backward error energy of the
+ * samples that have m predecessors inside the frame. Nothing is windowed or
+ * zero-extended, which matters here: the decoder predicts from the true
+ * samples of the frame, and band-limited content (decoded AAC) has a
+ * prediction gain that the edge terms of the autocorrelation method swamp.
+ * Each coefficient is quantised to the table before the errors are updated,
+ * so later stages make up for the rounding of earlier ones. idx[0..p) is
+ * the predictor of order p for every p up to the return value. */
+static int lpc_analyse(const int32_t *x, int maxorder, int *idx)
+{
+    double f[DCAXLL_UNIT_SAMPLES], b[DCAXLL_UNIT_SAMPLES];
+    for (int i = 0; i < DCAXLL_UNIT_SAMPLES; i++)
+        f[i] = b[i] = (double)x[i];
+    int p = 0;
+    while (p < maxorder) {
+        const int m = p + 1;
+        double num = 0, den = 0;
+        for (int n = m; n < DCAXLL_UNIT_SAMPLES; n++) {
+            num += f[n] * b[n - 1];
+            den += f[n] * f[n] + b[n - 1] * b[n - 1];
+        }
+        if (!(den > 0))
+            break;                         /* nothing left to predict */
+        const int q = refl_quantise(-2.0 * num / den);   /* |k| <= 1 by construction */
+        const double kq = (q < 0 ? -1.0 : 1.0) * refl_table[q < 0 ? -q : q] / 65536.0;
+        for (int n = DCAXLL_UNIT_SAMPLES - 1; n >= m; n--) {
+            const double fn = f[n], bn = b[n - 1];
+            f[n] = fn + kq * bn;
+            b[n] = bn + kq * fn;
+        }
+        idx[p++] = q;
+    }
+    return p;
+}
+
+static int32_t mul16(int32_t a, int32_t b)
+{
+    return (int32_t)(uint32_t)(((int64_t)a * b + 32768) >> 16);
+}
+
+/* Reflection indices -> direct-form coefficients, the decoder's own
+ * recursion (FFmpeg dca_xll.c chs_filter_band_data). */
+static void lpc_coeffs(const int *idx, int order, int32_t *coeff)
+{
+    for (int j = 0; j < order; j++) {
+        const int32_t rc = idx[j] < 0 ? -(int32_t)refl_table[-idx[j]] : (int32_t)refl_table[idx[j]];
+        for (int k = 0; k < (j + 1) / 2; k++) {
+            int32_t tmp1 = coeff[k], tmp2 = coeff[j - k - 1];
+            coeff[k] = tmp1 + mul16(rc, tmp2);
+            coeff[j - k - 1] = tmp2 + mul16(rc, tmp1);
+        }
+        coeff[j] = rc;
+    }
+}
+
+/* Residuals of the decoder's adaptive predictor: res[n] = x[n] + pred(n),
+ * the first `order` samples unpredicted. Returns 0 if a residual needs more
+ * than the declared 24 bits. */
+static int lpc_residual(const int32_t *x, const int32_t *coeff, int order, int32_t *res)
+{
+    for (int n = 0; n < order; n++)
+        res[n] = x[n];
+    for (int n = order; n < DCAXLL_UNIT_SAMPLES; n++) {
+        int64_t err = 0;
+        for (int i = 1; i <= order; i++)
+            err += (int64_t)x[n - i] * coeff[i - 1];
+        int32_t pred = (int32_t)(uint32_t)((err + 32768) >> 16);   /* norm16 */
+        if (pred > 8388607)                                        /* clip23 */
+            pred = 8388607;
+        else if (pred < -8388608)
+            pred = -8388608;
+        const int32_t v = x[n] + pred;
+        if (v > 8388607 || v < -8388608)
+            return 0;
+        res[n] = v;
+    }
+    return 1;
+}
+
+/* Chooses the predictor and the entropy codes of channel c, for the default
+ * layout of 2 segments. */
 static void analyse_channel(dcaxll_enc *e, int c)
 {
     const int maxo = e->cfg.max_fixed_order;
+    const int nseg = DCAXLL_UNIT_SAMPLES >> MAX_SEG_LOG2;
     uint64_t best = UINT64_MAX;
 
+    e->adapt[c] = 0;
     memcpy(e->res[0], e->x[c], sizeof(e->res[0]));
     for (int o = 1; o <= maxo; o++) {
         e->res[o][0] = e->res[o - 1][0];
@@ -336,25 +588,92 @@ static void analyse_channel(dcaxll_enc *e, int c)
             if (wide)
                 continue;
         }
-        uint64_t total = 0;
-        for (int s = 0; s < NSEG; s++) {
-            for (int i = 0; i < SEG_SAMPLES; i++)
-                e->u[i] = zigzag(e->res[o][s * SEG_SAMPLES + i]);
-            choose_code(&e->cfg, e->u, s, &e->cand[s]);
-            total += e->cand[s].bits;
-        }
+        /* + 2: the nFixedPredOrder field, absent for an adaptive predictor */
+        uint64_t total = code_frame(e, e->res[o], 0, MAX_SEG_LOG2, e->cand) + 2;
         if (total < best) {
             best = total;
             e->order[c] = o;
-            memcpy(e->code[c], e->cand, sizeof(e->cand));
+            memcpy(e->code[c], e->cand, (size_t)nseg * sizeof(e->cand[0]));
             memcpy(e->best_res[c], e->res[o], sizeof(e->best_res[c]));
         }
     }
+
+    /* Adaptive candidates: every order the analysis offers, by exact coded
+     * size including the 8 bits per reflection coefficient. An order whose
+     * last coefficient quantises to 0 predicts like the order below it. */
+    if (e->cfg.max_adapt_order > 0) {
+        int idx[MAX_ADAPT];
+        const int nord = lpc_analyse(e->x[c], e->cfg.max_adapt_order, idx);
+        for (int p = 1; p <= nord; p++) {
+            int32_t coeff[MAX_ADAPT];
+            if (idx[p - 1] == 0)
+                continue;
+            lpc_coeffs(idx, p, coeff);
+            if (!lpc_residual(e->x[c], coeff, p, e->lres))
+                continue;
+            uint64_t total = code_frame(e, e->lres, p, MAX_SEG_LOG2, e->cand) + 8 * (uint64_t)p;
+            if (total < best) {
+                best = total;
+                e->order[c] = 0;
+                e->adapt[c] = p;
+                memcpy(e->refl[c], idx, (size_t)p * sizeof(idx[0]));
+                memcpy(e->code[c], e->cand, (size_t)nseg * sizeof(e->cand[0]));
+                memcpy(e->best_res[c], e->lres, sizeof(e->best_res[c]));
+            }
+        }
+    }
+}
+
+/* Bytes of the band data and its NAVI entries for the codes in `code`. */
+static size_t layout_bytes(const dcaxll_enc *e, segcode code[][MAX_NSEG], int seg_log2)
+{
+    const int nseg = DCAXLL_UNIT_SAMPLES >> seg_log2;
+    size_t total = 0, gmax = 0;
+    for (int s = 0; s < nseg; s++) {
+        size_t bits = s ? 2 : 1;
+        for (int c = 0; c < e->cfg.channels; c++)
+            bits += code[c][s].bits;
+        size_t bytes = (bits + 7) / 8;
+        total += bytes;
+        if (bytes > gmax)
+            gmax = bytes;
+    }
+    unsigned sbits = bitlen((uint32_t)(gmax - 1));
+    if (sbits < (unsigned)e->cfg.min_size_bits)
+        sbits = (unsigned)e->cfg.min_size_bits;
+    return total + ((size_t)nseg * sbits + 7) / 8;
+}
+
+/* Segment search: keeps the predictors and recodes the residuals in 4 and 8
+ * segments; the smallest band data wins, fewer segments on a tie. */
+static void choose_layout(dcaxll_enc *e)
+{
+    const int nch = e->cfg.channels;
+    size_t best = layout_bytes(e, e->code, MAX_SEG_LOG2);
+    e->seg_log2 = MAX_SEG_LOG2;
+    if (!e->cfg.seg_search)
+        return;
+    for (int l = MAX_SEG_LOG2 - 1; l >= MIN_SEG_LOG2; l--) {
+        for (int c = 0; c < nch; c++)
+            code_frame(e, e->best_res[c], e->adapt[c], l, e->trial[c]);
+        size_t bytes = layout_bytes(e, e->trial, l);
+        if (bytes < best) {
+            best = bytes;
+            e->seg_log2 = l;
+            memcpy(e->code, e->trial, sizeof(e->code));
+        }
+    }
+}
+
+static unsigned linear_field(int width)
+{
+    return width ? (unsigned)width - 1 : 0; /* the decoder adds 1 to a non-zero value */
 }
 
 static int write_segment(dcaxll_enc *e, int s)
 {
     const int nch = e->cfg.channels;
+    const int n = 1 << e->seg_log2;
     bw b;
     bw_init(&b, e->seg[s], sizeof(e->seg[s]));
     if (s)
@@ -372,19 +691,15 @@ static int write_segment(dcaxll_enc *e, int s)
     }
     for (int c = 0; c < nch; c++) {
         const segcode *sc = &e->code[c][s];
-        uint32_t alloc;
-        if (s == 0)
-            bw_put(&b, NABITS, 0);  /* part A: adaptive order 0 -> no samples */
-        if (sc->type == CODE_LINEAR)
-            alloc = (uint32_t)sc->param - 1;
-        else
-            alloc = (uint32_t)sc->param; /* Rice k, or 0 for all-zero */
-        bw_put(&b, NABITS, alloc);
+        const int linear = sc->type == CODE_LINEAR || sc->type == CODE_ZERO;
+        if (s == 0)                 /* part A: the adaptive warm-up samples */
+            bw_put(&b, NABITS, linear ? linear_field(sc->pa) : (uint32_t)sc->pa);
+        bw_put(&b, NABITS, linear ? linear_field(sc->param) : (uint32_t)sc->param);
     }
     for (int c = 0; c < nch; c++) {
-        for (int i = 0; i < SEG_SAMPLES; i++)
-            e->u[i] = zigzag(e->best_res[c][s * SEG_SAMPLES + i]);
-        if (write_samples(&b, e->u, &e->code[c][s], (uint32_t)e->cfg.max_unary) < 0)
+        for (int i = 0; i < n; i++)
+            e->u[i] = zigzag(e->best_res[c][s * n + i]);
+        if (write_samples(&b, e->u, n, e->seg_log2, &e->code[c][s], (uint32_t)e->cfg.max_unary) < 0)
             return DCAXLL_ERR_INTERNAL;
     }
     bw_align(&b);
@@ -424,9 +739,13 @@ static size_t write_subheader(const dcaxll_enc *e, uint8_t *dst, size_t cap)
     bw_put(&b, CHMASK_BITS, nch == 1 ? 0x01 : 0x06); /* C | L,R (per speaker, §5) */
     bw_put(&b, 1, 0);                           /* bPWChDecorEnabled */
     for (int c = 0; c < nch; c++)
-        bw_put(&b, 4, 0);                       /* nAdaptPredOrder */
+        bw_put(&b, 4, (uint32_t)e->adapt[c]);   /* nAdaptPredOrder */
     for (int c = 0; c < nch; c++)
-        bw_put(&b, 2, (uint32_t)e->order[c]);   /* nFixedPredOrder */
+        if (!e->adapt[c])
+            bw_put(&b, 2, (uint32_t)e->order[c]); /* nFixedPredOrder */
+    for (int c = 0; c < nch; c++)
+        for (int j = 0; j < e->adapt[c]; j++)   /* reflection index, sign in the LSB */
+            bw_put(&b, 8, zigzag(e->refl[c][j]));
     bw_align(&b);
     size_t size = b.pos + 2;
     if (b.err || size > cap)
@@ -441,7 +760,7 @@ static size_t write_navi(const dcaxll_enc *e, unsigned sbits, uint8_t *dst, size
 {
     bw b;
     bw_init(&b, dst, cap);
-    for (int s = 0; s < NSEG; s++)
+    for (int s = 0; s < DCAXLL_UNIT_SAMPLES >> e->seg_log2; s++)
         bw_put(&b, sbits, (uint32_t)(e->seg_bytes[s] - 1));
     bw_align(&b);
     if (b.err || b.pos + 2 > cap)
@@ -451,7 +770,7 @@ static size_t write_navi(const dcaxll_enc *e, unsigned sbits, uint8_t *dst, size
 }
 
 /* XLL common header (§4.1). Returns its size C. */
-static size_t write_common(unsigned fbits, size_t frame_size, unsigned sbits,
+static size_t write_common(unsigned fbits, size_t frame_size, unsigned sbits, int seg_log2,
                            uint8_t *dst, size_t cap)
 {
     bw b;
@@ -462,8 +781,8 @@ static size_t write_common(unsigned fbits, size_t frame_size, unsigned sbits,
     bw_put(&b, 5, fbits - 1);
     bw_put(&b, fbits, (uint32_t)(frame_size - 1));
     bw_put(&b, 4, 0);                          /* one channel set */
-    bw_put(&b, 4, 1);                          /* log2 segments = 1 */
-    bw_put(&b, 4, SEG_LOG2);                   /* log2 samples per segment */
+    bw_put(&b, 4, (uint32_t)(FRAME_LOG2 - seg_log2)); /* log2 segments */
+    bw_put(&b, 4, (uint32_t)seg_log2);         /* log2 samples per segment */
     bw_put(&b, 5, sbits - 1);
     bw_put(&b, 2, 0);                          /* nBandDataCRCEn */
     bw_put(&b, 1, 0);                          /* bScalableLSBs */
@@ -606,30 +925,35 @@ long dcaxll_enc_encode_unit(dcaxll_enc *e, const int32_t *const pcm[],
 
     for (int c = 0; c < nch; c++)
         analyse_channel(e, c);
-    for (int s = 0; s < NSEG; s++) {
+    choose_layout(e);
+    const int nseg = DCAXLL_UNIT_SAMPLES >> e->seg_log2;
+    size_t gmax = 0, segs = 0;
+    for (int s = 0; s < nseg; s++) {
         int r = write_segment(e, s);
         if (r < 0)
             return r;
+        segs += e->seg_bytes[s];
+        if (e->seg_bytes[s] > gmax)
+            gmax = e->seg_bytes[s];
     }
 
     /* sizes (§4.7) */
     const unsigned minbits = (unsigned)e->cfg.min_size_bits;
-    size_t gmax = e->seg_bytes[0] > e->seg_bytes[1] ? e->seg_bytes[0] : e->seg_bytes[1];
     unsigned sbits = bitlen((uint32_t)(gmax - 1));
     if (sbits < minbits)
         sbits = minbits;
 
-    uint8_t sub[32], navi[16], hdr[32];
+    uint8_t sub[64], navi[32], hdr[32];
     size_t B = write_subheader(e, sub, sizeof(sub));
     size_t N = write_navi(e, sbits, navi, sizeof(navi));
     if (!B || !N)
         return DCAXLL_ERR_INTERNAL;
-    const size_t body = B + N + e->seg_bytes[0] + e->seg_bytes[1];
+    const size_t body = B + N + segs;
 
     unsigned fbits = minbits;
     size_t C, L;
     for (;;) {
-        C = write_common(fbits, 1, sbits, hdr, sizeof(hdr));
+        C = write_common(fbits, 1, sbits, e->seg_log2, hdr, sizeof(hdr));
         if (!C)
             return DCAXLL_ERR_INTERNAL;
         L = (C + body + 3) & ~(size_t)3;
@@ -640,7 +964,7 @@ long dcaxll_enc_encode_unit(dcaxll_enc *e, const int32_t *const pcm[],
     }
     if (L > 65535 - 64)
         return DCAXLL_ERR_INTERNAL;
-    C = write_common(fbits, L, sbits, hdr, sizeof(hdr));
+    C = write_common(fbits, L, sbits, e->seg_log2, hdr, sizeof(hdr));
 
     /* assemble */
     uint8_t exss[64];
@@ -667,7 +991,7 @@ long dcaxll_enc_encode_unit(dcaxll_enc *e, const int32_t *const pcm[],
     memcpy(p, hdr, C); p += C;
     memcpy(p, sub, B); p += B;
     memcpy(p, navi, N); p += N;
-    for (int s = 0; s < NSEG; s++) {
+    for (int s = 0; s < nseg; s++) {
         memcpy(p, e->seg[s], e->seg_bytes[s]);
         p += e->seg_bytes[s];
     }
@@ -679,9 +1003,11 @@ long dcaxll_enc_encode_unit(dcaxll_enc *e, const int32_t *const pcm[],
         info->exss_bytes = H;
         info->xll_bytes = L;
         info->clipped = clipped;
+        info->nseg = nseg;
         for (int c = 0; c < nch; c++) {
             info->fixed_order[c] = e->order[c];
-            for (int s = 0; s < NSEG; s++) {
+            info->adapt_order[c] = e->adapt[c];
+            for (int s = 0; s < nseg; s++) {
                 info->code[s][c] = e->code[c][s].type;
                 info->param[s][c] = e->code[c][s].param;
             }
