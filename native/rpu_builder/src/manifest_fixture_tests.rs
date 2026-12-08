@@ -3,6 +3,9 @@
 //! every AU of the clip, as Matroska stores it, gets an RPU equal to `mkvdovi`'s 8.1 output for the
 //! same clip. The verdicts go to `hdr10_81.verdicts.txt`, which the JVM extractor test
 //! (`MatroskaRpuInjectionTest`) replays without the library; `NUVIO_WRITE_FIXTURES=1` rewrites it.
+//!
+//! DV4.14: `dv_manifest/hdr10_81_look/` is the same clip's manifest with `--look auto`, and every AU
+//! gets `mkvdovi --look auto`'s RPU through `nativeRenderManifestShot`.
 
 use std::path::PathBuf;
 
@@ -12,19 +15,29 @@ use crate::api::{self, Handles};
 use crate::manifest::{self, FALLBACK, INJECT, REJECTED, VERDICT_LEN};
 
 const NAME: &str = "hdr10_81";
+/// The same clip with mkvdovi's `--look auto` (DV4.14); its AUs are [`NAME`]'s.
+const LOOK: &str = "hdr10_81_look";
 const MANIFEST: i32 = 8;
 const VERDICTS_HEADER: &str = "# pts size kind min avg max refresh shot";
 
-fn path(suffix: &str) -> PathBuf {
+fn path_of(name: &str, suffix: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../app/src/test/resources/dv_manifest")
-        .join(NAME)
-        .join(format!("{NAME}.{suffix}"))
+        .join(name)
+        .join(format!("{name}.{suffix}"))
+}
+
+fn path(suffix: &str) -> PathBuf {
+    path_of(NAME, suffix)
+}
+
+fn read_of(name: &str, suffix: &str) -> Vec<u8> {
+    let path = path_of(name, suffix);
+    std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
 fn read(suffix: &str) -> Vec<u8> {
-    let path = path(suffix);
-    std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+    read_of(NAME, suffix)
 }
 
 fn manifest_json() -> Value {
@@ -171,6 +184,70 @@ fn manifest_fixture_every_au_gets_mkvdovis_rpu() {
         "verdicts.txt is not the matcher's; NUVIO_WRITE_FIXTURES=1 rewrites it"
     );
     for handle in [matcher, builder, handle] {
+        api::release(&handles, handle).unwrap();
+    }
+    assert_eq!(handles.len(), 0);
+}
+
+#[test]
+fn look_manifest_fixture_every_au_gets_mkvdovis_look_rpu() {
+    let json: Value = serde_json::from_slice(&read_of(LOOK, "dvmanifest.json")).unwrap();
+    assert_eq!(json["look"]["name"], "auto", "the fixture carries a look");
+    let table = au_table(&json);
+    assert_eq!(
+        table,
+        au_table(&manifest_json()),
+        "the clip's AUs are hdr10_81's"
+    );
+    let bin = read("aus.bin");
+    let aus = au_bytes(&bin, &table);
+    let rpu_bin = read_of(LOOK, "mkvdovi.RPU.bin");
+    let records = records(&rpu_bin);
+    assert_eq!(records.len(), table.len(), "one mkvdovi RPU per picture");
+    let mut by_pts: Vec<i64> = table.iter().map(|&(pts, _)| pts).collect();
+    by_pts.sort_unstable();
+
+    let handles = Handles::new();
+    let handle = manifest::parse(&handles, &read_of(LOOK, "dvmanifest.json")).unwrap();
+    manifest::check_profile_81(&handles, handle).unwrap();
+    assert_eq!(
+        manifest::look_name(&handles, handle).unwrap().as_deref(),
+        Some("auto")
+    );
+    let matcher = manifest::create_matcher(&handles, handle).unwrap();
+    let builder = manifest::create_builder(&handles, handle).unwrap();
+    // The builder keeps the look after the manifest's handle is gone, as the player's session may.
+    api::release(&handles, handle).unwrap();
+    let mut lines = vec![VERDICTS_HEADER.to_string()];
+    let mut graded = 0;
+    for (index, (&(pts, size), au)) in table.iter().zip(&aus).enumerate() {
+        let verdict = manifest::next(&handles, matcher, pts, au, false).unwrap();
+        lines.push(line(pts, size, &verdict));
+        assert_eq!(verdict[0], INJECT, "AU {index}: {verdict:?}");
+        let [_, min, avg, max, refresh, shot, ..] = verdict.map(|value| value as i32);
+        let nals = api::render_manifest_shot(&handles, builder, shot, min, avg, max).unwrap();
+        let l1_only = api::render_shot(&handles, builder, min, avg, max).unwrap();
+        let (written, plain) = if refresh == 1 {
+            (&nals.scene_refresh, &l1_only.scene_refresh)
+        } else {
+            (&nals.no_refresh, &l1_only.no_refresh)
+        };
+        let rank = by_pts.binary_search(&pts).unwrap();
+        let mut expected = vec![0x7C, 0x01];
+        expected.extend_from_slice(records[rank]);
+        assert!(
+            *written == expected,
+            "AU {index} (pts {pts}, picture {rank}) differs from mkvdovi's look RPU"
+        );
+        if written != plain {
+            graded += 1;
+        }
+    }
+    assert_eq!(graded, table.len(), "the look changes every AU's RPU");
+    // Same shots and AUs as hdr10_81, so the JVM test's replay of its verdicts holds here too.
+    let committed = String::from_utf8(read("verdicts.txt")).unwrap();
+    assert_eq!(committed, lines.join("\n") + "\n");
+    for handle in [matcher, builder] {
         api::release(&handles, handle).unwrap();
     }
     assert_eq!(handles.len(), 0);

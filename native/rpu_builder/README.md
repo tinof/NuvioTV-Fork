@@ -182,8 +182,9 @@ hdr-analyze `docs/PLAYBACK_MANIFEST.md` is the contract; the crate's parser and 
 bt2100, B-pictures, a non-picture AU, two IRAPs), and `src/jvm_tests.rs` repeats them through JNI. The
 manifest's builder writes the same bytes as `static_84_params(bt2100)`. Its 8.1 copy with a look gives
 each of its two shots other trims, so a shot written with another shot's trims shows.
-`src/manifest_fixture_tests.rs` replays the HDR10 fixture (`app/src/test/resources/dv_manifest/`):
-every AU of `hdr10_81` gets `mkvdovi`'s RPU through both render calls.
+`src/manifest_fixture_tests.rs` replays the HDR10 fixtures (`app/src/test/resources/dv_manifest/`):
+every AU of `hdr10_81` gets `mkvdovi`'s RPU through both render calls, and every AU of `hdr10_81_look`
+gets `mkvdovi --look auto`'s.
 
 ## Handles
 
