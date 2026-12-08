@@ -1060,6 +1060,13 @@ stays off. Every device session follows [M2](#m2-device-safety-protocol).
   version is specified there first. Gate: on a fixture, every RPU equals
   `mkvdovi --dynamic-contrast` output for the same source and strength, and a version 1 manifest still
   plays. Needs: DV4.10.
+- [DV4.14][desk] Apply the look a manifest carries (hdr-analyze WS4.8, PR #186: per-shot L3, L8 and
+  L2 in an optional `look` key of version 1). Move the `dovi_rpu_builder` pin to that merge, render each
+  injected AU with its shot's trims, and add the hidden setprop `debug.nuvio.dv_manifest_look=off` that
+  falls back to L1 only (owner, 2026-12-08: A/B switch; old manifests stay as they are). Gate: on a
+  look fixture every AU's RPU equals `mkvdovi --look auto`'s; static 8.4, static 8.1, HDR10+ and HLG
+  manifest RPUs are byte-identical across the pin move; a manifest without `look` renders as before;
+  the APK carries the new JNI export. Needs: DV4.10.
 
 #### DV5: T2 and T3, analysed on the Shield
 
