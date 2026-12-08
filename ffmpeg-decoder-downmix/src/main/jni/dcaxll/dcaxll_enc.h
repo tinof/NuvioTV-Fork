@@ -32,6 +32,8 @@ extern "C" {
 
 #define DCAXLL_UNIT_SAMPLES 512 /* samples per channel per access unit */
 #define DCAXLL_MAX_CHANNELS 2
+#define DCAXLL_MAX_ADAPT_ORDER 15 /* highest adaptive predictor order */
+#define DCAXLL_MAX_SEGMENTS 8     /* segments per unit with seg_search */
 
 /* Error codes (negative return values of dcaxll_enc_encode_unit). */
 #define DCAXLL_ERR_ARG       (-1) /* NULL pointer or bad argument */
@@ -64,6 +66,14 @@ typedef struct dcaxll_config {
     int max_fixed_order;   /* highest fixed predictor order tried, 0..3, default 1.
                               An order whose residuals need more than 24 bits
                               in a frame is skipped. */
+    int max_adapt_order;   /* highest adaptive (LPC) predictor order tried, 0..15,
+                              default 0 = none. Each channel takes the cheapest
+                              of the fixed orders and the adaptive orders. The
+                              warm-up samples of an adaptive predictor get a
+                              Rice parameter of their own (part A). */
+    int seg_search;        /* 1: per unit, the cheapest of 2 x 256, 4 x 128 and
+                              8 x 64 samples per segment; 0 (default): always
+                              2 x 256 */
     int allow_linear;      /* 1: linear code allowed for non-zero segments;
                               0 (default): non-zero segments always use Rice.
                               All-zero segments always use linear width 0. */
@@ -83,10 +93,12 @@ typedef struct dcaxll_unit_info {
     size_t exss_bytes;     /* ExSS header bytes */
     size_t xll_bytes;      /* XLL frame bytes (nLLFrameSize) */
     int fixed_order[DCAXLL_MAX_CHANNELS];
+    int adapt_order[DCAXLL_MAX_CHANNELS]; /* 0 = fixed predictor */
+    int nseg;              /* segments in this unit: 2, 4 or 8 */
     /* per segment and channel: 0 = zero (linear width 0), 1 = linear,
        2 = Rice, 3 = hybrid Rice */
-    int code[2][DCAXLL_MAX_CHANNELS];
-    int param[2][DCAXLL_MAX_CHANNELS]; /* Rice k or linear width */
+    int code[DCAXLL_MAX_SEGMENTS][DCAXLL_MAX_CHANNELS];
+    int param[DCAXLL_MAX_SEGMENTS][DCAXLL_MAX_CHANNELS]; /* Rice k or linear width */
     int clipped;           /* input samples clamped to the 24-bit range */
 } dcaxll_unit_info;
 
@@ -94,7 +106,7 @@ typedef struct dcaxll_unit_info {
  * each channel is coded with at most 32 bits per sample plus its parameters;
  * the bound adds every header at its largest size. */
 #define DCAXLL_MAX_EXT_BYTES(nch) \
-    (64 + 64 + 2 * (8 + (size_t)(nch) * (8 + 256 * 4 + 256 * 2)))
+    (64 + 160 + 2 * (8 + (size_t)(nch) * (8 + 256 * 4 + 256 * 2)))
 
 /* Upper bound of one whole access unit for a given core frame size. */
 #define DCAXLL_MAX_UNIT_BYTES(nch, core_size) \
@@ -104,15 +116,16 @@ typedef struct dcaxll_unit_info {
  * The input is clamped to 24 bits and every chosen predictor order has
  * residuals of at most 24 bits, so each zigzagged value is below 2^24 and
  * Rice k = 24 (all quotients 0, 25 bits per sample) is always a candidate
- * within any unary bound. The writer takes the cheapest code, so a channel
- * costs at most 2 + 2 * 5 + 256 * 25 = 6412 bits per segment, and a segment
- * at most 1 + nch * 802 bytes. The rest is the header buffers at their
- * capacity: ExSS 64, XLL common header 32, channel-set header 32, NAVI 16,
- * DWORD padding 3. A stereo unit with a 2012-byte core is at most 5369
- * bytes, inside the 8172-byte payload of a 2-channel IEC 61937 DTS-HD burst
- * (period 2048). */
+ * within any unary bound, for part A as well. The writer takes the cheapest
+ * code, so a channel costs at most 2 + 2 * 5 + n * 25 bits in a segment of n
+ * samples. The largest total is the layout of 8 segments of 64 samples:
+ * 1612 bits per channel, so a segment is at most 1 + nch * 202 bytes. The
+ * rest is the header buffers at their capacity: ExSS 64, XLL common header
+ * 32, channel-set header 64, NAVI 32, DWORD padding 3. A stereo unit with a
+ * 2012-byte core is at most 5447 bytes, inside the 8172-byte payload of a
+ * 2-channel IEC 61937 DTS-HD burst (period 2048). */
 #define DCAXLL_MAX_EXT_BYTES_24(nch) \
-    ((size_t)(64 + 32 + 32 + 16 + 3) + 2 * (1 + (size_t)(nch) * 802))
+    ((size_t)(64 + 32 + 64 + 32 + 3) + 8 * (1 + (size_t)(nch) * 202))
 
 /* Tight upper bound of one whole access unit (see DCAXLL_MAX_EXT_BYTES_24). */
 #define DCAXLL_MAX_UNIT_BYTES_24(nch, core_size) \
