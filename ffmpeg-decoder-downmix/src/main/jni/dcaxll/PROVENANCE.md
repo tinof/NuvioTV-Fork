@@ -8,10 +8,10 @@ They come from the owner's own repository `dts-hdma` (`~/Documents/GitHub/dts-hd
 |---|---|
 | Author | tinof (the NuvioTV fork owner), written with Claude |
 | Licence | LGPL-2.1-or-later (SPDX header in both files; full text in `COPYING` of that repository) |
-| Commit | `f8df9b346961353181446fa5c5170e46b0f0f886` ("README: dcaxll name, provenance, notice and licence") |
-| `dcaxll_enc.c` SHA-256 | `c9f3f93a641c66781481309b09757603d5f6b773bfc08696e0294474d7417448` |
-| `dcaxll_enc.h` SHA-256 | `40196acc73e81bf1fde2396503533f08e3580ac289448e0896e3c8054ed895e7` |
-| Copied | 2026-10-22 |
+| Commit | `7516511e688b44850c3d72fdf5a0a1aa590759ba` ("Adaptive LPC prediction with part A coding and a segment search") |
+| `dcaxll_enc.c` SHA-256 | `ca30452daae1a63758954660b55308380dabf76540df616296554f45a43357ad` |
+| `dcaxll_enc.h` SHA-256 | `72dbc3626228a9ab63c6fbcca6cdde78cb1e5a1f83854265da9426f3331659eb` |
+| Copied | 2026-12-08 (first copy 2026-10-22, from `f8df9b3`) |
 
 **Rename:** until 2026-10-22 the library was called dtshdma (`dtshdma_enc.{c,h}`, prefix `dtshdma_`,
 macros `DTSHDMA_`, folder `jni/dtshdma/`, copied from commit `991777a`). dts-hdma commit `c4866a4`
@@ -21,6 +21,13 @@ differences from the `991777a` copy are the names and the licence header (`537a0
 The library is portable C17, uses only libc, allocates once at create time and contains no code
 derived from Swift_DTSHDMAX or any other encoder (see its README, "Provenance"). The field-level
 contract is `docs/WRITER_SPEC.md` in that repository.
+
+**Update of 2026-12-08:** `7516511` adds adaptive (LPC) predictors (`max_adapt_order`) and a
+per-unit segment search (`seg_search`), both off by default until the HT-A9 has played them.
+`dtshd_stage.c` keeps the defaults, so the output is unchanged: the host test's 21 AAC streams are
+byte-identical to those of the `f8df9b3` copy. The header bounds grew with the new options:
+`DCAXLL_MAX_UNIT_BYTES_24(2, 2012)` is 5447 bytes (was 5369), still inside the 8172-byte payload
+of a 2-channel DTS-HD burst.
 
 **Rule:** never edit the copies here. Fix the library in `dts-hdma` first (with its unit tests and
 `tests/run.sh`), commit there, copy both files again, and update the commit and the hashes above.

@@ -61,7 +61,7 @@ square waves whose AAC decode clips:
 - the same unit, alignment, end-of-stream and reset checks, on the core inside the HD units
   (decoded with `-core_only 1`);
 - every unit is core + ExSS, probes as `DTS-HD MA`, 2 channels, and is at most
-  `DCAXLL_MAX_UNIT_BYTES_24(2, 2012)` = 5369 bytes;
+  `DCAXLL_MAX_UNIT_BYTES_24(2, 2012)` = 5447 bytes;
 - the XLL decodes bit-exactly to the PCM sent to the core encoder, which carries 24-bit values
   (low 8 bits zero); after a reset too;
 - no writer errors and nothing clamped by the writer, also on clipping input;
