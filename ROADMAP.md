@@ -1032,8 +1032,8 @@ stays off. Every device session follows [M2](#m2-device-safety-protocol).
 
 #### DV4: T1, shot lists made on a PC
 
-- **Status:** Open. DV4.1, DV4.4 to DV4.10 and DV4.13 are done (log): HLG and, opt-in, HDR10 tracks take per-shot L1
-  from the subtitles add-on's manifests. Open: DV4.11 (HDR10 on the TV), DV4.12, the DV4.2 server mode and
+- **Status:** Open. DV4.1, DV4.4 to DV4.10, DV4.13 and DV4.14 are done (log): HLG and HDR10 tracks take per-shot L1
+  from the subtitles add-on's manifests, and HDR10 also their graded look. Open: DV4.11 (HDR10 on the TV), DV4.12, the DV4.2 server mode and
   DV4.3; P15.4 (`RPU.bin` import) is deferred (owner, 2026-11-05).
 - [DV4.2][desk] In hdr-analyze, a server mode: analyse a URL from a random-access point before a given
   time, with a warm-up for scene context and crop, and stream finished shots; the first shot after a
@@ -1060,14 +1060,6 @@ stays off. Every device session follows [M2](#m2-device-safety-protocol).
   version is specified there first. Gate: on a fixture, every RPU equals
   `mkvdovi --dynamic-contrast` output for the same source and strength, and a version 1 manifest still
   plays. Needs: DV4.10.
-- [DV4.14][desk] Apply the look a manifest carries (hdr-analyze WS4.8, PR #186: per-shot L3, L8 and
-  L2 in an optional `look` key of version 1). Move the `dovi_rpu_builder` pin to that merge, render each
-  injected AU with its shot's trims, and add the hidden setprop `debug.nuvio.dv_manifest_look=off` that
-  falls back to L1 only (owner, 2026-12-08: A/B switch; old manifests stay as they are). Gate: on a
-  look fixture every AU's RPU equals `mkvdovi --look auto`'s; static 8.4, static 8.1, HDR10+ and HLG
-  manifest RPUs are byte-identical across the pin move; a manifest without `look` renders as before;
-  the APK carries the new JNI export. Needs: DV4.10. Landed: PR #119; gate pending (fixture parity and
-  the 349 byte-identical outputs passed; the APK export check waits for the next Shield build).
 
 #### DV5: T2 and T3, analysed on the Shield
 
