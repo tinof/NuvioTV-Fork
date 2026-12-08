@@ -6,6 +6,8 @@
  */
 package androidx.media3.decoder.ffmpeg;
 
+import androidx.annotation.Nullable;
+import androidx.media3.common.MimeTypes;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -23,7 +25,23 @@ public final class DtsTranscodeTargets {
   /** {@link FfmpegAudioRenderer#setDtsTranscodeTargetOverride}: no override. */
   public static final int AUTO = -1;
 
+  // xHE-AAC (USAC). FFmpeg 7.0 has no decoder for it.
+  private static final String XHE_AAC_CODECS_PREFIX = "mp4a.40.42";
+
   private DtsTranscodeTargets() {}
+
+  /**
+   * Whether a track is a source the transcode accepts: mono or stereo AAC (not xHE-AAC) or FLAC,
+   * not encrypted. A FLAC source above 48 kHz is resampled to 48 kHz; at 48 kHz, DTS-HD MA
+   * carries its PCM bit for bit (up to 24 bits).
+   */
+  public static boolean isSource(
+      @Nullable String sampleMimeType, @Nullable String codecs, int channelCount, boolean encrypted) {
+    boolean aac = MimeTypes.AUDIO_AAC.equals(sampleMimeType)
+        && (codecs == null || !codecs.startsWith(XHE_AAC_CODECS_PREFIX));
+    boolean flac = MimeTypes.AUDIO_FLAC.equals(sampleMimeType);
+    return (aac || flac) && channelCount >= 1 && channelCount <= 2 && !encrypted;
+  }
 
   /**
    * Picks the target. DTS-HD MA needs the sink to play the DTS-HD transcode format directly (the
@@ -33,7 +51,7 @@ public final class DtsTranscodeTargets {
    * DTS still give PCM; it also honours a disallowed HD, so a refused HD cannot loop.
    *
    * @param enabled The setting is on.
-   * @param eligible The track is mono or stereo AAC the transcode accepts.
+   * @param eligible The track is a source the transcode accepts ({@link #isSource}).
    * @param hdAllowed DTS-HD MA may be written (the renderer switch and the stream's step-down).
    * @param override {@link #AUTO}, {@link #CORE} or {@link #HD}.
    * @param hdDirect Whether the sink plays the DTS-HD transcode format directly.

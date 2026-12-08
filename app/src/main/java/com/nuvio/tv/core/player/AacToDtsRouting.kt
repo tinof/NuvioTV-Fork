@@ -5,10 +5,11 @@ import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 
 /**
- * Which tracks the "Transcode AAC to DTS" setting sends to the FFmpeg renderer, and the DTS
- * formats it then asks the sink for. The FFmpeg renderer writes DTS-HD Master Audio (the DTS core
- * plus a lossless XLL) when the output plays DTS-HD, else the DTS core, both at 48 kHz; mono is
- * carried as a 2-channel AudioTrack (dual mono for DTS-HD MA).
+ * Which tracks (mono and stereo AAC, and FLAC when the FFmpeg renderer takes it) the "Transcode
+ * AAC to DTS" setting sends to the FFmpeg renderer, and the DTS formats it then asks the sink for.
+ * The FFmpeg renderer writes DTS-HD Master Audio (the DTS core plus a lossless XLL) when the output
+ * plays DTS-HD, else the DTS core, both at 48 kHz; mono is carried as a 2-channel AudioTrack (dual
+ * mono for DTS-HD MA).
  */
 object AacToDtsRouting {
 
@@ -54,12 +55,19 @@ object AacToDtsRouting {
     /** The transcode target; the ordinals match DtsTranscodeTargets NONE, CORE, HD in the module. */
     enum class Target { NONE, CORE, HD }
 
-    /** Mono or stereo AAC that the FFmpeg decoder can open. */
-    fun isEligibleSource(format: Format): Boolean =
-        format.sampleMimeType == MimeTypes.AUDIO_AAC &&
-            format.channelCount in 1..2 &&
-            format.cryptoType == C.CRYPTO_TYPE_NONE &&
-            format.codecs?.startsWith(XHE_AAC_CODECS_PREFIX) != true
+    /**
+     * Mono or stereo AAC that the FFmpeg decoder can open, or mono or stereo FLAC when
+     * [flacAllowed]: the FFmpeg renderer in this build transcodes FLAC too (the AAR in app/libs
+     * predates it and would write PCM). Same rule as FfmpegAudioRenderer.isDtsTranscodeSource.
+     */
+    fun isEligibleSource(format: Format, flacAllowed: Boolean = false): Boolean {
+        val codecOk = when (format.sampleMimeType) {
+            MimeTypes.AUDIO_AAC -> format.codecs?.startsWith(XHE_AAC_CODECS_PREFIX) != true
+            MimeTypes.AUDIO_FLAC -> flacAllowed
+            else -> false
+        }
+        return codecOk && format.channelCount in 1..2 && format.cryptoType == C.CRYPTO_TYPE_NONE
+    }
 
     /** Whether [format] is the DTS-HD transcode's own query, not a real DTS-HD track. */
     fun isDtsHdTranscodeOutput(format: Format): Boolean =
