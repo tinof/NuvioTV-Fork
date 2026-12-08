@@ -21,11 +21,13 @@ use crate::ffi::{
     Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeManifestCheckSource as native_manifest_check_source,
     Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeManifestCheckTrack as native_manifest_check_track,
     Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeManifestCreateBuilder as native_manifest_create_builder,
+    Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeManifestLookName as native_manifest_look_name,
     Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeManifestParse as native_manifest_parse,
     Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeMatcherCreate as native_matcher_create,
     Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeMatcherNext as native_matcher_next,
     Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeMatcherReset as native_matcher_reset,
     Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeRelease as native_release,
+    Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeRenderManifestShot as native_render_manifest_shot,
     Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeRenderShot as native_render_shot,
     Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeSourceRange81 as native_source_range_81,
     Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeStatic84L1 as native_static_84_l1,
@@ -34,8 +36,8 @@ use crate::ffi::{
 };
 use crate::fixture_tests::{fixture, json, payloads, push_record, shots};
 use crate::manifest::fixture::{
-    self as manifest_fixture, data, expected_verdicts, CODEC_PRIVATE, HEAD, HEIGHT, KEY, PTS,
-    SHOT_L1, SIZE, TAIL, TIME_BASE, WIDTH,
+    self as manifest_fixture, data, expected_verdicts, look_trims, CODEC_PRIVATE, HEAD, HEIGHT,
+    KEY, LOOK_NAME, PTS, SHOT_L1, SIZE, TAIL, TIME_BASE, WIDTH,
 };
 use crate::manifest::VERDICT_LEN;
 
@@ -102,14 +104,19 @@ fn render_shot(env: &mut JNIEnv<'_>, handle: jlong, l1: [i32; 3]) -> Result<[Vec
     let code_arg = same(env, &code_out);
     let raw = native_render_shot(call_env, class, handle, l1[0], l1[1], l1[2], code_arg);
     assert_no_exception(env, "nativeRenderShot");
+    shot_result(env, raw, &code_out)
+}
+
+/// The `[sceneRefresh, noRefresh]` a `byte[][]` export returned, or `Err(codeOut[0])` for null.
+fn shot_result(
+    env: &mut JNIEnv<'_>,
+    raw: jni::sys::jobjectArray,
+    code_out: &JIntArray<'_>,
+) -> Result<[Vec<u8>; 2], jint> {
     if raw.is_null() {
-        return Err(read_ints(env, &code_out)[0]);
+        return Err(read_ints(env, code_out)[0]);
     }
-    assert_eq!(
-        read_ints(env, &code_out),
-        [-1],
-        "codeOut written on success"
-    );
+    assert_eq!(read_ints(env, code_out), [-1], "codeOut written on success");
     // SAFETY: a local reference to the byte[][] the export just returned.
     let array = unsafe { JObjectArray::from_raw(raw) };
     assert_eq!(env.get_array_length(&array).unwrap(), 2);
@@ -118,6 +125,40 @@ fn render_shot(env: &mut JNIEnv<'_>, handle: jlong, l1: [i32; 3]) -> Result<[Vec
         env.convert_byte_array(bytes).unwrap()
     };
     Ok([nal(0), nal(1)])
+}
+
+/// nativeRenderManifestShot (DV4.14): `Ok([sceneRefresh, noRefresh])`, or `Err(codeOut[0])`.
+fn render_manifest_shot(
+    env: &mut JNIEnv<'_>,
+    handle: jlong,
+    shot: jint,
+    l1: [i32; 3],
+) -> Result<[Vec<u8>; 2], jint> {
+    let code_out = ints(env, &[-1]);
+    let (call_env, class) = args(env);
+    let code_arg = same(env, &code_out);
+    let raw =
+        native_render_manifest_shot(call_env, class, handle, shot, l1[0], l1[1], l1[2], code_arg);
+    assert_no_exception(env, "nativeRenderManifestShot");
+    shot_result(env, raw, &code_out)
+}
+
+/// nativeManifestLookName (DV4.14): `Ok(Some(name))`, `Ok(None)` for null with `codeOut[0]` 0,
+/// or `Err(codeOut[0])`.
+fn manifest_look_name(env: &mut JNIEnv<'_>, handle: jlong) -> Result<Option<String>, jint> {
+    let code_out = ints(env, &[-1]);
+    let (call_env, class) = args(env);
+    let code_arg = same(env, &code_out);
+    let raw = native_manifest_look_name(call_env, class, handle, code_arg);
+    assert_no_exception(env, "nativeManifestLookName");
+    let code = read_ints(env, &code_out)[0];
+    if raw.is_null() {
+        return if code == OK { Ok(None) } else { Err(code) };
+    }
+    assert_eq!(code, OK, "codeOut beside a name");
+    // SAFETY: a local reference to the String the export just returned.
+    let name = unsafe { JString::from_raw(raw) };
+    Ok(Some(env.get_string(&name).unwrap().into()))
 }
 
 /// Each shot rendered once through nativeRenderShot, in the `RPU.bin` layout.
@@ -759,6 +800,105 @@ fn the_manifests_builder_renders_through_jni() {
         for handle in [builder, static_84, manifest] {
             assert_eq!(release(env, handle), OK);
         }
+    });
+}
+
+#[test]
+fn manifest_shots_render_with_their_look_through_jni() {
+    with_env(|env| {
+        // Without a look (HLG 8.4 and 8.1), a manifest's shot is nativeRenderShot's.
+        for json in [manifest_fixture::json(), manifest_fixture::json_81()] {
+            let manifest = manifest_parse(env, Some(&json));
+            assert_eq!(manifest_look_name(env, manifest), Ok(None));
+            let (call_env, class) = args(env);
+            let builder = native_manifest_create_builder(call_env, class, manifest);
+            assert!(builder > manifest, "{builder}");
+            for (shot, l1) in SHOT_L1.into_iter().enumerate() {
+                let l1 = l1.map(i32::from);
+                let written = render_manifest_shot(env, builder, shot as jint, l1);
+                assert!(written.is_ok(), "shot {shot}: {written:?}");
+                assert_eq!(written, render_shot(env, builder, l1), "shot {shot}");
+            }
+            for handle in [builder, manifest] {
+                assert_eq!(release(env, handle), OK);
+            }
+        }
+
+        // With a look: each shot's trims, picked by the shot index, also after the manifest's
+        // handle is released.
+        let manifest = manifest_parse(env, Some(&manifest_fixture::json_81_look()));
+        assert_eq!(
+            manifest_look_name(env, manifest),
+            Ok(Some(LOOK_NAME.to_string()))
+        );
+        let (call_env, class) = args(env);
+        let builder = native_manifest_create_builder(call_env, class, manifest);
+        assert_eq!(release(env, manifest), OK);
+        let rpu = manifest_fixture::manifest_81_look().rpu;
+        let reference = dovi_rpu_builder::RpuBuilder::new(&rpu).unwrap();
+        let l1 = SHOT_L1[0];
+        let trims = look_trims();
+        let mut expected = reference
+            .shot_with_trims(dovi_rpu_builder::L1::new(l1[0], l1[1], l1[2]), &trims[1])
+            .unwrap();
+        let l1 = l1.map(i32::from);
+        assert_eq!(
+            render_manifest_shot(env, builder, 1, l1),
+            Ok([
+                expected.write(true).unwrap(),
+                expected.write(false).unwrap()
+            ])
+        );
+        assert_ne!(
+            render_manifest_shot(env, builder, 1, l1),
+            render_shot(env, builder, l1),
+            "the look changes the RPU"
+        );
+
+        // Past the last shot, a negative shot and a bad L1 are code 20; a manifest, a released
+        // or a plain builder handle is code 21.
+        assert_eq!(render_manifest_shot(env, builder, 2, l1), Err(BAD_ARGUMENT));
+        assert_eq!(
+            render_manifest_shot(env, builder, -1, l1),
+            Err(BAD_ARGUMENT)
+        );
+        assert_eq!(
+            render_manifest_shot(env, builder, 0, [-1, l1[1], l1[2]]),
+            Err(BAD_ARGUMENT)
+        );
+        let plain = create(env, [81, 0, 40, 29], None, None, None);
+        for handle in [manifest, plain] {
+            assert_eq!(
+                render_manifest_shot(env, handle, 0, l1),
+                Err(UNKNOWN_HANDLE)
+            );
+        }
+        assert_eq!(manifest_look_name(env, builder), Err(UNKNOWN_HANDLE));
+        assert_eq!(manifest_look_name(env, manifest), Err(UNKNOWN_HANDLE));
+        // Without a codeOut the failure is still null, and nothing is thrown.
+        let (call_env, class) = args(env);
+        let raw = native_render_manifest_shot(
+            call_env,
+            class,
+            builder,
+            2,
+            l1[0],
+            l1[1],
+            l1[2],
+            null_ints(),
+        );
+        assert_no_exception(env, "nativeRenderManifestShot");
+        assert!(raw.is_null());
+        let (call_env, class) = args(env);
+        assert!(native_manifest_look_name(call_env, class, manifest, null_ints()).is_null());
+        assert_no_exception(env, "nativeManifestLookName");
+        for handle in [plain, builder] {
+            assert_eq!(release(env, handle), OK);
+        }
+        assert_eq!(
+            render_manifest_shot(env, builder, 0, l1),
+            Err(UNKNOWN_HANDLE)
+        );
     });
 }
 

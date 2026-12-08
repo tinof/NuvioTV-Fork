@@ -142,8 +142,12 @@ fn manifest_fixture_every_au_gets_mkvdovis_rpu() {
         let verdict = manifest::next(&handles, matcher, pts, au, false).unwrap();
         lines.push(line(pts, size, &verdict));
         assert_eq!(verdict[0], INJECT, "AU {index}: {verdict:?}");
-        let [_, min, avg, max, refresh, ..] = verdict.map(|value| value as i32);
+        let [_, min, avg, max, refresh, shot, ..] = verdict.map(|value| value as i32);
         let nals = api::render_shot(&handles, builder, min, avg, max).unwrap();
+        // DV4.14: without a look, the manifest's shot is the L1-only shot.
+        let manifest_shot =
+            api::render_manifest_shot(&handles, builder, shot, min, avg, max).unwrap();
+        assert_eq!(manifest_shot, nals, "AU {index}: shot {shot}");
         let written = if refresh == 1 {
             &nals.scene_refresh
         } else {

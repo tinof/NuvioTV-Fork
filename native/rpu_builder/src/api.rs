@@ -8,8 +8,8 @@
 //! |---|---|
 //! | 0 | ok |
 //! | 1-8 | `dovi_rpu_builder::Error::code`: 1 composer, 2 block level, 3 value out of range, 4 not HDR10+ (skip the SEI), 5 HDR10+ parse, 6 HDR10+ without the selected peak, 7 internal RPU failure, 8 the playback manifest does not parse or does not describe this file |
-//! | 20 | bad argument: null or wrong-length array, unknown enum value, value out of range for the field |
-//! | 21 | unknown handle: never created, or already released |
+//! | 20 | bad argument: null or wrong-length array, unknown enum value, value out of range for the field, a shot the manifest does not have |
+//! | 21 | unknown handle: never created, or already released, or of another kind |
 //! | 22 | JNI failure: a Java array could not be allocated or accessed |
 //! | 23 | an RPU the stream delivered does not parse or cannot be written again (`cm_upgrade.rs`) |
 //! | 99 | panic, caught at the JNI boundary |
@@ -21,8 +21,8 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use dovi_rpu_builder::manifest::{AuMatcher, PlaybackManifest};
 use dovi_rpu_builder::{
     static_84_params, CmMetadata, CmV40Config, CmVersion, Hdr10PlusFrame, HlgComposer, Level5,
-    Level6, PeakSource, Profile, RpuBuilder, RpuParams, SceneKey, DEFAULT_TRIM_TARGETS_NITS, L1,
-    STATIC_84_L1,
+    Level6, PeakSource, Profile, RpuBuilder, RpuParams, SceneKey, ShotRpu,
+    DEFAULT_TRIM_TARGETS_NITS, L1, STATIC_84_L1,
 };
 
 /// `nativeVersion`: this crate's version and the pinned hdr-analyze commit. One literal, so the
@@ -248,9 +248,13 @@ const _: fn() = || {
     send_sync::<Mutex<AuMatcher>>();
 };
 
-/// What a handle names: an RPU builder, a parsed playback manifest (DV4.6) or its AU matcher.
+/// What a handle names: an RPU builder, a parsed playback manifest (DV4.6), its AU matcher, or the
+/// builder made from a manifest (DV4.14).
 pub(crate) enum Entry {
     Builder(Arc<RpuBuilder>),
+    /// A manifest's builder and the manifest whose per-shot trims it writes. The manifest is
+    /// shared, so it outlives the release of its own handle, as a matcher's AU table does.
+    ManifestBuilder(Arc<RpuBuilder>, Arc<PlaybackManifest>),
     Manifest(Arc<PlaybackManifest>),
     Matcher(Arc<Mutex<AuMatcher>>),
 }
@@ -317,9 +321,22 @@ impl Handles {
             .ok_or(WrapperError::UnknownHandle(handle))
     }
 
+    /// Any builder, a manifest's included: `nativeRenderShot` writes L1 only with either.
     fn builder(&self, handle: i64) -> Result<Arc<RpuBuilder>> {
         self.get(handle, |entry| match entry {
-            Entry::Builder(builder) => Some(Arc::clone(builder)),
+            Entry::Builder(builder) | Entry::ManifestBuilder(builder, _) => {
+                Some(Arc::clone(builder))
+            }
+            _ => None,
+        })
+    }
+
+    /// A manifest's builder and its manifest; code 21 for any other kind, a plain builder too.
+    fn manifest_builder(&self, handle: i64) -> Result<(Arc<RpuBuilder>, Arc<PlaybackManifest>)> {
+        self.get(handle, |entry| match entry {
+            Entry::ManifestBuilder(builder, manifest) => {
+                Some((Arc::clone(builder), Arc::clone(manifest)))
+            }
             _ => None,
         })
     }
@@ -372,8 +389,25 @@ pub struct ShotNals {
     pub no_refresh: Vec<u8>,
 }
 
-/// `nativeRenderShot`: the shot's L1 (16-bit codes, clamped by the crate as `dovi_tool` clamps
-/// them) written once with each scene-refresh value.
+/// A shot's L1 as 16-bit codes; the crate clamps them as `dovi_tool` clamps them.
+fn l1_arg(min_pq: i32, avg_pq: i32, max_pq: i32) -> Result<L1> {
+    Ok(L1::new(
+        u16_field("L1 min", min_pq)?,
+        u16_field("L1 avg", avg_pq)?,
+        u16_field("L1 max", max_pq)?,
+    ))
+}
+
+/// The shot written once with each scene-refresh value.
+fn shot_nals(mut shot: ShotRpu) -> Result<ShotNals> {
+    Ok(ShotNals {
+        scene_refresh: shot.write(true)?,
+        no_refresh: shot.write(false)?,
+    })
+}
+
+/// `nativeRenderShot`: the shot's L1 written once with each scene-refresh value, by any builder.
+/// A manifest's builder writes L1 only here, without the manifest's look.
 pub fn render_shot(
     handles: &Handles,
     handle: i64,
@@ -381,18 +415,38 @@ pub fn render_shot(
     avg_pq: i32,
     max_pq: i32,
 ) -> Result<ShotNals> {
-    let l1 = L1::new(
-        u16_field("L1 min", min_pq)?,
-        u16_field("L1 avg", avg_pq)?,
-        u16_field("L1 max", max_pq)?,
-    );
+    let l1 = l1_arg(min_pq, avg_pq, max_pq)?;
     // The builder is cloned out of the table, so the lock is not held while writing.
     let builder = handles.builder(handle)?;
-    let mut shot = builder.shot(l1)?;
-    Ok(ShotNals {
-        scene_refresh: shot.write(true)?,
-        no_refresh: shot.write(false)?,
-    })
+    shot_nals(builder.shot(l1)?)
+}
+
+/// `nativeRenderManifestShot` (DV4.14): shot `shot` of a manifest's builder
+/// (`manifest::create_builder`), the shot index of the matcher's verdict, written with its L1 and
+/// the trims the manifest's look gives that shot (`PlaybackManifest::shot_trims`). A manifest
+/// without a look has no trims, so this writes exactly what [`render_shot`] writes.
+///
+/// Code 20 for a bad L1 or a negative shot (before the handle is looked up), and for a shot past
+/// the manifest's last; code 21 for a handle that is not a manifest's builder.
+pub fn render_manifest_shot(
+    handles: &Handles,
+    handle: i64,
+    shot: i32,
+    min_pq: i32,
+    avg_pq: i32,
+    max_pq: i32,
+) -> Result<ShotNals> {
+    let l1 = l1_arg(min_pq, avg_pq, max_pq)?;
+    let index = usize::try_from(shot).map_err(|_| bad(format!("shot {shot} is negative")))?;
+    let (builder, manifest) = handles.manifest_builder(handle)?;
+    let trims = manifest.shot_trims(index).ok_or_else(|| {
+        bad(format!(
+            "shot {shot}: the manifest has {} shots",
+            manifest.shots.len()
+        ))
+    })?;
+    // The parser built every shot of the look with these trims, so this fails on nothing else.
+    shot_nals(builder.shot_with_trims(l1, trims)?)
 }
 
 /// `nativeHdr10PlusL1`: `[min, avg, max]` of one HDR10+ payload (the T.35 RBSP from the country
