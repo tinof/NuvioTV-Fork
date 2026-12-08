@@ -5,7 +5,8 @@
 use std::path::PathBuf;
 
 use dovi_rpu_builder::{
-    CmVersion, ExtraShot, ExtraShots, Hdr10PlusFrame, Hdr10PlusHold, PeakSource, RpuParams, L1,
+    CmVersion, ExtraShot, ExtraShots, Hdr10PlusFrame, Hdr10PlusHold, PeakSource, RpuParams,
+    ShotTrims, L1,
 };
 use serde_json::Value;
 
@@ -56,15 +57,18 @@ fn extra_json(params: &RpuParams, shots: &[(u64, [i32; 3])]) -> Value {
                 start,
                 duration,
                 l1: L1::new(min as u16, avg as u16, max as u16),
+                trims: ShotTrims::default(),
             };
             start += duration;
             shot
         })
         .collect();
-    params.extra_json(Some(&ExtraShots {
-        length: start,
-        shots,
-    }))
+    params
+        .extra_json(Some(&ExtraShots {
+            length: start,
+            shots,
+        }))
+        .unwrap()
 }
 
 /// Each shot rendered once through `render_shot`; its first AU takes the scene-refresh NAL.
@@ -231,7 +235,7 @@ fn hdr10plus_sequences_equal_dovi_tool_for_every_peak_source() {
             )
             .unwrap();
             assert_eq!(
-                params.extra_json(None),
+                params.extra_json(None).unwrap(),
                 json(&format!("hdr10plus.{cm_name}.extra.json")),
                 "{cm_name}"
             );

@@ -285,10 +285,11 @@ pub(crate) mod fixture {
             producer: Producer {
                 mkvdovi_version: "0.8.0".into(),
                 analyzer_version: "0.8.0".into(),
-                sidecar_version: 6,
+                sidecar_version: Some(6),
                 au_table_version: 1,
                 rpu_builder_version: "0.8.0".into(),
-                sidecar_sha256: hex(&[0x22; 32]),
+                sidecar_sha256: Some(hex(&[0x22; 32])),
+                rpu_bin_sha256: None,
             },
             source: Source {
                 file_name: "title.mkv".into(),
@@ -336,6 +337,7 @@ pub(crate) mod fixture {
                 end: 7,
                 class: QualityClass::Full,
             }],
+            look: None,
         }
     }
 
