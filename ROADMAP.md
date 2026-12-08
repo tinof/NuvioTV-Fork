@@ -523,6 +523,17 @@ the mode restore on every new player and HDR10 as Dolby Vision from a manifest a
   `PlayerRuntimeControllerErrorRecovery.kt:577`) goes straight to PCM on a DTS transcode stream, skipping the
   DTS-HD MA to DTS core step of `tryAacToDtsStepDown`. Gate: a unit test, then a decision whether the core step
   comes first.
+- [Q6.17][desk] FLAC 1.0 and 2.0 take the transcode too (owner, 2026-12-08), offered only when the linked
+  FFmpeg renderer accepts FLAC; the dcaxll copy moves to dts-hdma `7516511` with its defaults. Gate: unit tests
+  (`AacToDtsRoutingTest`, `DtsTranscodeSourceTest`) and the host test with its FLAC cases (DTS-HD MA bit-exact
+  to 16- and 24-bit 48 kHz FLAC).
+- [Q6.18][device][owner][new-build] A FLAC 2.0 title (44.1 or 48 kHz) and a 96 kHz FLAC with the setting on:
+  seeks, pause, the end of a title. Gate: the HT-A9 shows DTS-HD MA, the HUD names the DTS-HD MA transcode,
+  no `audioSinkError` in the log. Needs: Q6.17.
+- [Q6.19][desk] Turn on adaptive prediction (`max_adapt_order` 15 in `dtshd_stage.c`) once the HT-A9 has played
+  `dcaxll_stereo_tones_lpc_video.mkv` from `dts-hdma/out/hw-test/with-video/` as DTS-HD MA with sound (owner). It
+  roughly halves the XLL bit rate of decoded AAC; the audio stays lossless either way. Gate: host test
+  bit-exact with the option on, then Q6.11 on the device.
 
 ## Snappiness
 
