@@ -24,8 +24,9 @@ The clip, from hdr-analyze `mkvdovi/tests/support/playback.rs`:
 - Cues and Tags follow the Clusters, so a reader that starts at 0 seeks to the Cues and back.
 
 Tools, 2026-11-18 (macOS arm64): ffmpeg 9.0.2 with libx265 4.3+1-e9b8812, mkvmerge v103.0, mkvdovi 0.8.0
-(the hdr-analyze checkout at `00ebf6c`, with its `hdr_analyzer_mvp`), dovi_tool 2.3.4. The RPU library's
-pin (hdr-analyze `eb727a0`) reads the manifest. Two runs of `gen.sh` gave the same bytes.
+(the hdr-analyze checkout at `00ebf6c`, with its `hdr_analyzer_mvp`), dovi_tool 2.3.4. The RPU library
+read the manifest at its pin then (hdr-analyze `eb727a0`) and reads it at today's (`cacc0af`) with the
+same verdicts and RPUs. Two runs of `gen.sh` gave the same bytes.
 
 Who reads them:
 
