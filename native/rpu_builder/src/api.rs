@@ -31,7 +31,7 @@ use dovi_rpu_builder::{
 pub const VERSION: &str = concat!(
     "nuvio_rpu ",
     env!("CARGO_PKG_VERSION"),
-    " dovi_rpu_builder eb727a0"
+    " dovi_rpu_builder cacc0af"
 );
 
 pub const OK: i32 = 0;
