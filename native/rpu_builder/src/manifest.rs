@@ -7,7 +7,9 @@
 //!   steps. Digests cross the boundary as 32 raw bytes and become the lowercase hex the crate
 //!   compares, so the player never formats hex itself. [`check_profile_81`] (DV4.10) is the
 //!   composer check's counterpart for a PQ track: only an 8.1 manifest passes it.
-//! - [`create_builder`] makes the manifest's own RPU builder, whose RPUs equal mkvdovi's.
+//! - [`create_builder`] makes the manifest's own RPU builder, whose RPUs equal mkvdovi's. It keeps the
+//!   manifest, so `api::render_manifest_shot` writes each shot with its look's trims (DV4.14) after
+//!   the manifest's own handle is released. [`look_name`] names that look for the player's log.
 //! - [`create_matcher`], [`next`] and [`reset`] wrap `AuMatcher`. A matcher keeps its own copy of
 //!   the AU table, so it outlives the release of its manifest.
 //!
@@ -163,11 +165,24 @@ pub fn check_profile_81(handles: &Handles, handle: i64) -> Result<()> {
     }
 }
 
-/// `nativeManifestCreateBuilder`: a builder (an `api` builder handle) for the manifest's `rpu`.
-/// The parser already refused an `rpu` the builder would refuse, so this fails only on a handle.
+/// `nativeManifestCreateBuilder`: a builder for the manifest's `rpu`, for `nativeRenderShot` (L1
+/// only) and `nativeRenderManifestShot` (L1 and the shot's trims, DV4.14). It shares the parsed
+/// manifest, which so lives until both handles are released. The parser already refused an `rpu`
+/// the builder would refuse, so this fails only on a handle.
 pub fn create_builder(handles: &Handles, handle: i64) -> Result<i64> {
-    let builder = RpuBuilder::new(&manifest(handles, handle)?.rpu)?;
-    Ok(handles.insert(Entry::Builder(Arc::new(builder))))
+    let manifest = manifest(handles, handle)?;
+    let builder = RpuBuilder::new(&manifest.rpu)?;
+    Ok(handles.insert(Entry::ManifestBuilder(Arc::new(builder), manifest)))
+}
+
+/// `nativeManifestLookName` (DV4.14): the name of the look the manifest carries (`auto`, `l3`, or
+/// `file:` and 12 hex digits, as mkvdovi gives it), or `None` for a manifest without a look, which
+/// writes L1 only. For the player's log; no RPU depends on it.
+pub fn look_name(handles: &Handles, handle: i64) -> Result<Option<String>> {
+    Ok(manifest(handles, handle)?
+        .look
+        .as_ref()
+        .map(|look| look.name.clone()))
 }
 
 /// `nativeMatcherCreate`: a matcher for the manifest, waiting for its first IRAP.
@@ -249,10 +264,12 @@ pub fn verdict_fields(verdict: &AuVerdict) -> [i64; VERDICT_LEN] {
 pub(crate) mod fixture {
     use dovi84_composer::Composer;
     use dovi_rpu_builder::manifest::{
-        crc32, Aus, Coverage, L1Policy, ManifestShot, PlaybackManifest, Producer, QualityClass,
-        Source, Track,
+        crc32, Aus, Coverage, L1Policy, ManifestLook, ManifestShot, PlaybackManifest, Producer,
+        QualityClass, Source, Track,
     };
-    use dovi_rpu_builder::{static_84_params, HlgComposer, L1};
+    use dovi_rpu_builder::{
+        static_84_params, HlgComposer, L2Trim, L3Offsets, L8Trim, ShotTrims, L1,
+    };
     use serde_json::json;
 
     pub const HEAD: [u8; 32] = [0x11; 32];
@@ -346,14 +363,63 @@ pub(crate) mod fixture {
     }
 
     /// The same manifest as profile 8.1, measured through PQ, as hdr-analyze's `p81_manifest`.
-    pub fn json_81() -> Vec<u8> {
+    pub fn manifest_81() -> PlaybackManifest {
         let mut manifest = manifest();
         manifest.rpu.profile = dovi_rpu_builder::Profile::P81 { source_range: None };
         manifest.analysis.insert(
             "luminance_mapping".into(),
             json!(dovi_rpu_builder::manifest::PQ_MAPPING),
         );
-        serde_json::to_vec(&manifest.to_json().unwrap()).unwrap()
+        manifest
+    }
+
+    pub fn json_81() -> Vec<u8> {
+        serde_json::to_vec(&manifest_81().to_json().unwrap()).unwrap()
+    }
+
+    /// The name of [`manifest_81_look`]'s look.
+    pub const LOOK_NAME: &str = "auto";
+
+    /// The trims of each shot of [`manifest_81_look`]: the same blocks (an L3, L8 for target
+    /// displays 27 and 1, an L2 at 600 nits) with other values in each shot, so a shot written
+    /// with another shot's trims differs.
+    pub fn look_trims() -> [ShotTrims; 2] {
+        let shot = |l3: [i16; 3], l8: [u16; 3], l2_offset: u16| ShotTrims {
+            l3: Some(L3Offsets::from_signed(l3[0], l3[1], l3[2]).unwrap()),
+            l8: vec![
+                L8Trim {
+                    trim_power: l8[0],
+                    trim_saturation_gain: l8[1],
+                    ..L8Trim::neutral(27)
+                },
+                L8Trim {
+                    trim_slope: l8[2],
+                    ..L8Trim::neutral(1)
+                },
+            ],
+            l2: vec![L2Trim {
+                trim_offset: l2_offset,
+                ..L2Trim::neutral(2851)
+            }],
+        };
+        [
+            shot([-40, 150, -300], [1900, 2200, 2100], 1990),
+            shot([10, -20, 30], [2000, 2100, 1950], 2100),
+        ]
+    }
+
+    /// [`manifest_81`] with a look (DV4.14): CM v4.0 and measured L1, as mkvdovi writes one.
+    pub fn manifest_81_look() -> PlaybackManifest {
+        let mut manifest = manifest_81();
+        manifest.look = Some(ManifestLook {
+            name: LOOK_NAME.into(),
+            shots: look_trims().to_vec(),
+        });
+        manifest
+    }
+
+    pub fn json_81_look() -> Vec<u8> {
+        serde_json::to_vec(&manifest_81_look().to_json().unwrap()).unwrap()
     }
 
     /// The verdict of every AU of a read from the start, in decode order.
@@ -378,12 +444,12 @@ pub(crate) mod fixture {
 #[cfg(test)]
 mod tests {
     use super::fixture::{
-        self, data, expected_verdicts, CODEC_PRIVATE, HEAD, HEIGHT, KEY, PTS, SHOT_L1, SIZE, TAIL,
-        TIME_BASE, WIDTH,
+        self, data, expected_verdicts, look_trims, CODEC_PRIVATE, HEAD, HEIGHT, KEY, LOOK_NAME,
+        PTS, SHOT_L1, SIZE, TAIL, TIME_BASE, WIDTH,
     };
     use super::*;
-    use crate::api::{self, BAD_ARGUMENT, PANIC_HANDLE, UNKNOWN_HANDLE};
-    use dovi_rpu_builder::{static_84_params, HlgComposer, L1};
+    use crate::api::{self, ShotNals, BAD_ARGUMENT, PANIC_HANDLE, UNKNOWN_HANDLE};
+    use dovi_rpu_builder::{static_84_params, HlgComposer, ShotTrims, L1};
     use serde_json::{json, Value};
 
     const MANIFEST: i32 = 8;
@@ -644,7 +710,17 @@ mod tests {
             code(api::render_shot(&handles, matcher, min, avg, max)),
             UNKNOWN_HANDLE
         );
+        // A manifest's shot needs a manifest's builder: a plain builder is another kind too.
+        let plain = api::create_static_84(&handles, 1).unwrap();
+        for wrong in [manifest, matcher, plain] {
+            assert_eq!(
+                code(api::render_manifest_shot(&handles, wrong, 0, min, avg, max)),
+                UNKNOWN_HANDLE
+            );
+        }
+        api::release(&handles, plain).unwrap();
         for wrong in [matcher, builder] {
+            assert_eq!(code(look_name(&handles, wrong)), UNKNOWN_HANDLE);
             assert_eq!(
                 code(check_source(&handles, wrong, SIZE, &HEAD, &TAIL, &KEY)),
                 UNKNOWN_HANDLE
@@ -672,6 +748,120 @@ mod tests {
             assert_eq!(code(reset(&handles, wrong)), UNKNOWN_HANDLE);
         }
         assert_eq!(handles.len(), 3, "no failed call took a handle");
+    }
+
+    /// `rpu`'s RPUs of `l1` with `trims`, as the crate writes them.
+    fn with_trims(rpu: &dovi_rpu_builder::RpuParams, l1: [u16; 3], trims: &ShotTrims) -> ShotNals {
+        let builder = dovi_rpu_builder::RpuBuilder::new(rpu).unwrap();
+        let mut shot = builder
+            .shot_with_trims(L1::new(l1[0], l1[1], l1[2]), trims)
+            .unwrap();
+        ShotNals {
+            scene_refresh: shot.write(true).unwrap(),
+            no_refresh: shot.write(false).unwrap(),
+        }
+    }
+
+    #[test]
+    fn without_a_look_a_manifest_shot_is_the_l1_only_shot() {
+        // The HLG (8.4) and the 8.1 manifest: nativeRenderManifestShot is nativeRenderShot.
+        let handles = Handles::new();
+        for json in [fixture::json(), fixture::json_81()] {
+            let manifest = parse(&handles, &json).unwrap();
+            assert_eq!(look_name(&handles, manifest).unwrap(), None);
+            let builder = create_builder(&handles, manifest).unwrap();
+            for (shot, [min, avg, max]) in SHOT_L1.into_iter().enumerate() {
+                let [min, avg, max] = [min, avg, max].map(i32::from);
+                let l1_only = api::render_shot(&handles, builder, min, avg, max).unwrap();
+                let written =
+                    api::render_manifest_shot(&handles, builder, shot as i32, min, avg, max)
+                        .unwrap();
+                assert_eq!(written, l1_only, "shot {shot}");
+            }
+            // Past the last shot, and a negative one, are refused.
+            let [min, avg, max] = SHOT_L1[0].map(i32::from);
+            for shot in [2, -1] {
+                assert_eq!(
+                    code(api::render_manifest_shot(
+                        &handles, builder, shot, min, avg, max
+                    )),
+                    BAD_ARGUMENT,
+                    "shot {shot}"
+                );
+            }
+            for handle in [builder, manifest] {
+                api::release(&handles, handle).unwrap();
+            }
+        }
+        assert_eq!(handles.len(), 0);
+    }
+
+    #[test]
+    fn a_manifest_shot_carries_the_trims_its_look_gives_that_shot() {
+        let handles = Handles::new();
+        let manifest = parse(&handles, &fixture::json_81_look()).unwrap();
+        assert_eq!(
+            look_name(&handles, manifest).unwrap().as_deref(),
+            Some(LOOK_NAME)
+        );
+        let builder = create_builder(&handles, manifest).unwrap();
+        let rpu = fixture::manifest_81_look().rpu;
+        let trims = look_trims();
+        // Shot 1 with shot 0's L1: the index, not the L1, picks the trims.
+        let [min, avg, max] = SHOT_L1[0].map(i32::from);
+        let written = api::render_manifest_shot(&handles, builder, 1, min, avg, max).unwrap();
+        assert_eq!(written, with_trims(&rpu, SHOT_L1[0], &trims[1]));
+        assert_ne!(written, with_trims(&rpu, SHOT_L1[0], &trims[0]));
+        let l1_only = api::render_shot(&handles, builder, min, avg, max).unwrap();
+        assert_ne!(written, l1_only, "the look changes the RPU");
+        for (shot, l1) in SHOT_L1.into_iter().enumerate() {
+            let [min, avg, max] = l1.map(i32::from);
+            assert_eq!(
+                api::render_manifest_shot(&handles, builder, shot as i32, min, avg, max).unwrap(),
+                with_trims(&rpu, l1, &trims[shot]),
+                "shot {shot}"
+            );
+        }
+        assert_eq!(
+            code(api::render_manifest_shot(
+                &handles, builder, 2, min, avg, max
+            )),
+            BAD_ARGUMENT
+        );
+        // A bad L1 is code 20 before the handle is looked up.
+        assert_eq!(
+            code(api::render_manifest_shot(&handles, 12_345, 0, -1, avg, max)),
+            BAD_ARGUMENT
+        );
+        assert_eq!(
+            code(api::render_manifest_shot(
+                &handles, 12_345, -1, min, avg, max
+            )),
+            BAD_ARGUMENT
+        );
+    }
+
+    #[test]
+    fn a_manifests_builder_keeps_the_look_after_the_manifest_is_released() {
+        let handles = Handles::new();
+        let manifest = parse(&handles, &fixture::json_81_look()).unwrap();
+        let builder = create_builder(&handles, manifest).unwrap();
+        let [min, avg, max] = SHOT_L1[1].map(i32::from);
+        let before = api::render_manifest_shot(&handles, builder, 1, min, avg, max).unwrap();
+        api::release(&handles, manifest).unwrap();
+        assert_eq!(code(look_name(&handles, manifest)), UNKNOWN_HANDLE);
+        assert_eq!(
+            api::render_manifest_shot(&handles, builder, 1, min, avg, max).unwrap(),
+            before
+        );
+        api::release(&handles, builder).unwrap();
+        assert_eq!(
+            code(api::render_manifest_shot(
+                &handles, builder, 1, min, avg, max
+            )),
+            UNKNOWN_HANDLE
+        );
+        assert_eq!(handles.len(), 0);
     }
 
     #[test]
