@@ -404,7 +404,7 @@ internal class PlaybackSpeedAwareAudioSink(
      */
     fun dtsTranscodeTarget(format: Format): AacToDtsRouting.Target = AacToDtsRouting.chooseTarget(
         enabled = transcodeAacToDts,
-        eligible = AacToDtsRouting.isEligibleSource(format),
+        eligible = AacToDtsRouting.isEligibleSource(format, FfmpegRendererDtsHd.transcodesFlac),
         hdAllowed = transcodeAacToDtsHd,
         forced = dtsTargetOverride,
         hdDirect = {

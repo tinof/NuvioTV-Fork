@@ -4,7 +4,7 @@
 #
 # The tree is configured with
 #   --disable-everything --disable-programs --disable-doc
-#   --enable-encoder=dca --enable-decoder=dca,aac --enable-swresample
+#   --enable-encoder=dca --enable-decoder=dca,aac,flac --enable-swresample
 # and built with `make libavcodec/libavcodec.a libavutil/libavutil.a libswresample/libswresample.a`.
 
 FFMPEG_HOST_DIR ?= $(error set FFMPEG_HOST_DIR to the host FFmpeg n7.0.2 build tree)

@@ -9,6 +9,8 @@ Decoding uses Homebrew FFmpeg (`--ffmpeg`, default /opt/homebrew/opt/ffmpeg-full
 import argparse
 import array
 import os
+import json
+import struct
 import subprocess
 import sys
 
@@ -61,9 +63,37 @@ class Env:
                         "-c:a", "aac", "-b:a", "256k", "-f", "adts", out], check=True)
         return out
 
-    def run(self, aac, target, tag, extra=()):
+    def make_flac(self, name, rate, channels, bits, frame_size, seconds=2.5):
+        """The tones and impulse of make_aac as FLAC with a fixed block size. Returns the packet file
+        for the driver (STREAMINFO as extra data, one FLAC frame per packet) and the PCM of the FLAC
+        as interleaved s32 (left-justified, as FFmpeg decodes it)."""
+        flac, pkts = self.path(name + ".flac"), self.path(name + ".pkts")
+        n = int(10000 * rate / 48000)
+        exprs = [
+            "0.05*sin(2*PI*440*t)+if(eq(n\\,%d)\\,0.9\\,0)" % n,
+            "0.04*sin(2*PI*660*t)+if(eq(n\\,%d)\\,-0.8\\,0)" % n,
+        ][:channels]
+        fmt = ["-sample_fmt", "s16"] if bits == 16 else ["-sample_fmt", "s32", "-bits_per_raw_sample", "24"]
+        subprocess.run([self.ffmpeg, "-nostdin", "-hide_banner", "-v", "error", "-y",
+                        "-filter_complex", "aevalsrc=exprs='%s':s=%d:d=%s" % ("|".join(exprs), rate, seconds),
+                        "-c:a", "flac"] + fmt + ["-frame_size", str(frame_size), "-f", "flac", flac], check=True)
+        data = open(flac, "rb").read()
+        assert data[:4] == b"fLaC" and data[4] & 0x7F == 0 and int.from_bytes(data[5:8], "big") == 34
+        streaminfo = data[8:42]
+        p = subprocess.run([self.ffprobe, "-v", "error", "-select_streams", "a:0", "-show_entries",
+                            "packet=pos,size", "-of", "json", flac], capture_output=True, text=True, check=True)
+        packets = [(int(k["pos"]), int(k["size"])) for k in json.loads(p.stdout)["packets"]]
+        with open(pkts, "wb") as f:
+            f.write(b"NPKT" + struct.pack("<4I", rate, channels, frame_size, len(streaminfo)) + streaminfo)
+            for pos, size in packets:
+                f.write(struct.pack("<I", size) + data[pos:pos + size])
+        p = subprocess.run([self.ffmpeg, "-nostdin", "-hide_banner", "-v", "error", "-i", flac,
+                            "-f", "s32le", "-"], capture_output=True, check=True)
+        return pkts, s32(p.stdout), len(packets)
+
+    def run(self, aac, target, tag, extra=(), trim=TRIM):
         out, oracle = self.path(tag + ".dts"), self.path(tag + ".s32")
-        cmd = [self.driver, "--in", aac, "--target", str(target), "--trim", str(TRIM),
+        cmd = [self.driver, "--in", aac, "--target", str(target), "--trim", str(trim),
                "--out", out, "--oracle", oracle] + list(extra)
         p = subprocess.run(cmd, capture_output=True, text=True)
         with open(self.path(tag + ".log"), "w") as f:
@@ -272,7 +302,7 @@ def main():
     ap.add_argument("--driver", required=True)
     ap.add_argument("--work", required=True)
     ap.add_argument("--ffmpeg", default="/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg")
-    ap.add_argument("--targets", default="core,hd")
+    ap.add_argument("--targets", default="core,hd,flac")
     args = ap.parse_args()
     env = Env(args)
     targets = args.targets.split(",")
@@ -280,6 +310,8 @@ def main():
         run_core(env)
     if "hd" in targets:
         run_hd(env)
+    if "flac" in targets:
+        run_flac(env)
     print("\n%s" % ("ALL HOST CHECKS PASSED" if not failures else "%d CHECKS FAILED" % len(failures)))
     return 1 if failures else 0
 
@@ -322,6 +354,55 @@ def run_hd(env):
             for name, start, drop in (("hd_seek_mid", 80 * 21333 + 5000, False),
                                       ("hd_seek_on", 81 * 64000 // 3, True)):
                 case_seek(env, TARGET_DTS_HD, aac, nch, start, name, drop)
+
+
+
+def run_flac(env):
+    """FLAC sources: 16-bit 44.1 kHz with 4096-sample blocks (resampled), 24-bit 48 kHz with
+    32768-sample blocks (64 units from one packet, so the output buffer grows), and 16-bit mono.
+    At 48 kHz the resampler only converts the sample format, so the DTS-HD MA carries the FLAC
+    PCM bit for bit. (64 core-only units fit the initial 131070-byte buffer.)"""
+    for rate, nch, bits, block in ((44100, 2, 16, 4096), (48000, 2, 24, 32768), (48000, 1, 16, 4608)):
+        tag = "flac_%d_%dch_%dbit_b%d" % (rate, nch, bits, block)
+        pkts, pcm, packets = env.make_flac("in_" + tag, rate, nch, bits, block)
+        for target in (TARGET_DTS_HD, TARGET_DTS):
+            t = tag + ("_hd" if target == TARGET_DTS_HD else "_core")
+            out, oracle_path, st, _ = env.run(pkts, target, t, extra=("--codec", "flac"), trim=0)
+            oracle = read_s32(oracle_path)
+            run, seg = st["run"], st["segment0"]
+            frames = seg["encoder_frames"]
+            check(run["failures"] == 0 and run["frame_mismatch"] == 0,
+                  "%s: encoded-sample count moves 512 per emitted unit" % t)
+            check(seg["bad_core_size"] == 0 and seg["unparsed"] == 0, "%s: every core is 2012 bytes" % t)
+            check(seg["units"] == frames - 1, "%s: units %d = frames sent %d - 1" % (t, seg["units"], frames))
+            total = len(pcm) // nch
+            if rate == 48000:
+                check(seg["units"] * UNIT == (total + UNIT - 1) // UNIT * UNIT,
+                      "%s: %d units cover all %d input samples (no loss)" % (t, seg["units"], total))
+            if block == 32768 and target == TARGET_DTS_HD:
+                check(run["grow_calls"] > 0, "%s: the output buffer grew (%d calls)" % (t, run["grow_calls"]))
+            if target == TARGET_DTS:
+                rc, dec, err = env.decode(out)
+                check(rc == 0 and len(dec) == len(oracle) - UNIT * nch,
+                      "%s: core decodes %s" % (t, err.strip()[:200]))
+                continue
+            hd = st["hd"]
+            check(seg["hd_units"] == seg["units"] and seg["core_only_units"] == 0,
+                  "%s: every unit is core + ExSS" % t)
+            check(hd["hd_writer_errors"] == 0 and hd["hd_clipped"] == 0, "%s: no writer errors or clipping" % t)
+            check(seg["max_unit"] <= MAX_UNIT_BYTES,
+                  "%s: largest unit %d <= tight bound %d" % (t, seg["max_unit"], MAX_UNIT_BYTES))
+            info = env.probe(out)
+            check(info.get("profile") == "DTS-HD MA" and info.get("channels") == "2",
+                  "%s: probes as %s %s ch" % (t, info.get("profile"), info.get("channels")))
+            rc, dec, err = env.decode(out)
+            check(rc == 0 and "XLL" not in err, "%s: strict XLL decode ok %s" % (t, err.strip()[:200]))
+            check(len(dec) == len(oracle) - UNIT * 2 and dec == oracle[: len(dec)],
+                  "%s: XLL decodes bit-exactly to the PCM sent to the core encoder" % t)
+            if rate == 48000:
+                sent = [channel(oracle, ch, 2)[:total] for ch in range(2)]
+                src = [channel(pcm, min(ch, nch - 1), nch) for ch in range(2)]
+                check(sent == src, "%s: the DTS-HD MA carries the FLAC PCM bit for bit" % t)
 
 
 if __name__ == "__main__":
