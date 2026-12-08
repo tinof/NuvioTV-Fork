@@ -64,6 +64,14 @@ class NativeApkTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "RPU builder"):
                     module.verify(self.archive(root, real_rpu=marker), "arm64-v8a")
 
+    def test_an_rpu_builder_without_the_manifest_look_export_is_rejected(self):
+        # A library from before DV4.14: nativeRenderShot and the version, no nativeRenderManifestShot.
+        old = b"Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeRenderShot nuvio_rpu 0.1.0 dovi_rpu_builder eb727a0"
+        self.assertIn(b"Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeRenderManifestShot", module.RPU_BUILDER_MARKERS)
+        with tempfile.TemporaryDirectory() as root:
+            with self.assertRaisesRegex(ValueError, "RPU builder"):
+                module.verify(self.archive(root, real_rpu=old), "arm64-v8a")
+
     def test_allow_missing_rpu_builder_accepts_an_apk_without_it(self):
         with tempfile.TemporaryDirectory() as root:
             apk = self.archive(root, skip=module.RPU_BUILDER)
