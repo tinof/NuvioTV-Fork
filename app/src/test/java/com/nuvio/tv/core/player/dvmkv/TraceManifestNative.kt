@@ -95,7 +95,8 @@ internal object Hdr10ManifestFixture {
  * - [next] answers each AU's verdict by its pts while the AU's bytes are the fixture's and it comes in
  *   decode order; otherwise, and at decode position [rejectAt], the matcher rejects, for good.
  * - [renderShot] gives a shot's RPUs from `mkvdovi`'s: the refresh variant of its first picture and the
- *   other of a later one.
+ *   other of a later one. The fixture's manifest has no look (DV4.14), so [renderManifestShot] gives the
+ *   same, once the shot index is the one the fixture's verdicts give that L1.
  * - [reset] (a seek) only lifts the decode-order check; these tests do not seek.
  */
 internal class TraceManifestNative(private val rejectAt: Int = -1) : PlaybackManifestNative {
@@ -180,6 +181,18 @@ internal class TraceManifestNative(private val rejectAt: Int = -1) : PlaybackMan
         val first = shot.firstOrNull { it.refresh } ?: return Outcome.Failed(Code.BAD_ARGUMENT)
         val later = shot.firstOrNull { !it.refresh } ?: return Outcome.Failed(Code.BAD_ARGUMENT)
         return Outcome.Ok(ShotRpu(fixture.rpus[fixture.rank(first.pts)], fixture.rpus[fixture.rank(later.pts)]))
+    }
+
+    override fun renderManifestShot(builder: Handle, shot: Int, l1: L1): Outcome<ShotRpu> {
+        calls += "renderManifest $shot ${l1.minPq}/${l1.avgPq}/${l1.maxPq}"
+        val verdicts = fixture.verdicts.filter { it.shot == shot }
+        if (verdicts.isEmpty() || verdicts.any { it.l1 != l1 }) return Outcome.Failed(Code.BAD_ARGUMENT)
+        return renderShot(builder, l1)
+    }
+
+    override fun lookName(manifest: ManifestHandle): Outcome<String?> {
+        calls += "lookName"
+        return Outcome.Ok(null)
     }
 
     override fun createMatcher(manifest: ManifestHandle): Outcome<MatcherHandle> {

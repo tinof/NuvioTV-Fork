@@ -17,7 +17,8 @@ import android.util.Log
  * there): [parseManifest], the candidate and track checks, the manifest's own builder, and the AU
  * matcher ([createMatcher], [matchAu], [resetMatcher]). A manifest and a matcher live in the same table
  * as builders, and one counter numbers all three, so a handle of the wrong kind is
- * [Code.UNKNOWN_HANDLE] too. [PlaybackManifestSession] owns them for one playback.
+ * [Code.UNKNOWN_HANDLE] too. [PlaybackManifestSession] owns them for one playback. DV4.14 writes the
+ * look a manifest carries ([renderManifestShot], [manifestLookName]; [DvManifestLook]).
  */
 internal object DoviRpuBuilder {
     private const val TAG = "DoviRpuBuilder"
@@ -313,6 +314,31 @@ internal object DoviRpuBuilder {
             Log.w(TAG, "nativeRenderShot failed: ${t.message}")
             return Outcome.Failed(Code.UNAVAILABLE)
         } ?: return Outcome.Failed(Code.fromNative(codeOut[0]))
+        return shotRpuOf(nals)
+    }
+
+    /**
+     * Shot [shot] of a manifest's builder ([createManifestBuilder], ROADMAP DV4.14): [l1] and the trims the
+     * manifest's look gives that shot, in both scene-refresh variants. [shot] is [AuVerdict.Inject.shot].
+     * Without a look the bytes equal [renderShot]'s. A negative [shot], or one past the manifest's last, is
+     * [Code.BAD_ARGUMENT]; a builder from [create] or [createStatic84] is [Code.UNKNOWN_HANDLE].
+     */
+    fun renderManifestShot(handle: Handle, shot: Int, l1: L1): Outcome<ShotRpu> {
+        if (!isValid(l1) || shot < 0) return Outcome.Failed(Code.BAD_ARGUMENT)
+        if (!nativeLoaded) return Outcome.Failed(Code.UNAVAILABLE)
+        // Stays UNKNOWN if the library returns null without setting it.
+        val codeOut = intArrayOf(Code.UNKNOWN.value)
+        val nals = try {
+            nativeRenderManifestShot(handle.value, shot, l1.minPq, l1.avgPq, l1.maxPq, codeOut)
+        } catch (t: Throwable) {
+            Log.w(TAG, "nativeRenderManifestShot failed: ${t.message}")
+            return Outcome.Failed(Code.UNAVAILABLE)
+        } ?: return Outcome.Failed(Code.fromNative(codeOut[0]))
+        return shotRpuOf(nals)
+    }
+
+    /** The two NALs of a render call: `[sceneRefresh, noRefresh]`. */
+    internal fun shotRpuOf(nals: Array<out ByteArray?>): Outcome<ShotRpu> {
         val sceneRefresh = nals.getOrNull(0)
         val noRefresh = nals.getOrNull(1)
         if (nals.size != 2 || sceneRefresh == null || noRefresh == null) {
@@ -446,9 +472,30 @@ internal object DoviRpuBuilder {
     fun checkManifestProfile81(manifest: ManifestHandle): Code =
         code(native("nativeManifestCheckProfile81") { nativeManifestCheckProfile81(manifest.value) })
 
-    /** A builder for the manifest's `rpu`: its RPUs equal mkvdovi's for the same title. Release it. */
+    /**
+     * A builder for the manifest's `rpu`: its RPUs equal mkvdovi's for the same title, with the manifest's
+     * look through [renderManifestShot] and L1 only through [renderShot]. Release it.
+     */
     fun createManifestBuilder(manifest: ManifestHandle): Outcome<Handle> =
         handleOutcome(native("nativeManifestCreateBuilder") { nativeManifestCreateBuilder(manifest.value) })
+
+    /**
+     * The name of the look the manifest carries (ROADMAP DV4.14): `auto`, `l3`, or `file:` and 12 hex digits,
+     * as mkvdovi names it. `Ok(null)` for a manifest without a look, which writes L1 only. For the log.
+     */
+    fun manifestLookName(manifest: ManifestHandle): Outcome<String?> {
+        if (!nativeLoaded) return Outcome.Failed(Code.UNAVAILABLE)
+        // Stays UNKNOWN if the library returns null without setting it.
+        val codeOut = intArrayOf(Code.UNKNOWN.value)
+        val name = try {
+            nativeManifestLookName(manifest.value, codeOut)
+        } catch (t: Throwable) {
+            Log.w(TAG, "nativeManifestLookName failed: ${t.message}")
+            return Outcome.Failed(Code.UNAVAILABLE)
+        }
+        if (name != null) return Outcome.Ok(name)
+        return if (codeOut[0] == Code.OK.value) Outcome.Ok(null) else Outcome.Failed(Code.fromNative(codeOut[0]))
+    }
 
     /** A matcher for the manifest, waiting for its first IRAP. It outlives a released manifest. */
     fun createMatcher(manifest: ManifestHandle): Outcome<MatcherHandle> =
@@ -613,6 +660,17 @@ internal object DoviRpuBuilder {
         codeOut: IntArray
     ): Array<ByteArray>?
 
+    // A manifest's shot with its look (DV4.14): [sceneRefresh, noRefresh], or null with codeOut[0] set.
+    @JvmStatic
+    private external fun nativeRenderManifestShot(
+        handle: Long,
+        shot: Int,
+        minPq: Int,
+        avgPq: Int,
+        maxPq: Int,
+        codeOut: IntArray
+    ): Array<ByteArray>?
+
     @JvmStatic
     private external fun nativeHdr10PlusL1(
         payload: ByteArray,
@@ -670,6 +728,10 @@ internal object DoviRpuBuilder {
     // A builder handle > 0, or the negated code.
     @JvmStatic
     private external fun nativeManifestCreateBuilder(manifest: Long): Long
+
+    // The look's name (DV4.14); null with codeOut[0] 0 for no look, else with the code.
+    @JvmStatic
+    private external fun nativeManifestLookName(manifest: Long, codeOut: IntArray): String?
 
     // A matcher handle > 0, or the negated code.
     @JvmStatic
