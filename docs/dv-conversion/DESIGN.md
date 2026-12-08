@@ -607,7 +607,8 @@ start time, an open-GOP start, a different cut or encode, and a mismatched compo
 - The matcher waits for an IRAP after a seek. Before it, AUs keep the fallback.
 - Version 1 refuses laced video, a missing or duplicate pts, and more than one video track.
 
-**Bridged in DV4.6.** `libnuvio_rpu.so` pins hdr-analyze `eb727a0` (P15.2 is its PR #93) and exposes the
+**Bridged in DV4.6.** `libnuvio_rpu.so` pinned hdr-analyze `eb727a0` (P15.2 is its PR #93; `cacc0af` since
+DV4.14, below) and exposes the
 parser, the source, track and composer checks, the manifest's own RPU builder and `AuMatcher` over JNI,
 on the builders' handle table (code 8 for a refusal; the matcher's reject reasons 1 to 6 arrive in its
 verdict). `PlaybackManifestSession` owns one playback's handles. Fetching by `lookup_key` is DV4.1 (below).
@@ -684,6 +685,30 @@ Known limits, each native HDR10 or safe:
   when it is HLG or has HDR10+.
 - Tracks before Info give no identity at track init, so no lookup.
 - A wrong-low MaxCLL gives a low L1 maximum, seen only before the first IRAP and after a rejection.
+
+**The look (DV4.14).** Since hdr-analyze `cacc0af` an HDR10 manifest can carry the look of `mkvdovi --look`
+(`auto` by default): an optional `look` object with each shot's L3 offsets, L8 trims and L2 trims, as columns
+with one entry per shot (hdr-analyze `docs/PLAYBACK_MANIFEST.md`, "Look"). Only manifests made from then on
+carry one; existing manifests are not made again (owner, 2026-12-08). The library's pin moved from `eb727a0`
+to `cacc0af`, and the RPUs of static 8.4, 8.1, HDR10+, both manifest builders and the CM v4.0 upgrade
+stayed the same byte for byte.
+
+- The manifest's builder keeps the parsed manifest. `nativeRenderManifestShot` writes a shot by the
+  matcher's shot index, with its L1 and that shot's trims; `ShotListTrackRpus` passes the verdict's index
+  through `PlaybackManifestSession.renderShot`.
+- A manifest without a look has no trims, and the call writes exactly what `nativeRenderShot` writes. Older
+  manifests and every HLG manifest so keep L1 only.
+- `adb shell setprop debug.nuvio.dv_manifest_look off` (also 0, false or no) writes L1 only from every
+  manifest through `nativeRenderShot`, for an A/B on the TV. It is read once per extractor (`DvManifestLook`);
+  any other value, or none, writes the look.
+- The log line of an accepted manifest names the look (`nativeManifestLookName`): `look auto applied`,
+  `look auto not applied, L1 only (debug.nuvio.dv_manifest_look off)`, or `no look, L1 only`.
+- The fixture `app/src/test/resources/dv_manifest/hdr10_81_look` is the `hdr10_81` clip's manifest with
+  `--look auto` and `mkvdovi --look auto`'s own RPUs. `cargo test` gives every AU that RPU, and each differs
+  from the L1-only one.
+- A library from before DV4.14 lacks the call, so the app would drop every manifest at its first injected
+  AU, HLG included. `scripts/verify_native_apk.py` requires the export, and `shield_build_install.sh --local`
+  checks the library's stamp against HEAD's `native/rpu_builder`.
 
 ### 2.9 Measuring on the Shield
 
