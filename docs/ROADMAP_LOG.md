@@ -10,6 +10,27 @@ from the second. Line numbers are as of commit 8db45982c.
 From 2026-10-16, roadmap steps carry stable IDs (`<item>.<n>`, for example `R2.1`), and entries from then
 on name the step ID and the PR.
 
+## 2026-12-08: DV4.14 The look a manifest carries (PR #119)
+
+- [DV4.14][desk] Apply the look a manifest carries (hdr-analyze WS4.8, PR #186: per-shot L3, L8 and
+  L2 in an optional `look` key of version 1). Move the `dovi_rpu_builder` pin to that merge, render each
+  injected AU with its shot's trims, and add the hidden setprop `debug.nuvio.dv_manifest_look=off` that
+  falls back to L1 only (owner, 2026-12-08: A/B switch; old manifests stay as they are). Gate: on a
+  look fixture every AU's RPU equals `mkvdovi --look auto`'s; static 8.4, static 8.1, HDR10+ and HLG
+  manifest RPUs are byte-identical across the pin move; a manifest without `look` renders as before;
+  the APK carries the new JNI export. Needs: DV4.10.
+
+- **Why:** hdr-analyze gives HDR10 file conversions a graded look by default (its WS4.3), which the owner picked blind on the C9. Its WS4.8 (PR #186) put the look into the playback manifest, and the add-on's Modal worker writes it since its H1.27 (PRs #185, #186).
+- **Change:** the `dovi_rpu_builder` pin moved from `eb727a0` to `cacc0af`. The builder made from a manifest renders each shot with its trims (`nativeRenderManifestShot`), and the log names the look (`nativeManifestLookName`). `debug.nuvio.dv_manifest_look=off` writes L1 only. The new pin also accepts `l1_policy rpu-bin` manifests (routine choice: they rebuild their RPUs byte for byte, and the add-on makes none).
+- **Evidence:**
+  - every AU of the `hdr10_81_look` fixture equals `mkvdovi --look auto`'s RPU;
+  - 349 protected-feature outputs (static 8.4 and 8.1, HDR10+, HLG and 8.1 manifests, the CM v4.0 upgrade) are byte-identical on both pins;
+  - a manifest without a look renders as `nativeRenderShot` did;
+  - native `cargo test` 46 and JVM tests 61; CI unit tests on PR #119;
+  - the Modal APK of `5c8998a` carries both exports and reports `dovi_rpu_builder cacc0af`.
+- **Device, 2026-12-08:** Mrs. Davis S01E02 (HDR10, a new add-on job) played with `DV_MANIFEST: manifest 80a7b6240f53 accepted for the track, 3840x2160, look auto applied`. The C9 showed Dolby Vision, and the owner judged it "very good"; the owner skipped the A/B with the switch.
+- **Review:** CodeRabbit and the Neon extra pass: LGTM.
+
 ## 2026-12-08: Q6.17 FLAC takes the DTS transcode; dcaxll 7516511 (PR #118)
 
 - [Q6.17][desk] FLAC 1.0 and 2.0 take the transcode too (owner, 2026-12-08), offered only when the linked
