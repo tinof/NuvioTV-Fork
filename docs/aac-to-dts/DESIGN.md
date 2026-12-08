@@ -101,6 +101,7 @@ All of these are from `libavcodec/dcaenc.c` and `dcaenc.h`:
 **Routing (app)**
 - `core/player/AacToDtsRouting.kt` decides which tracks qualify:
   - AAC with 1–2 channels, not encrypted, not xHE-AAC (`mp4a.40.42`, which FFmpeg 7.0 cannot decode);
+  - or FLAC with 1–2 channels, not encrypted, when the linked FFmpeg renderer transcodes FLAC (`flacAllowed`);
   - and the sink can play DTS 48 kHz stereo directly.
 - `PlaybackSpeedAwareAudioSink.prefersDtsTranscode` asks that through `getFormatSupport`.
 - `PlaybackSpeedAwareAudioRenderer.getDecoderInfos` returns no MediaCodec decoder for such a track, so track

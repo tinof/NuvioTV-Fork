@@ -43,9 +43,9 @@ These can be set in `local.properties` or environment variables. See `local.exam
 ## Transcode targets
 
 With Force AC-3 or denied-codec handling, the renderer encodes multichannel audio to AC-3 5.1
-(640 kbit/s). With Transcode AAC to DTS (`setTranscodeAacToDts`), it encodes mono and stereo AAC to DTS
-core with FFmpeg's `dca` encoder: 48 kHz, 1509 kbit/s (2012-byte frames, inside an IEC 61937 DTS type I
-burst), packed S32 input, opened with `strict_std_compliance` set to experimental. The DTS path resamples
+(640 kbit/s). With Transcode AAC and FLAC to DTS (`setTranscodeAacToDts`), it encodes mono and stereo
+AAC or FLAC (`DtsTranscodeTargets.isSource`) to DTS core with FFmpeg's `dca` encoder: 48 kHz,
+1509 kbit/s (2012-byte frames, inside an IEC 61937 DTS type I burst), packed S32 input, opened with `strict_std_compliance` set to experimental. The DTS path resamples
 with `filter_size` 144, `cutoff` 0.875 (scaled down below 44.1 kHz input) and `kaiser_beta` 13.
 
 With `setTranscodeAacToDtsHd(true)` (off by default) and a sink that plays the DTS-HD transcode format
