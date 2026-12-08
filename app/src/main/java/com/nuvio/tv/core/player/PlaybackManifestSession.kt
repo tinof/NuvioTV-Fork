@@ -35,6 +35,8 @@ internal interface PlaybackManifestNative {
     fun checkProfile81(manifest: ManifestHandle): Code
     fun createBuilder(manifest: ManifestHandle): Outcome<Handle>
     fun renderShot(builder: Handle, l1: L1): Outcome<ShotRpu>
+    fun renderManifestShot(builder: Handle, shot: Int, l1: L1): Outcome<ShotRpu>
+    fun lookName(manifest: ManifestHandle): Outcome<String?>
     fun createMatcher(manifest: ManifestHandle): Outcome<MatcherHandle>
     fun next(matcher: MatcherHandle, pts: Long, data: ByteArray, offset: Int, length: Int, laced: Boolean): Outcome<AuVerdict>
     fun reset(matcher: MatcherHandle): Code
@@ -71,6 +73,11 @@ internal interface PlaybackManifestNative {
 
         override fun renderShot(builder: Handle, l1: L1) = DoviRpuBuilder.renderShot(builder, l1)
 
+        override fun renderManifestShot(builder: Handle, shot: Int, l1: L1) =
+            DoviRpuBuilder.renderManifestShot(builder, shot, l1)
+
+        override fun lookName(manifest: ManifestHandle) = DoviRpuBuilder.manifestLookName(manifest)
+
         override fun createMatcher(manifest: ManifestHandle) = DoviRpuBuilder.createMatcher(manifest)
 
         override fun next(matcher: MatcherHandle, pts: Long, data: ByteArray, offset: Int, length: Int, laced: Boolean) =
@@ -95,6 +102,8 @@ internal interface PlaybackManifestNative {
  *   matcher as it was. Any other failure may come after the matcher moved on without its verdict
  *   reaching here, so the session answers that failure from then on and the caller falls back for
  *   the rest of the playback, as it does for [AuVerdict.Rejected].
+ * - [renderShot] writes the look the manifest carries (DV4.14) unless [applyLook] is false
+ *   ([DvManifestLook.SWITCH] `off`); then, and for a manifest without a look, L1 only.
  * - After [close] every call fails with [Code.UNKNOWN_HANDLE] and touches no native state.
  * - Every method is synchronized: the extractor's loading thread calls [next] and [reset], the
  *   player's thread may call [close].
@@ -102,7 +111,8 @@ internal interface PlaybackManifestNative {
 internal class PlaybackManifestSession private constructor(
     private val native: PlaybackManifestNative,
     manifest: ManifestHandle,
-    matcher: MatcherHandle
+    matcher: MatcherHandle,
+    private val applyLook: Boolean,
 ) : AutoCloseable {
     private var manifest: ManifestHandle? = manifest
     private var matcher: MatcherHandle? = matcher
@@ -110,10 +120,14 @@ internal class PlaybackManifestSession private constructor(
     private var failure: Code? = null
 
     companion object {
-        /** Parses [json] and creates its matcher; nothing stays in the native table on a failure. */
+        /**
+         * Parses [json] and creates its matcher; nothing stays in the native table on a failure. [applyLook]
+         * false writes L1 only from a manifest with a look ([DvManifestLook.applies]).
+         */
         fun open(
             json: ByteArray,
-            native: PlaybackManifestNative = PlaybackManifestNative.Library
+            native: PlaybackManifestNative = PlaybackManifestNative.Library,
+            applyLook: Boolean = true,
         ): Outcome<PlaybackManifestSession> {
             val manifest = when (val parsed = native.parse(json)) {
                 is Outcome.Ok -> parsed.value
@@ -126,7 +140,7 @@ internal class PlaybackManifestSession private constructor(
                     return created
                 }
             }
-            return Outcome.Ok(PlaybackManifestSession(native, manifest, matcher))
+            return Outcome.Ok(PlaybackManifestSession(native, manifest, matcher, applyLook))
         }
     }
 
@@ -168,11 +182,22 @@ internal class PlaybackManifestSession private constructor(
         return created
     }
 
-    /** One shot's RPUs from the manifest's builder (DV4.1): [l1] with the manifest's `RpuParams`. */
+    /**
+     * The RPUs of the verdict's [shot] from the manifest's builder (DV4.1): [l1] with the manifest's
+     * `RpuParams` and, with [applyLook], the trims of the manifest's look for that shot (DV4.14).
+     */
     @Synchronized
-    fun renderShot(l1: L1): Outcome<ShotRpu> = when (val builder = builder()) {
-        is Outcome.Ok -> native.renderShot(builder.value, l1)
+    fun renderShot(shot: Int, l1: L1): Outcome<ShotRpu> = when (val builder = builder()) {
+        is Outcome.Ok ->
+            if (applyLook) native.renderManifestShot(builder.value, shot, l1) else native.renderShot(builder.value, l1)
         is Outcome.Failed -> builder
+    }
+
+    /** The log's words for the manifest's look and whether this session writes it ([DvManifestLook.describe]). */
+    @Synchronized
+    fun lookDescription(): String {
+        val manifest = manifest ?: return DvManifestLook.describe(Outcome.Failed(Code.UNKNOWN_HANDLE), applyLook)
+        return DvManifestLook.describe(native.lookName(manifest), applyLook)
     }
 
     /** See [DoviRpuBuilder.matchAu]; a refused argument ([Code.BAD_ARGUMENT]) is not sticky. */
