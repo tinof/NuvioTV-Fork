@@ -376,15 +376,20 @@ def run_flac(env):
             check(seg["bad_core_size"] == 0 and seg["unparsed"] == 0, "%s: every core is 2012 bytes" % t)
             check(seg["units"] == frames - 1, "%s: units %d = frames sent %d - 1" % (t, seg["units"], frames))
             total = len(pcm) // nch
-            if rate == 48000:
-                check(seg["units"] * UNIT == (total + UNIT - 1) // UNIT * UNIT,
-                      "%s: %d units cover all %d input samples (no loss)" % (t, seg["units"], total))
+            out48 = -(-total * 48000 // rate)  # the input length at 48 kHz, rounded up
+            check(seg["units"] * UNIT == (out48 + UNIT - 1) // UNIT * UNIT,
+                  "%s: %d units cover all %d input samples (%d at 48 kHz, no loss)"
+                  % (t, seg["units"], total, out48))
             if block == 32768 and target == TARGET_DTS_HD:
                 check(run["grow_calls"] > 0, "%s: the output buffer grew (%d calls)" % (t, run["grow_calls"]))
             if target == TARGET_DTS:
+                check(seg["hd_units"] == 0 and seg["core_only_units"] == seg["units"],
+                      "%s: every unit is a plain core" % t)
                 rc, dec, err = env.decode(out)
                 check(rc == 0 and len(dec) == len(oracle) - UNIT * nch,
                       "%s: core decodes %s" % (t, err.strip()[:200]))
+                if rc == 0 and len(dec) == len(oracle) - UNIT * nch:
+                    check_alignment(t, oracle, dec, nch)
                 continue
             hd = st["hd"]
             check(seg["hd_units"] == seg["units"] and seg["core_only_units"] == 0,
