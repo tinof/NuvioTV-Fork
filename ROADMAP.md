@@ -61,7 +61,7 @@ build of HEAD from `scripts/shield_build_install.sh` (on Modal by default, `--gi
 are in the log; they predate every sync since, so a claim needs a fresh M1 measurement.
 
 - **Sound.** TrueHD and DTS-HD MA take the IEC61937 packer (Q1.2), E-AC3 JOC shows as Atmos on the HT-A9
-  (Q1.3), and mono and stereo AAC can go out as DTS-HD MA (Q6, default off).
+  (Q1.3), and mono and stereo AAC and FLAC can go out as DTS-HD MA (Q6, default off).
 - **Picture.** With the setting on, HLG plays as Dolby Vision 8.4 with per-shot L1 from an hdr-analyze
   manifest where one exists and static L1 elsewhere (DV4.9), and HDR10+ plays as 8.1 with L1 from its own
   SEI (DV3.1, DV3.4). Plain HDR10 plays native unless "HDR10 from a manifest" is on and the title has one (DV4.13).
@@ -92,6 +92,7 @@ Newest first. One line per step. The full text is in [`docs/ROADMAP_LOG.md`](doc
 
 | Date | Step | Items | Where |
 |------|------|-------|-------|
+| 2026-12-08 | Q6.17 closed: mono and stereo FLAC take the DTS-HD MA transcode too (bit for bit at 48 kHz), and the DTS-HD MA writer is dcaxll `7516511` with unchanged AAC output; the device check is Q6.18. | Q6 | [log](docs/ROADMAP_LOG.md), PR #118 |
 | 2026-12-07 | DV8.3 closed: the CM v4.0 upgrade checks an RPU before the library reads it, takes RPU NALs with a layer id, decides L9 per track at track init so a resume and a start agree, and logs its counts when a title closes. | DV8 | [log](docs/ROADMAP_LOG.md), PR #117 |
 | 2026-12-07 | DV8.1 closed: Dolby Vision MKV titles with only CM v2.9 metadata get the CM v4.0 extension during playback, on by default, with switches for L9 and the two L8 trim groups; the owner's A/B on the C9 is DV8.2. | DV8 | [log](docs/ROADMAP_LOG.md), PR #116 |
 | 2026-12-05 | U1.23 closed: the Shield APK builds on Modal by default, about 16 min for a debug build; `--github` keeps the build repo as the fallback. | U1 | [log](docs/ROADMAP_LOG.md), PR #114 |
@@ -457,7 +458,7 @@ the mode restore on every new player and HDR10 as Dolby Vision from a manifest a
 ### Q6: Transcode AAC to DTS
 
 - **Status:** Partial. Branch `feat/Q6-aac-dts`. Per-profile setting, default off, that sends mono and
-  stereo AAC to the AVR as DTS for the owner's Sony HT-A9 and its Neural:X upmixer: DTS-HD Master Audio
+  stereo AAC, and since Q6.17 FLAC (log), to the AVR as DTS for the owner's Sony HT-A9 and its Neural:X upmixer: DTS-HD Master Audio
   (DTS core + lossless XLL) when the output lists DTS-HD, else the DTS core (FFmpeg `dca`, 48 kHz,
   1509 kbit/s), else PCM. Design, evidence, measurements, review findings and build steps:
   [`docs/aac-to-dts/DESIGN.md`](docs/aac-to-dts/DESIGN.md) and, for DTS-HD MA,
@@ -523,10 +524,6 @@ the mode restore on every new player and HDR10 as Dolby Vision from a manifest a
   `PlayerRuntimeControllerErrorRecovery.kt:577`) goes straight to PCM on a DTS transcode stream, skipping the
   DTS-HD MA to DTS core step of `tryAacToDtsStepDown`. Gate: a unit test, then a decision whether the core step
   comes first.
-- [Q6.17][desk] FLAC 1.0 and 2.0 take the transcode too (owner, 2026-12-08), offered only when the linked
-  FFmpeg renderer accepts FLAC; the dcaxll copy moves to dts-hdma `7516511` with its defaults. Gate: unit tests
-  (`AacToDtsRoutingTest`, `DtsTranscodeSourceTest`) and the host test with its FLAC cases (DTS-HD MA bit-exact
-  to 16- and 24-bit 48 kHz FLAC).
 - [Q6.18][device][owner][new-build] A FLAC 2.0 title (44.1 or 48 kHz) and a 96 kHz FLAC with the setting on:
   seeks, pause, the end of a title. Gate: the HT-A9 shows DTS-HD MA, the HUD names the DTS-HD MA transcode,
   no `audioSinkError` in the log. Needs: Q6.17.
