@@ -25,7 +25,7 @@ The vendored `DV7/libdovi/*/lib/libdovi.a` is a Rust staticlib with its own copy
 staticlib in `libdovi_bridge.so` fails to link under fat LTO on the duplicate unmangled
 `rust_eh_personality`, and links without LTO only while both archives come from the same rustc
 (`DESIGN.md` 2.7). As its own `cdylib` the builder needs only `libc`, `libm` and `libdl`, exports only
-the 19 `Java_*` functions, and is loaded by its own `System.loadLibrary("nuvio_rpu")`. Without it
+the 21 `Java_*` functions, and is loaded by its own `System.loadLibrary("nuvio_rpu")`. Without it
 (armeabi-v7a, a build without cargo-ndk) `DoviRpuBuilder.isAvailable()` is false and playback stays
 native.
 
@@ -74,7 +74,8 @@ JNI, `nativeHdr10PlusL1` fills its out array, `nativeHdr10PlusFrame` gives one k
 `nativeSourceRange81` the fixtures' 7..3079, wrong-length and null arrays are code 20, a released
 handle is code 21, `nativeUpgradeCmV40` returns what `cm_upgrade.rs` returns for a NAL inside a larger
 array, the manifest exports parse, check, match and reset the test manifest with AU bytes
-inside a larger array, and no call leaves a Java exception pending. jni finds `libjvm` through
+inside a larger array, `nativeRenderManifestShot` writes each shot's trims (and without a look what
+`nativeRenderShot` writes), and no call leaves a Java exception pending. jni finds `libjvm` through
 `JAVA_HOME` (without it, macOS's default `/usr/libexec/java_home`, or the `java` on `PATH` on Linux)
 and loads `$JAVA_HOME/lib/server/libjvm.dylib` by its full path, so macOS needs no
 `DYLD_LIBRARY_PATH`. `cargo clippy --all-targets --features jvm-tests` checks the test code.
@@ -100,8 +101,8 @@ Every call returns one of these (Kotlin: `DoviRpuBuilder.Code`). A code is never
 | 6 | `HDR10_PLUS_NO_PEAK` | the payload has no value for the selected peak source |
 | 7 | `RPU` | the `dolby_vision` crate failed after the checks passed (internal) |
 | 8 | `MANIFEST` | the playback manifest does not parse, or its source, track, composer or profile differs |
-| 20 | `BAD_ARGUMENT` | a null or wrong-length array, an unknown enum value, a value that does not fit its field (negative, or above 65535 for a 16-bit field) |
-| 21 | `UNKNOWN_HANDLE` | a handle never created or already released |
+| 20 | `BAD_ARGUMENT` | a null or wrong-length array, an unknown enum value, a value that does not fit its field (negative, or above 65535 for a 16-bit field), a shot the manifest does not have |
+| 21 | `UNKNOWN_HANDLE` | a handle never created or already released, or of another kind (`nativeRenderManifestShot` takes a manifest's builder only) |
 | 22 | `JNI_FAILURE` | a Java array could not be allocated or accessed (the pending exception is cleared) |
 | 23 | `RPU_REWRITE` | an RPU the stream delivered does not parse, or cannot be written again (`nativeUpgradeCmV40`) |
 | 99 | `PANIC` | a panic, caught at the JNI boundary |
@@ -110,8 +111,9 @@ Every call returns one of these (Kotlin: `DoviRpuBuilder.Code`). A code is never
 
 1 to 8 are `dovi_rpu_builder::Error::code`. `nativeCreate*`, `nativeManifestParse`,
 `nativeManifestCreateBuilder` and `nativeMatcherCreate` return a handle > 0 or the negated code;
-`nativeRenderShot` returns null and sets `codeOut[0]`. `nativeUpgradeCmV40` returns the new NAL, or null
-with `codeOut[0]` 0 when the RPU stays as it is, or null with the code.
+`nativeRenderShot` and `nativeRenderManifestShot` return null and set `codeOut[0]`. `nativeUpgradeCmV40`
+returns the new NAL, or null with `codeOut[0]` 0 when the RPU stays as it is, or null with the code;
+`nativeManifestLookName` returns the name, or null with `codeOut[0]` 0 for no look, or null with the code.
 
 `nativeHdr10PlusFrame` (DV3.1) fills `[min, avg, max, k0, k1, k2, k3]`: the L1 of `nativeHdr10PlusL1` and
 two 64-bit hashes of the payload's `SceneKey`, the fields `dovi_tool`'s scene rule compares. The app
@@ -158,8 +160,16 @@ hdr-analyze `docs/PLAYBACK_MANIFEST.md` is the contract; the crate's parser and 
   FFmpeg's stream time base and so the manifest have.
 - `nativeManifestCheckProfile81(manifest)` (DV4.10): the composer check's counterpart for a PQ track,
   0 for an 8.1 manifest and 8 for an 8.4 one.
-- `nativeManifestCreateBuilder(manifest)`: a builder handle for the manifest's `rpu`, used with
-  `nativeRenderShot`.
+- `nativeManifestCreateBuilder(manifest)`: a builder handle for the manifest's `rpu`. It keeps the
+  parsed manifest, so the manifest's memory lives until both handles are released.
+- `nativeRenderManifestShot(builder, shot, min, avg, max, codeOut)` (DV4.14): the shot index of the
+  matcher's verdict and its L1, written with the trims the manifest's `look` gives that shot (L3, L8,
+  L2; `PlaybackManifest::shot_trims`) in both scene-refresh variants. A manifest without a look has no
+  trims, so the bytes equal `nativeRenderShot`'s, which still writes L1 only with the same builder (the
+  player's `debug.nuvio.dv_manifest_look off`). A negative shot, or one past the manifest's last, is
+  code 20; a plain builder from `nativeCreate*` is code 21.
+- `nativeManifestLookName(manifest, codeOut)` (DV4.14): the look's name (`auto`, `l3`, `file:<sha12>`)
+  for the player's log, or null with `codeOut[0]` 0 when the manifest has no look.
 - `nativeMatcherCreate(manifest)`, `nativeMatcherNext(matcher, pts, data, offset, length, laced, long[9])`,
   `nativeMatcherReset(matcher)`. A matcher keeps its own AU table and outlives its manifest. `nativeMatcherNext`
   checks its arguments before the matcher sees the AU, so a code 20 leaves the matcher as it was. It
@@ -170,13 +180,16 @@ hdr-analyze `docs/PLAYBACK_MANIFEST.md` is the contract; the crate's parser and 
 
 `src/manifest.rs` tests every call on a manifest built in code after hdr-analyze's own test table (8.4
 bt2100, B-pictures, a non-picture AU, two IRAPs), and `src/jvm_tests.rs` repeats them through JNI. The
-manifest's builder writes the same bytes as `static_84_params(bt2100)`.
+manifest's builder writes the same bytes as `static_84_params(bt2100)`. Its 8.1 copy with a look gives
+each of its two shots other trims, so a shot written with another shot's trims shows.
+`src/manifest_fixture_tests.rs` replays the HDR10 fixture (`app/src/test/resources/dv_manifest/`):
+every AU of `hdr10_81` gets `mkvdovi`'s RPU through both render calls.
 
 ## Handles
 
 Builders, manifests and matchers live in one table keyed by a counter that starts at 1 and never
 reuses a number, so a stale or invented handle, or one of another kind, is code 21, never freed memory
-or the wrong object. `nativeRelease` releases any kind. `nativeRenderShot` clones the builder out of the
-table and writes outside the lock; a builder is `Send + Sync`, so threads may share a handle. A
+or the wrong object. `nativeRelease` releases any kind. `nativeRenderShot` and `nativeRenderManifestShot`
+clone the builder (and the manifest) out of the table and write outside the lock; a builder is `Send + Sync`, so threads may share a handle. A
 panic never leaves the table unusable (a poisoned lock is taken over). Every handle must be released
 with `nativeRelease`. A matcher is used under its own lock, held for one call only.

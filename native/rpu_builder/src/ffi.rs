@@ -1,7 +1,8 @@
 //! The JNI entry points of `com.nuvio.tv.core.player.DoviRpuBuilder` (static methods: Kotlin
 //! `@JvmStatic` on an object). Each one moves values between Java and `api.rs` inside
 //! [`guard`], so a panic returns code 99 instead of unwinding into the JVM. The playback
-//! manifest's exports (`nativeManifest*`, `nativeMatcher*`, DV4.6) call `manifest.rs`.
+//! manifest's exports (`nativeManifest*`, `nativeMatcher*`, DV4.6) call `manifest.rs`;
+//! `nativeRenderManifestShot` (DV4.14) writes a manifest's shot with its look.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
@@ -254,6 +255,38 @@ pub extern "system" fn Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeRender
     }
 }
 
+/// DV4.14: shot `shot` of a manifest's builder with the trims of the manifest's look; without a
+/// look, the same bytes as `nativeRenderShot`. Null with `codeOut[0]` set on a failure.
+#[no_mangle]
+pub extern "system" fn Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeRenderManifestShot<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    shot: jint,
+    min_pq: jint,
+    avg_pq: jint,
+    max_pq: jint,
+    code_out: JIntArray<'local>,
+) -> jobjectArray {
+    let result = guard(Err(PANIC), || {
+        let nals = api::render_manifest_shot(&HANDLES, handle, shot, min_pq, avg_pq, max_pq);
+        nals.and_then(|nals| shot_arrays(&mut env, &nals))
+            .map_err(|error| error.code())
+    });
+    match result {
+        Ok(array) => array,
+        Err(code) => {
+            // Without a usable codeOut, Kotlin still sees null.
+            guard((), || {
+                let _ = write_ints(&mut env, &code_out, &[code]);
+            });
+            ptr::null_mut()
+        }
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeHdr10PlusL1<'local>(
     mut env: JNIEnv<'local>,
@@ -420,6 +453,38 @@ pub extern "system" fn Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeManife
     guard(-jlong::from(PANIC), || {
         handle_or_code(manifest::create_builder(&HANDLES, handle))
     })
+}
+
+/// DV4.14: the name of the manifest's look. Null with `codeOut[0]` 0 for a manifest without a look,
+/// null with the code when the call failed.
+#[no_mangle]
+pub extern "system" fn Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeManifestLookName<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    code_out: JIntArray<'local>,
+) -> jstring {
+    let result = guard(Err(PANIC), || {
+        (|| match manifest::look_name(&HANDLES, handle)? {
+            Some(name) => {
+                let name = env.new_string(name);
+                Ok(checked(&mut env, name)?.into_raw())
+            }
+            None => Ok(ptr::null_mut()),
+        })()
+        .map_err(|error: WrapperError| error.code())
+    });
+    let (name, code) = match result {
+        Ok(name) => (name, OK),
+        Err(code) => (ptr::null_mut(), code),
+    };
+    // Without a usable codeOut, Kotlin still sees the name or null.
+    guard((), || {
+        let _ = write_ints(&mut env, &code_out, &[code]);
+    });
+    name
 }
 
 #[no_mangle]
