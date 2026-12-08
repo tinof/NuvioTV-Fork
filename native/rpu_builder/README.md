@@ -32,7 +32,7 @@ native.
 ## The pin
 
 `Cargo.toml` pins `dovi_rpu_builder` to hdr-analyze commit
-`eb727a02c33f6ca251d460e9aec1ddaf52ab344d` (main), and `Cargo.lock` records it. To move it:
+`cacc0af5d90b36e0eed80d829662cc7d0215a633` (main), and `Cargo.lock` records it. To move it:
 
 1. Change both `rev`s in `Cargo.toml` (`dovi_rpu_builder`, and the dev-dependency `dovi84_composer`) and
    the seven-character commit in `VERSION` (`src/api.rs`); the test `the_version_names_the_pinned_commit`

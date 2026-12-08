@@ -96,8 +96,8 @@ dependencies = [
 
 [[package]]
 name = "dovi84_composer"
-version = "0.8.0"
-source = "git+https://github.com/tinof/hdr-analyze?rev=eb727a02c33f6ca251d460e9aec1ddaf52ab344d#eb727a02c33f6ca251d460e9aec1ddaf52ab344d"
+version = "0.9.0"
+source = "git+https://github.com/tinof/hdr-analyze?rev=cacc0af5d90b36e0eed80d829662cc7d0215a633#cacc0af5d90b36e0eed80d829662cc7d0215a633"
 dependencies = [
  "anyhow",
  "dolby_vision",
@@ -105,8 +105,8 @@ dependencies = [
 
 [[package]]
 name = "dovi_rpu_builder"
-version = "0.8.0"
-source = "git+https://github.com/tinof/hdr-analyze?rev=eb727a02c33f6ca251d460e9aec1ddaf52ab344d#eb727a02c33f6ca251d460e9aec1ddaf52ab344d"
+version = "0.9.0"
+source = "git+https://github.com/tinof/hdr-analyze?rev=cacc0af5d90b36e0eed80d829662cc7d0215a633#cacc0af5d90b36e0eed80d829662cc7d0215a633"
 dependencies = [
  "anyhow",
  "dolby_vision",
