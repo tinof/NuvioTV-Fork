@@ -56,16 +56,21 @@ class ShotListDvRpuSourceTest {
     private fun pending(fetched: FetchedManifest? = manifest, savedHdr10: Boolean = false) =
         ShotListManifests.Pending(CompletableFuture.completedFuture(fetched), waitMs = 0, savedHdr10 = savedHdr10)
 
-    private fun source(native: FakePlaybackManifestNative, fetched: FetchedManifest? = manifest, composer: HlgComposer = HlgComposer.BT2100) =
-        ShotListDvRpuSource(fallback, composer, pending(fetched), native)
+    private fun source(
+        native: FakePlaybackManifestNative,
+        fetched: FetchedManifest? = manifest,
+        composer: HlgComposer = HlgComposer.BT2100,
+        applyLook: Boolean = true,
+    ) = ShotListDvRpuSource(fallback, composer, pending(fetched), native, applyLook = applyLook)
 
-    private fun inject(min: Int, refresh: Boolean = false, shot: Int = min) =
+    // The shot index differs from every L1 value, so a swap of the two shows.
+    private fun inject(min: Int, refresh: Boolean = false, shot: Int = min / 10) =
         Outcome.Ok(AuVerdict.Inject(L1(min, min + 1, min + 2), refresh, shot, QualityClass.FULL))
 
     private fun au(ticks: Long, laceCount: Int = 1, index: Long = 0) = AuInput(ticks * 1000, ticks, laceCount, index)
 
-    private fun shotList(native: FakePlaybackManifestNative): ShotListTrackRpus {
-        val prepared = source(native).prepare(p84, facts) as DvRpuSource.Prepared.Ready
+    private fun shotList(native: FakePlaybackManifestNative, applyLook: Boolean = true): ShotListTrackRpus {
+        val prepared = source(native, applyLook = applyLook).prepare(p84, facts) as DvRpuSource.Prepared.Ready
         return prepared.rpus as ShotListTrackRpus
     }
 
@@ -80,7 +85,7 @@ class ShotListDvRpuSourceTest {
         assertSame(staticRpu, prepared.rpus.first)
         assertEquals(2, prepared.rpus.minNalLengthFieldLength)
         assertEquals(
-            listOf("parse", "createMatcher 1", "checkSource 1 5", "checkTrack 1 3840x2160 1/1000", "checkComposer 1 BT2100", "createBuilder 1"),
+            listOf("parse", "createMatcher 1", "checkSource 1 5", "checkTrack 1 3840x2160 1/1000", "checkComposer 1 BT2100", "createBuilder 1", "lookName 1"),
             native.calls,
         )
     }
@@ -161,8 +166,55 @@ class ShotListDvRpuSourceTest {
         assertSame(a.shot, b.shot)
         assertArrayEquals(rpuOf(L1(20, 21, 22)).bytes(false), c.shot.bytes(false))
         assertTrue(c.sceneRefresh)
-        assertEquals(2, native.calls.count { it.startsWith("render") })
+        assertEquals(listOf("renderManifest 3 1 10/11/12", "renderManifest 3 2 20/21/22"), native.calls.filter { it.startsWith("render") })
         assertFalse(a.providerSwitch || b.providerSwitch || c.providerSwitch)
+    }
+
+    @Test
+    fun `a manifest's look reaches each shot's RPU through the verdict's shot index`() {
+        val native = FakePlaybackManifestNative().apply { look = "auto" }
+        val rpus = shotList(native)
+        native.verdicts += listOf(inject(10, refresh = true), inject(10), inject(20, refresh = true, shot = 7))
+        val a = next(rpus, au(0))
+        val b = next(rpus, au(40))
+        val c = next(rpus, au(80))
+        assertArrayEquals(lookRpuOf(1, L1(10, 11, 12)).bytes(true), a.shot.bytes(true))
+        assertSame(a.shot, b.shot)
+        assertArrayEquals(lookRpuOf(7, L1(20, 21, 22)).bytes(true), c.shot.bytes(true))
+        assertEquals(listOf("renderManifest 3 1 10/11/12", "renderManifest 3 7 20/21/22"), native.calls.filter { it.startsWith("render") })
+    }
+
+    @Test
+    fun `with the look switch off a manifest with a look gives L1 only through the old call`() {
+        val native = FakePlaybackManifestNative().apply { look = "auto" }
+        val rpus = shotList(native, applyLook = false)
+        native.verdicts += listOf(inject(10, refresh = true), inject(20, refresh = true))
+        assertArrayEquals(rpuOf(L1(10, 11, 12)).bytes(true), next(rpus, au(0)).shot.bytes(true))
+        assertArrayEquals(rpuOf(L1(20, 21, 22)).bytes(true), next(rpus, au(40)).shot.bytes(true))
+        assertEquals(listOf("render 3 10/11/12", "render 3 20/21/22"), native.calls.filter { it.startsWith("render") })
+    }
+
+    @Test
+    fun `the look switch is read when the source is made, and off turns the look off`() {
+        mockkObject(DebugSwitches)
+        try {
+            every { DebugSwitches.property(any()) } returns null
+            every { DebugSwitches.property(DvManifestLook.SWITCH) } returns "off"
+            val off = FakePlaybackManifestNative().apply { look = "auto" }
+            val offRpus = (ShotListDvRpuSource(fallback, HlgComposer.BT2100, pending(), off).prepare(p84, facts) as DvRpuSource.Prepared.Ready).rpus
+            every { DebugSwitches.property(DvManifestLook.SWITCH) } returns null
+            val on = FakePlaybackManifestNative().apply { look = "auto" }
+            val onRpus = (ShotListDvRpuSource(fallback, HlgComposer.BT2100, pending(), on).prepare(p84, facts) as DvRpuSource.Prepared.Ready).rpus
+            for ((native, rpus) in listOf(off to offRpus, on to onRpus)) {
+                native.verdicts += inject(10, refresh = true)
+                next(rpus, au(0))
+            }
+            assertEquals(listOf("render 3 10/11/12"), off.calls.filter { it.startsWith("render") })
+            assertEquals(listOf("renderManifest 3 1 10/11/12"), on.calls.filter { it.startsWith("render") })
+        } finally {
+            unmockkObject(DebugSwitches)
+        }
+        assertEquals("debug.nuvio.dv_manifest_look", DvManifestLook.SWITCH)
     }
 
     @Test
@@ -293,7 +345,7 @@ class ShotListDvRpuSourceTest {
         val prepared = source81(native).prepare(p81, facts) as DvRpuSource.Prepared.Ready
         assertTrue(prepared.rpus is ShotListTrackRpus)
         assertEquals(
-            listOf("parse", "createMatcher 1", "checkSource 1 5", "checkTrack 1 3840x2160 1/1000", "checkProfile81 1", "createBuilder 1"),
+            listOf("parse", "createMatcher 1", "checkSource 1 5", "checkTrack 1 3840x2160 1/1000", "checkProfile81 1", "createBuilder 1", "lookName 1"),
             native.calls,
         )
         val key = fileIdentity.lookupKeyHex.take(12)

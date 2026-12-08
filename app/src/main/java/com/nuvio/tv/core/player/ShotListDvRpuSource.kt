@@ -23,6 +23,9 @@ import com.nuvio.tv.core.player.DoviRpuBuilder.ShotRpu
  *   Dolby Vision in this playback and is prepared again with [static81] alone; any other track, and a new
  *   extractor for the same file, stays native. Without [static81] an 8.1 target keeps [fallback]'s answer.
  *
+ * A manifest's look (DV4.14) goes into every shot's RPU unless [applyLook] is false ([DvManifestLook], read once
+ * per extractor); the log line of an accepted manifest names the look.
+ *
  * Known limits of 8.1: with `debug.nuvio.dv_hdr10plus` 0 the first AU's static SEI is not read
  * ([DolbyVisionMatroskaTransformer.readsSeiStatic]), so [static81] has the container and the hvcC only; an
  * HDR10+ track whose payload is only in its first AU is looked up before that AU is read, so with a
@@ -35,6 +38,7 @@ internal class ShotListDvRpuSource(
     private val manifest: ShotListManifests.Pending?,
     private val native: PlaybackManifestNative = PlaybackManifestNative.Library,
     private val static81: DvRpuSource? = null,
+    private val applyLook: Boolean = DvManifestLook.fromSwitch(),
 ) : DvRpuSource {
 
     // The 8.1 tracks this source gave the manifest ([trackKey]); one source per extractor.
@@ -109,7 +113,7 @@ internal class ShotListDvRpuSource(
     ): Opened? {
         val fetched = manifest.await() ?: return null
         val key = fetched.identity.lookupKeyHex.take(12)
-        val session = when (val opened = PlaybackManifestSession.open(fetched.json, native)) {
+        val session = when (val opened = PlaybackManifestSession.open(fetched.json, native, applyLook)) {
             is Outcome.Ok -> opened.value
             is Outcome.Failed -> return null.also { log("manifest $key refused by the parser: ${opened.code}") }
         }
@@ -119,7 +123,7 @@ internal class ShotListDvRpuSource(
             log("manifest $key not used: $refusal")
             return null
         }
-        log("manifest $key accepted for the track, ${identity.width}x${identity.height}")
+        log("manifest $key accepted for the track, ${identity.width}x${identity.height}, ${session.lookDescription()}")
         return Opened(session, key)
     }
 
@@ -247,7 +251,7 @@ internal class ShotListTrackRpus(
 
     private fun shot(verdict: AuVerdict.Inject): ShotRpu? {
         shots[verdict.shot]?.let { return it }
-        return when (val rendered = session.renderShot(verdict.l1)) {
+        return when (val rendered = session.renderShot(verdict.shot, verdict.l1)) {
             is Outcome.Ok -> rendered.value.also { shots[verdict.shot] = it }
             is Outcome.Failed -> null.also { drop("shot ${verdict.shot} could not be rendered: ${rendered.code}") }
         }

@@ -20,8 +20,8 @@ class PlaybackManifestSessionTest {
     private val digest = ByteArray(DoviRpuBuilder.DIGEST_BYTES)
     private val inject = AuVerdict.Inject(L1(0, 1000, 3000), sceneRefresh = true, shot = 0, quality = QualityClass.FULL)
 
-    private fun open(native: FakePlaybackManifestNative): PlaybackManifestSession =
-        (PlaybackManifestSession.open("{}".toByteArray(), native) as Outcome.Ok).value
+    private fun open(native: FakePlaybackManifestNative, applyLook: Boolean = true): PlaybackManifestSession =
+        (PlaybackManifestSession.open("{}".toByteArray(), native, applyLook) as Outcome.Ok).value
 
     @Test
     fun `open parses and creates the matcher, close releases both once`() {
@@ -98,6 +98,40 @@ class PlaybackManifestSessionTest {
         assertTrue("a failure is not cached", other.builder() is Outcome.Ok)
         other.close()
         assertEquals(emptySet<Long>(), failing.live)
+    }
+
+    @Test
+    fun `a shot renders by the verdict's index with the look, by its L1 alone with the look off`() {
+        val l1 = L1(7, 900, 2900)
+        val native = FakePlaybackManifestNative().apply { look = "auto" }
+        val session = open(native)
+        assertEquals(lookRpuOf(5, l1).bytes(true).toList(), (session.renderShot(5, l1) as Outcome.Ok).value.bytes(true).toList())
+        assertEquals(listOf("createBuilder 1", "renderManifest 3 5 7/900/2900"), native.calls.drop(2))
+        session.close()
+
+        val off = FakePlaybackManifestNative().apply { look = "auto" }
+        val l1Only = open(off, applyLook = false)
+        assertEquals(rpuOf(l1).bytes(true).toList(), (l1Only.renderShot(5, l1) as Outcome.Ok).value.bytes(true).toList())
+        assertEquals(listOf("createBuilder 1", "render 3 7/900/2900"), off.calls.drop(2))
+        l1Only.close()
+        assertEquals(Outcome.Failed(Code.UNKNOWN_HANDLE), l1Only.renderShot(5, l1))
+    }
+
+    @Test
+    fun `the look description names the manifest's look and whether it is written`() {
+        val native = FakePlaybackManifestNative()
+        val session = open(native)
+        assertEquals("no look, L1 only", session.lookDescription())
+        native.look = "auto"
+        assertEquals("look auto applied", session.lookDescription())
+        assertEquals("look auto not applied, L1 only (debug.nuvio.dv_manifest_look off)", open(native, applyLook = false).lookDescription())
+        native.lookResult = Code.UNAVAILABLE
+        assertEquals("look unknown (UNAVAILABLE), written if the manifest has one", session.lookDescription())
+        assertEquals(listOf("lookName 1", "lookName 1", "lookName 3", "lookName 1"), native.calls.filter { it.startsWith("lookName") })
+        session.close()
+        val asked = native.calls.size
+        assertEquals("look unknown (UNKNOWN_HANDLE), written if the manifest has one", session.lookDescription())
+        assertEquals("no native call after close", asked, native.calls.size)
     }
 
     @Test
