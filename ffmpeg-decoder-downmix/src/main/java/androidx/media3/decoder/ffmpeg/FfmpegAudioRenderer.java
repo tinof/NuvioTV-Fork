@@ -57,7 +57,7 @@ public final class FfmpegAudioRenderer extends DecoderAudioRenderer<FfmpegAudioD
   /** The default input buffer size. */
   private static final int DEFAULT_INPUT_BUFFER_SIZE = 960 * 6;
 
-  /** DTS core and DTS-HD MA output of "Transcode AAC to DTS": always 48 kHz. */
+  /** DTS core and DTS-HD MA output of "Transcode AAC to DTS" (AAC and FLAC): always 48 kHz. */
   public static final int DTS_SAMPLE_RATE = 48_000;
 
   /**
@@ -66,9 +66,6 @@ public final class FfmpegAudioRenderer extends DecoderAudioRenderer<FfmpegAudioD
    * and answers for DTS-HD itself, so the transcode never writes DTS-HD that plays as its core.
    */
   public static final String DTS_HD_TRANSCODE_FORMAT_ID = "nuvio:aac-dts-hd-transcode";
-
-  // xHE-AAC (USAC). FFmpeg 7.0 has no decoder for it.
-  private static final String XHE_AAC_CODECS_PREFIX = "mp4a.40.42";
 
   private volatile int userCenterMixLevelDb;
   @Nullable private volatile String requestedOutputLayoutName;
@@ -317,9 +314,9 @@ public final class FfmpegAudioRenderer extends DecoderAudioRenderer<FfmpegAudioD
   }
 
   /**
-   * Sets whether mono and stereo AAC is encoded to DTS (48 kHz) when the sink can play DTS: DTS-HD
-   * Master Audio when {@link #setTranscodeAacToDtsHd} allows it and the sink plays DTS-HD, else
-   * the DTS core at 1509 kbit/s.
+   * Sets whether mono and stereo AAC and FLAC are encoded to DTS (48 kHz) when the sink can play
+   * DTS: DTS-HD Master Audio when {@link #setTranscodeAacToDtsHd} allows it and the sink plays
+   * DTS-HD, else the DTS core at 1509 kbit/s.
    */
   public void setTranscodeAacToDts(boolean enabled) {
     this.transcodeAacToDts = enabled;
@@ -406,13 +403,13 @@ public final class FfmpegAudioRenderer extends DecoderAudioRenderer<FfmpegAudioD
         : 0;
   }
 
-  /** Mono or stereo AAC that the DTS transcode accepts. */
+  /** Mono or stereo AAC or FLAC that the DTS transcode accepts; see {@link DtsTranscodeTargets#isSource}. */
   public static boolean isDtsTranscodeSource(Format format) {
-    return MimeTypes.AUDIO_AAC.equals(format.sampleMimeType)
-        && format.channelCount >= 1
-        && format.channelCount <= 2
-        && format.cryptoType == C.CRYPTO_TYPE_NONE
-        && (format.codecs == null || !format.codecs.startsWith(XHE_AAC_CODECS_PREFIX));
+    return DtsTranscodeTargets.isSource(
+        format.sampleMimeType,
+        format.codecs,
+        format.channelCount,
+        format.cryptoType != C.CRYPTO_TYPE_NONE);
   }
 
   /** The sink format of the DTS transcode. */

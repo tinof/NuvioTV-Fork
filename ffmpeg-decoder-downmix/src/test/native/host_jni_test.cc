@@ -13,8 +13,11 @@
  *     with the PCM the core encoder saw;
  *   - every decode call's output is written to the output file and split into access units.
  *
- * Input: an ADTS AAC file. The driver strips the ADTS headers and passes the AudioSpecificConfig
- * as extra data, as the MP4 path does. check.py runs the cases and decodes the outputs.
+ * Input: an ADTS AAC file (--codec aac, the default). The driver strips the ADTS headers and
+ * passes the AudioSpecificConfig as extra data, as the MP4 path does. Or (--codec flac) a packet
+ * file that check.py writes from a FLAC file: the 34-byte STREAMINFO as extra data, as
+ * FfmpegAudioDecoder.getFlacExtraData passes it, then one FLAC frame per packet. check.py runs
+ * the cases and decodes the outputs.
  */
 #include <jni.h>
 #include <stdarg.h>
@@ -142,28 +145,35 @@ JNIEnv* fakeEnv() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// ADTS input
+// Input
 
-struct AdtsStream {
+struct InputStream {
   std::vector<std::vector<uint8_t>> packets;
-  uint8_t asc[2];
+  std::vector<uint8_t> extraData;
   int sampleRate;
   int channels;
+  int frameSamples;  // samples per packet, for the input time stamps
 };
 
 const int AAC_FRAME_SAMPLES = 1024;
 
+bool readFile(const char* path, std::vector<uint8_t>* all) {
+  FILE* f = fopen(path, "rb");
+  if (!f) return false;
+  uint8_t chunk[65536];
+  size_t n;
+  while ((n = fread(chunk, 1, sizeof(chunk), f)) > 0) all->insert(all->end(), chunk, chunk + n);
+  fclose(f);
+  return true;
+}
+
 const int kAdtsRates[] = {96000, 88200, 64000, 48000, 44100, 32000, 24000,
                           22050, 16000, 12000, 11025, 8000,  7350};
 
-bool readAdts(const char* path, AdtsStream* out) {
-  FILE* f = fopen(path, "rb");
-  if (!f) return false;
+bool readAdts(const char* path, InputStream* out) {
   std::vector<uint8_t> all;
-  uint8_t chunk[65536];
-  size_t n;
-  while ((n = fread(chunk, 1, sizeof(chunk), f)) > 0) all.insert(all.end(), chunk, chunk + n);
-  fclose(f);
+  if (!readFile(path, &all)) return false;
+  out->frameSamples = AAC_FRAME_SAMPLES;
   size_t pos = 0;
   while (pos + 7 <= all.size()) {
     const uint8_t* h = &all[pos];
@@ -177,8 +187,8 @@ bool readAdts(const char* path, AdtsStream* out) {
     if (frameLength < header || pos + frameLength > all.size() || rateIndex > 12) return false;
     if (out->packets.empty()) {
       int objectType = profile + 1;
-      out->asc[0] = (uint8_t)((objectType << 3) | (rateIndex >> 1));
-      out->asc[1] = (uint8_t)(((rateIndex & 1) << 7) | (channelConfig << 3));
+      out->extraData = {(uint8_t)((objectType << 3) | (rateIndex >> 1)),
+                        (uint8_t)(((rateIndex & 1) << 7) | (channelConfig << 3))};
       out->sampleRate = kAdtsRates[rateIndex];
       out->channels = channelConfig;
     }
@@ -186,6 +196,33 @@ bool readAdts(const char* path, AdtsStream* out) {
     pos += frameLength;
   }
   return !out->packets.empty();
+}
+
+uint32_t le32(const std::vector<uint8_t>& d, size_t pos) {
+  return (uint32_t)d[pos] | ((uint32_t)d[pos + 1] << 8) | ((uint32_t)d[pos + 2] << 16) |
+         ((uint32_t)d[pos + 3] << 24);
+}
+
+// Packet file: "NPKT", then little-endian u32 sample rate, channels, samples per packet, extra
+// data length, the extra data, and (u32 length, bytes) per packet.
+bool readPackets(const char* path, InputStream* out) {
+  std::vector<uint8_t> all;
+  if (!readFile(path, &all) || all.size() < 20 || memcmp(all.data(), "NPKT", 4) != 0) return false;
+  out->sampleRate = (int)le32(all, 4);
+  out->channels = (int)le32(all, 8);
+  out->frameSamples = (int)le32(all, 12);
+  size_t extra = le32(all, 16), pos = 20;
+  if (pos + extra > all.size()) return false;
+  out->extraData.assign(all.begin() + (long)pos, all.begin() + (long)(pos + extra));
+  pos += extra;
+  while (pos + 4 <= all.size()) {
+    size_t len = le32(all, pos);
+    pos += 4;
+    if (len == 0 || pos + len > all.size()) return false;
+    out->packets.emplace_back(all.begin() + (long)pos, all.begin() + (long)(pos + len));
+    pos += len;
+  }
+  return pos == all.size() && !out->packets.empty();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -242,6 +279,7 @@ void splitUnits(const uint8_t* p, long size, UnitStats* stats) {
 
 struct Options {
   const char* input = nullptr;
+  std::string codec = "aac";
   int target = TRANSCODE_TARGET_DTS;
   int trim = 0;
   bool eosFlag = true;
@@ -258,6 +296,7 @@ struct Options {
 void usage() {
   fprintf(stderr,
           "usage: host_jni_test --in in.aac --target N --out out.dts --oracle oracle.s32\n"
+          "       [--codec aac|flac (flac: --in is a packet file)]\n"
           "       [--trim samples] [--no-eos-flag] [--reset-at P --resume-from Q\n"
           "        --out-after-reset f --oracle-after-reset f [--start-us S]] [--stop-at P]\n");
   exit(2);
@@ -272,6 +311,7 @@ Options parse(int argc, char** argv) {
       return argv[++i];
     };
     if (a == "--in") o.input = next();
+    else if (a == "--codec") o.codec = next();
     else if (a == "--target") o.target = atoi(next());
     else if (a == "--trim") o.trim = atoi(next());
     else if (a == "--no-eos-flag") o.eosFlag = false;
@@ -285,7 +325,7 @@ Options parse(int argc, char** argv) {
     else if (a == "--start-us") o.startUs = atoll(next());
     else usage();
   }
-  if (!o.input || !o.out || !o.oracle) usage();
+  if (!o.input || !o.out || !o.oracle || (o.codec != "aac" && o.codec != "flac")) usage();
   if (o.resetAt >= 0 && (o.resumeFrom < 0 || !o.outAfterReset || !o.oracleAfterReset)) usage();
   return o;
 }
@@ -296,16 +336,17 @@ Options parse(int argc, char** argv) {
 
 int main(int argc, char** argv) {
   Options opt = parse(argc, argv);
-  AdtsStream stream;
-  if (!readAdts(opt.input, &stream)) {
-    fprintf(stderr, "cannot read ADTS input %s\n", opt.input);
+  InputStream stream;
+  bool flac = opt.codec == "flac";
+  if (!(flac ? readPackets(opt.input, &stream) : readAdts(opt.input, &stream))) {
+    fprintf(stderr, "cannot read %s input %s\n", opt.codec.c_str(), opt.input);
     return 2;
   }
   JNIEnv* env = fakeEnv();
   jobject thiz = nullptr;
-  FakeByteArray extraData = {stream.asc, 2};
+  FakeByteArray extraData = {stream.extraData.data(), (jsize)stream.extraData.size()};
   jlong context = DECODER_FUNC(ffmpegInitialize)(
-      env, thiz, reinterpret_cast<jstring>(const_cast<char*>("aac")),
+      env, thiz, reinterpret_cast<jstring>(const_cast<char*>(opt.codec.c_str())),
       reinterpret_cast<jbyteArray>(&extraData), stream.sampleRate, stream.channels,
       /* outputChannelCount= */ 0, /* requestedOutputLayoutName= */ nullptr,
       /* outputFloat= */ JNI_FALSE, opt.target);
@@ -352,7 +393,7 @@ int main(int argc, char** argv) {
       segment = 1;
       i = opt.resumeFrom;
     }
-    long long inputUs = (long long)i * AAC_FRAME_SAMPLES * 1000000 / stream.sampleRate;
+    long long inputUs = (long long)i * stream.frameSamples * 1000000 / stream.sampleRate;
     bool seeking = segment == 1 && opt.startUs >= 0;
     if (startTrimPending) {
       startTrimPending = false;

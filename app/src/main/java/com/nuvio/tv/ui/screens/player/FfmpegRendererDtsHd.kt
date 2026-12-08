@@ -1,6 +1,8 @@
 package com.nuvio.tv.ui.screens.player
 
 import android.util.Log
+import androidx.media3.common.Format
+import androidx.media3.common.MimeTypes
 import androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer
 import com.nuvio.tv.core.player.AacToDtsRouting
 import java.lang.reflect.Method
@@ -35,6 +37,22 @@ internal object FfmpegRendererDtsHd {
 
     /** Whether the FFmpeg renderer in this build can write DTS-HD MA. */
     val writesHd: Boolean get() = api != null
+
+    /**
+     * Whether the FFmpeg renderer in this build transcodes FLAC to DTS. Asked of the renderer's
+     * own source rule, which every AAR with the DTS target has; the one in app/libs takes AAC only.
+     */
+    val transcodesFlac: Boolean by lazy {
+        runCatching {
+            FfmpegAudioRenderer.isDtsTranscodeSource(
+                Format.Builder()
+                    .setSampleMimeType(MimeTypes.AUDIO_FLAC)
+                    .setChannelCount(2)
+                    .setSampleRate(AacToDtsRouting.OUTPUT_SAMPLE_RATE)
+                    .build()
+            )
+        }.getOrDefault(false)
+    }
 
     /** The module's DtsTranscodeTargets value for an override: -1 automatic, 1 core, 2 HD. */
     internal fun overrideValue(target: AacToDtsRouting.Target?): Int = when (target) {

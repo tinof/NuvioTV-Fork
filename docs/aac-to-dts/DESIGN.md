@@ -28,6 +28,13 @@ repository. FFmpeg citations are to tag n7.0.2 and Media3 citations to tag 1.8.0
 - **What the owner decided** (2026-10-21):
   - **Scope:** AAC with 1 or 2 channels only. Multichannel AAC keeps its 5.1 PCM path. Other codecs are
     unchanged.
+  - **Scope widened (owner, 2026-12-08):** FLAC with 1 or 2 channels takes the same transcode and the same
+    fallback chain (DTS-HD MA, else the core, else PCM). The setting reads "Transcode AAC and FLAC to DTS";
+    its stored key and the `Format.id` markers keep their AAC names. FLAC above 48 kHz is resampled to 48 kHz.
+    At 48 kHz the DTS-HD MA carries the FLAC PCM bit for bit (16 and 24 bits; host test `run_flac`). The app
+    offers FLAC only when the linked FFmpeg renderer's `isDtsTranscodeSource` accepts it
+    (`FfmpegRendererDtsHd.transcodesFlac`): the AAR in `app/libs` takes AAC only, and with it the app would
+    skip MediaCodec for a FLAC track that then plays as PCM.
   - **Resampler:** keep swresample and tune it. No libsoxr dependency.
   - **Setting:** a toggle in Audio settings, per profile and device-local, off by default, on every device.
     It is active only when the output accepts DTS.
