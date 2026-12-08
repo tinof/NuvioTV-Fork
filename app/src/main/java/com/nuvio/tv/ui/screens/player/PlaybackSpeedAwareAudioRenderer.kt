@@ -120,8 +120,8 @@ internal class PlaybackSpeedAwareAudioRenderer(
         ) {
             return emptyList()
         }
-        // "Transcode AAC to DTS": leave mono and stereo AAC to the FFmpeg renderer, which encodes
-        // it to DTS. The sink's DTS check also covers Bluetooth and speed, so when DTS cannot
+        // "Transcode AAC and FLAC to DTS": leave mono and stereo AAC (and FLAC, when the FFmpeg
+        // renderer takes it) to the FFmpeg renderer, which encodes it to DTS. The sink's DTS check also covers Bluetooth and speed, so when DTS cannot
         // play this list is normal again and MediaCodec decodes to PCM.
         if (playbackSpeedAwareAudioSink.prefersDtsTranscode(format) && FfmpegLibrary.isAvailable()) {
             return emptyList()

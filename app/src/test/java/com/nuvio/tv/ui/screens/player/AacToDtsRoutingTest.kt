@@ -37,10 +37,29 @@ class AacToDtsRoutingTest {
     }
 
     @Test
+    fun monoAndStereoFlac_areEligibleOnlyWhenTheRendererTakesFlac() {
+        assertTrue(AacToDtsRouting.isEligibleSource(flac(1), flacAllowed = true))
+        assertTrue(AacToDtsRouting.isEligibleSource(flac(2), flacAllowed = true))
+        assertTrue(AacToDtsRouting.isEligibleSource(flac(2, sampleRate = 96_000), flacAllowed = true))
+        assertFalse(AacToDtsRouting.isEligibleSource(flac(2), flacAllowed = false))
+        assertFalse(AacToDtsRouting.isEligibleSource(flac(2)))
+        assertFalse(AacToDtsRouting.isEligibleSource(flac(6), flacAllowed = true))
+        assertFalse(AacToDtsRouting.isEligibleSource(flac(Format.NO_VALUE), flacAllowed = true))
+        assertFalse(
+            AacToDtsRouting.isEligibleSource(
+                flac(2).buildUpon().setCryptoType(C.CRYPTO_TYPE_FRAMEWORK).build(),
+                flacAllowed = true
+            )
+        )
+        // The FLAC switch does not widen the AAC rule.
+        assertFalse(AacToDtsRouting.isEligibleSource(aac(2, codecs = "mp4a.40.42"), flacAllowed = true))
+    }
+
+    @Test
     fun otherCodecs_areNotEligible() {
         for (mime in listOf(MimeTypes.AUDIO_AC3, MimeTypes.AUDIO_E_AC3, MimeTypes.AUDIO_OPUS, MimeTypes.AUDIO_DTS)) {
             val format = Format.Builder().setSampleMimeType(mime).setChannelCount(2).setSampleRate(48_000).build()
-            assertFalse(mime, AacToDtsRouting.isEligibleSource(format))
+            assertFalse(mime, AacToDtsRouting.isEligibleSource(format, flacAllowed = true))
         }
     }
 
@@ -263,6 +282,13 @@ class AacToDtsRoutingTest {
             .setCodecs(codecs)
             .setChannelCount(channels)
             .setSampleRate(48_000)
+            .build()
+
+    private fun flac(channels: Int, sampleRate: Int = 44_100): Format =
+        Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_FLAC)
+            .setChannelCount(channels)
+            .setSampleRate(sampleRate)
             .build()
 
     // Media3-like: DTS-HD plays "directly" whenever DTS does (it would open the core).

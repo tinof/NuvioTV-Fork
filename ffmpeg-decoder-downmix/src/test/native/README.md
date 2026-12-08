@@ -2,9 +2,11 @@
 
 `host_jni_test.cc` compiles `src/main/jni/ffmpeg_jni.cc` unchanged on macOS and calls its JNI entry
 points through a fake `JNIEnv`, in the order `FfmpegAudioDecoder.decode()` calls them. The AAC
-decoder, the resampler, the FIFO, dcaenc and the end-of-stream flush are the JNI's own code; the
-driver only feeds ADTS AAC packets (headers stripped, the AudioSpecificConfig as extra data, as from
-MP4) and records two things from outside:
+and FLAC decoders, the resampler, the FIFO, dcaenc and the end-of-stream flush are the JNI's own
+code; the driver only feeds ADTS AAC packets (headers stripped, the AudioSpecificConfig as extra
+data, as from MP4) or, with `--codec flac`, FLAC frames from a packet file that `check.py` writes
+(the 34-byte STREAMINFO as extra data, as `FfmpegAudioDecoder` passes it), and records two things
+from outside:
 
 - the output of every decode call, split into access units;
 - every frame the JNI sends to the DTS encoder (the oracle). `avcodec_send_frame` is renamed for the
@@ -21,7 +23,7 @@ Needs a host FFmpeg n7.0.2 tree (the version the app links):
 git clone --depth 1 --branch n7.0.2 https://git.ffmpeg.org/ffmpeg.git ffmpeg-n7.0.2-host
 cd ffmpeg-n7.0.2-host
 ./configure --disable-everything --disable-programs --disable-doc \
-  --enable-encoder=dca --enable-decoder=dca,aac --enable-swresample
+  --enable-encoder=dca --enable-decoder=dca,aac,flac --enable-swresample
 make libavcodec/libavcodec.a libavutil/libavutil.a libswresample/libswresample.a
 ```
 
@@ -67,3 +69,13 @@ square waves whose AAC decode clips:
 - no writer errors and nothing clamped by the writer, also on clipping input;
 - a mono source gives dual mono: L == R bit for bit; a stereo source keeps L and R apart;
 - the decoder reports 48000 Hz and 2 channels.
+
+FLAC sources (`run_flac`), both targets: 16-bit 44.1 kHz stereo with 4096-sample blocks, 24-bit
+48 kHz stereo with 32768-sample blocks (64 units from one packet, so the DTS-HD MA output buffer
+grows), and 16-bit 48 kHz mono:
+
+- the unit count, the 2012-byte cores and the encoded-sample count as above, with no start trim;
+- at 48 kHz every input sample is in the output;
+- DTS-HD MA: every unit is core + ExSS within the bound, probes as `DTS-HD MA` 2 ch, and the XLL
+  decodes bit-exactly to the PCM sent to the core encoder;
+- at 48 kHz that PCM is the FLAC's own PCM bit for bit (the mono source on both channels).
