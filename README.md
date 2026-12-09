@@ -263,6 +263,7 @@ scripts/shield_build_install.sh --local --install    # build this tree on the Ma
 - **Modal** builds with `scripts/cloud-build/modal_build.py` and the Modal Secret `nuvio-shield-build`.
 - **`--github`** builds on a private build repository's runner, for when Modal fails or is down.
 - **`--local`** builds with Gradle. It is the way to build a dirty tree or a commit that is not on origin.
+  What it needs is under [Local Gradle build](#local-gradle-build).
 - A cloud build needs a clean tree, untracked files included, and HEAD on an origin branch. A debug build
   takes about 20 minutes on Modal and 30 on GitHub.
 - `NUVIO_CLOUD_WAIT_MIN` (default 100) bounds the wait. Exit 75 means the wait ended while the run was
@@ -319,11 +320,32 @@ constants, and refuse any other. To use your own accounts, change those constant
 ### Local Gradle build
 
 With a filled-in `local.properties`, `./gradlew :app:assembleFullDebug -PnuvioAppIdSuffix=.shield`
-builds the same debug APKs. `-PnuvioAppIdSuffix=.name` installs a local build next to the main app.
+builds a debug APK. `-PnuvioAppIdSuffix=.name` installs a local build next to the main app.
+
+The DTS-HD writer needs the local FFmpeg module. Set `USE_LOCAL_FFMPEG_DECODER=true`, with
+`FFMPEG_SOURCE_DIR` and `FFMPEG_BUILD_DIR`, in `local.properties`
+([ffmpeg-decoder-downmix/README.md](ffmpeg-decoder-downmix/README.md)). The prebuilt AAR in `app/libs`
+has no DTS-HD writer.
 
 Gradle does not build `libnuvio_rpu.so`, the library that writes the RPUs.
 `scripts/build_rpu_builder.sh` builds it with cargo-ndk, and `--local` runs it first when cargo-ndk is
-installed. Without the library the conversion stays off.
+installed.
+
+- **A direct Gradle build** without the FFmpeg module has no DTS-HD transcode. Without the RPU library,
+  its Dolby Vision conversion stays off.
+- **`--local`** checks the APK for both protected features before the install. When the DTS-HD writer
+  or the RPU library is missing, it stops there.
+
+A direct Gradle build also differs from the script's build in version and signing:
+
+- Without `-ParcVersionCode`, the versionCode falls back to 1568, below the script's 1580. Android
+  refuses it as a downgrade over a script build.
+- Pass `-ParcVersionCode=1580 -ParcVersionName=1.1.0-nt.10.shield`, the script's defaults
+  (`NUVIO_VERSION_CODE` overrides the script's code).
+- Gradle reads `NUVIO_DEBUG_STORE_FILE` from the environment, not from `local.properties`. Without it,
+  AGP signs with its default debug key.
+- Such an APK cannot update a `.shield` app signed with the shared key. Set the variable, or give the
+  build another suffix.
 
 The `Checks` workflow runs the unit tests on pull requests into `perf/shield-pass`. It builds no APK.
 
