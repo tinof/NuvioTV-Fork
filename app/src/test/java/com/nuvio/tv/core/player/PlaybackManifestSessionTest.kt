@@ -12,6 +12,7 @@ import com.nuvio.tv.core.player.DoviRpuBuilder.QualityClass
 import com.nuvio.tv.core.player.DoviRpuBuilder.RejectReason
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -115,6 +116,51 @@ class PlaybackManifestSessionTest {
         assertEquals(listOf("createBuilder 1", "render 3 7/900/2900"), off.calls.drop(2))
         l1Only.close()
         assertEquals(Outcome.Failed(Code.UNKNOWN_HANDLE), l1Only.renderShot(5, l1))
+    }
+
+    @Test
+    fun `an RPU upgrades with the verdict's shot look, plainly with the look off`() {
+        val nal = byteArrayOf(9, 0x7C, 0x01, 7, 9)
+        val native = FakePlaybackManifestNative().apply { look = "auto"; overshoot = true }
+        val session = open(native)
+        val upgraded = (session.upgradeCmV40(5, nal, 1, 3, DoviRpuBuilder.PRIMARIES_SAFE_DEFAULT, 1) as Outcome.Ok).value!!
+        assertEquals((upgradedOf(nal, 1, 3) + byteArrayOf(0x4C, 5)).toList(), upgraded.nal.toList())
+        assertTrue(upgraded.overshoot)
+        assertEquals(listOf("upgradeLook 1 5 1+3 -1 1"), native.calls.drop(2))
+        session.close()
+        val asked = native.calls.size
+        assertEquals(Outcome.Failed(Code.UNKNOWN_HANDLE), session.upgradeCmV40(5, nal, 1, 3, -1, 1))
+        assertEquals("no native call after close", asked, native.calls.size)
+
+        // The look off: the plain upgrade, without the manifest and never an overshoot.
+        val off = FakePlaybackManifestNative().apply { look = "auto"; overshoot = true }
+        val plain = open(off, applyLook = false)
+        val bare = (plain.upgradeCmV40(5, nal, 1, 3, DoviRpuBuilder.PRIMARIES_P3_D65, 3) as Outcome.Ok).value!!
+        assertEquals(upgradedOf(nal, 1, 3).toList(), bare.nal.toList())
+        assertFalse(bare.overshoot)
+        assertEquals(listOf("upgrade 1+3 0 3"), off.calls.drop(2))
+        plain.close()
+        assertEquals(Outcome.Failed(Code.UNKNOWN_HANDLE), plain.upgradeCmV40(5, nal, 1, 3, 0, 3))
+    }
+
+    @Test
+    fun `a kept RPU and a failed upgrade pass through either way`() {
+        for (applyLook in listOf(true, false)) {
+            val native = FakePlaybackManifestNative().apply { look = "auto"; keep = true }
+            val session = open(native, applyLook)
+            assertEquals("$applyLook", Outcome.Ok(null), session.upgradeCmV40(0, ByteArray(4), 0, 4, -1, 0))
+            native.keep = false
+            native.upgradeResult = Code.RPU_REWRITE
+            assertEquals("$applyLook", Outcome.Failed(Code.RPU_REWRITE), session.upgradeCmV40(0, ByteArray(4), 0, 4, -1, 0))
+            session.close()
+        }
+        // A manifest without a look: the library writes the plain bytes and no overshoot.
+        val native = FakePlaybackManifestNative().apply { overshoot = true }
+        val session = open(native)
+        val upgraded = (session.upgradeCmV40(1, ByteArray(4), 0, 4, -1, 0) as Outcome.Ok).value!!
+        assertEquals(upgradedOf(ByteArray(4), 0, 4).toList(), upgraded.nal.toList())
+        assertFalse(upgraded.overshoot)
+        session.close()
     }
 
     @Test

@@ -18,7 +18,8 @@ import android.util.Log
  * matcher ([createMatcher], [matchAu], [resetMatcher]). A manifest and a matcher live in the same table
  * as builders, and one counter numbers all three, so a handle of the wrong kind is
  * [Code.UNKNOWN_HANDLE] too. [PlaybackManifestSession] owns them for one playback. DV4.14 writes the
- * look a manifest carries ([renderManifestShot], [manifestLookName]; [DvManifestLook]).
+ * look a manifest carries ([renderManifestShot], [manifestLookName]; [DvManifestLook]), and DV8.5 puts a
+ * manifest shot's look into an RPU a Dolby Vision track delivers ([upgradeCmV40Look]).
  */
 internal object DoviRpuBuilder {
     private const val TAG = "DoviRpuBuilder"
@@ -198,6 +199,15 @@ internal object DoviRpuBuilder {
     /** [upgradeCmV40]: L8 takes the 100-nit L2's slope, offset and power. */
     const val L8_FROM_L2_LUMINANCE = 2
 
+    /** The flag of `nativeUpgradeCmV40Look`'s `out[1]` that sets [UpgradedRpu.overshoot]. */
+    internal const val UPGRADE_FLAG_OVERSHOOT = 1
+
+    /**
+     * An RPU [upgradeCmV40Look] upgraded: the new NAL, which the caller owns, and whether the RPU's L1
+     * average plus the look's lift passes its L1 maximum, which the player counts.
+     */
+    class UpgradedRpu(val nal: ByteArray, val overshoot: Boolean)
+
     /**
      * Both RPU NALs of one shot (the `0x7C01` header and the escaped payload, no start code),
      * written once: the scene-refresh variant for the shot's first AU, the other for the rest.
@@ -300,6 +310,46 @@ internal object DoviRpuBuilder {
         }
         if (upgraded != null) return Outcome.Ok(upgraded)
         return if (codeOut[0] == Code.OK.value) Outcome.Ok(null) else Outcome.Failed(Code.fromNative(codeOut[0]))
+    }
+
+    /**
+     * [upgradeCmV40] plus the look of shot [shot] of a parsed [manifest] (ROADMAP DV8.5;
+     * `native/rpu_builder/README.md`, "With a manifest's look"). [shot] is [AuVerdict.Inject.shot]. The
+     * stream's L1 stays as read, L3 adds only the look's mid-tone lift to its average, the look's 100-nit
+     * L8 deltas go on the L8 copy that [l8FromL2] picks, and a matching stream L2 gets the look's saturation
+     * delta. A manifest without a look gives [upgradeCmV40]'s bytes. A negative [shot] or a range outside
+     * [nal] is [Code.BAD_ARGUMENT]; a builder handle is [Code.UNKNOWN_HANDLE].
+     */
+    fun upgradeCmV40Look(
+        nal: ByteArray,
+        offset: Int,
+        length: Int,
+        sourcePrimaries: Int,
+        l8FromL2: Int,
+        manifest: ManifestHandle,
+        shot: Int
+    ): Outcome<UpgradedRpu?> {
+        if (offset < 0 || length < 0 || offset > nal.size - length || shot < 0) return Outcome.Failed(Code.BAD_ARGUMENT)
+        if (!nativeLoaded) return Outcome.Failed(Code.UNAVAILABLE)
+        // Stays UNKNOWN if the library returns null without setting it.
+        val out = intArrayOf(Code.UNKNOWN.value, 0)
+        val upgraded = try {
+            nativeUpgradeCmV40Look(nal, offset, length, sourcePrimaries, l8FromL2, manifest.value, shot, out)
+        } catch (t: Throwable) {
+            Log.w(TAG, "nativeUpgradeCmV40Look failed: ${t.message}")
+            return Outcome.Failed(Code.UNAVAILABLE)
+        }
+        return upgradedRpuOf(upgraded, out)
+    }
+
+    /** `nativeUpgradeCmV40Look`'s array and its `out` (`[code, flags]`) as an outcome. */
+    internal fun upgradedRpuOf(upgraded: ByteArray?, out: IntArray): Outcome<UpgradedRpu?> {
+        val code = out.getOrElse(0) { Code.UNKNOWN.value }
+        if (upgraded != null) {
+            val flags = out.getOrElse(1) { 0 }
+            return Outcome.Ok(UpgradedRpu(upgraded, overshoot = flags and UPGRADE_FLAG_OVERSHOOT != 0))
+        }
+        return if (code == Code.OK.value) Outcome.Ok(null) else Outcome.Failed(Code.fromNative(code))
     }
 
     /** One shot's RPUs: [l1] written with the builder's params, in both scene-refresh variants. */
@@ -761,5 +811,18 @@ internal object DoviRpuBuilder {
         sourcePrimaries: Int,
         l8FromL2: Int,
         codeOut: IntArray
+    ): ByteArray?
+
+    // DV8.5: as nativeUpgradeCmV40 with a manifest shot's look; out is [code, flags].
+    @JvmStatic
+    private external fun nativeUpgradeCmV40Look(
+        nal: ByteArray,
+        offset: Int,
+        length: Int,
+        sourcePrimaries: Int,
+        l8FromL2: Int,
+        manifest: Long,
+        shot: Int,
+        out: IntArray
     ): ByteArray?
 }
