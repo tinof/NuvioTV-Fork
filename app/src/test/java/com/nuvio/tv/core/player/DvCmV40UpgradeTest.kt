@@ -280,6 +280,20 @@ class DvCmV40UpgradeTest {
     }
 
     @Test
+    fun `the player's CM badge hears of an upgrade once, and not of kept or failed RPUs`() {
+        val reports = mutableListOf<Boolean>()
+        val native = FakeNative { Outcome.Ok(null) }
+        val upgrade = DvCmV40Upgrade(DvCmV40Upgrade.Options(), native, log = {}, check = anyRpu, onUpgraded = { reports += it })
+        upgrade.upgrade(rpu, 0, rpu.size)
+        native.answer = { Outcome.Failed(Code.RPU_REWRITE) }
+        upgrade.upgrade(rpu, 0, rpu.size)
+        assertEquals(emptyList<Boolean>(), reports)
+        native.answer = { Outcome.Ok(it.marked()) }
+        repeat(3) { upgrade.upgrade(rpu, 0, rpu.size) }
+        assertEquals(listOf(false), reports)
+    }
+
+    @Test
     fun `each kind of answer is logged once`() {
         val lines = mutableListOf<String>()
         val native = appending()

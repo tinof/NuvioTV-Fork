@@ -1183,6 +1183,11 @@ stays off. Every device session follows [M2](#m2-device-safety-protocol).
   DV8.2. hdr-analyze WS4.9 (PR #189), add-on H1.28 (PR #188, deployed) and DV8.6 are in; the desk
   already offers a never-requested Dolby Vision release, so H1.29 (button label, re-offer) does not
   block it (agent decision, 2026-12-09).
+- [DV8.8] The player shows the CM version the TV gets for a Dolby Vision picture (owner, 2026-12-09): a
+  gold badge after the DV badge, with the built-in badges and with an imported pack ("CM 2.9", "CM 4.0",
+  "CM 2.9 → 4.0", filled "CM 2.9 → 4.0 LOOK"), and the same at the end of the stats HUD's DV row. It
+  follows what the upgrade did, not its settings. The desk side is the add-on's H1.29 design. Gate:
+  `DvCmStatusTest`, `PlayerBadgeCmTest` and a report test each in `DvCmV40UpgradeTest` and `DvCmV40LookTest`.
 
 #### Owner decisions
 

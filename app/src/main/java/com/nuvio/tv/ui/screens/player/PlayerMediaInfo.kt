@@ -6,6 +6,8 @@ import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import com.nuvio.tv.core.player.DolbyVisionConversionStats
+import com.nuvio.tv.core.player.DvCmStatus
 import com.nuvio.tv.core.player.dvmkv.DtsStreamType
 import com.nuvio.tv.core.player.dvmkv.TrueHdAtmos
 import kotlinx.coroutines.withContext
@@ -23,7 +25,9 @@ data class PlayerMediaInfo(
     val hdr: List<String> = emptyList(),
     /** False until the player knows the transfer, as mpv only does once it decodes a frame; until then no SDR. */
     val hdrKnown: Boolean = false,
-    val bitDepth: Int? = null
+    val bitDepth: Int? = null,
+    /** The CM version the TV gets for a Dolby Vision picture, with the CM v4.0 upgrade's part; ExoPlayer only. */
+    val dvCm: DvCmStatus? = null
 ) {
     /** Everything the row shows is in: picture size and the audio format with its channels. */
     val isComplete: Boolean
@@ -43,7 +47,10 @@ internal suspend fun PlayerRuntimeController.playerMediaInfo(): PlayerMediaInfo 
         exoMediaInfo(
             player?.videoFormat ?: player?.selectedTrackFormat(C.TRACK_TYPE_VIDEO),
             player?.audioFormat ?: player?.selectedTrackFormat(C.TRACK_TYPE_AUDIO)
-        )
+        ).let { info ->
+            // Only while a Dolby Vision picture plays: a strip to HDR10 reads the same RPUs.
+            if ("DV" in info.hdr) info.copy(dvCm = DolbyVisionConversionStats.getCmStatus()) else info
+        }
     }
 
 /** The one selected track of [type]; null for an adaptive group, where the variant playing is not known yet. */

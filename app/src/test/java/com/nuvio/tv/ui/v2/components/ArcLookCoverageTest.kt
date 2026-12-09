@@ -40,6 +40,7 @@ class ArcLookCoverageTest {
         "main/com/nuvio/tv/ui/components/NuvioDialog.kt" to Decided(setOf(Rule.R6), "the shared pop-up itself"),
         "main/com/nuvio/tv/ui/components/ArcNotice.kt" to Decided(setOf(Rule.R6), "the shared notice host"),
         "main/com/nuvio/tv/ui/components/StreamBadgeChips.kt" to Decided(setOf(Rule.R1, Rule.R8, Rule.R9), "format badges, pictures in their own colours"),
+        "main/com/nuvio/tv/ui/screens/player/PlayerBadges.kt" to Decided(setOf(Rule.R9), "the CM version badge, gold like the Dolby Vision format badge beside it"),
         "main/com/nuvio/tv/ui/components/AutoScrollingText.kt" to Decided(setOf(Rule.R8), "alpha fade mask on scrolling text"),
         "main/com/nuvio/tv/ui/components/CardDepthEffect.kt" to Decided(setOf(Rule.R8), "picture effect on card artwork, its strength set by the viewer"),
         "main/com/nuvio/tv/ui/components/ContentCard.kt" to Decided(setOf(Rule.R8), "shade over a picture"),
