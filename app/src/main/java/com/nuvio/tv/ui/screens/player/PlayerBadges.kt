@@ -3,19 +3,30 @@ package com.nuvio.tv.ui.screens.player
 import android.util.Log
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.Text
+import com.nuvio.tv.R
+import com.nuvio.tv.core.player.DvCmStatus
 import com.nuvio.tv.core.streams.StreamBadgeMatcher
 import com.nuvio.tv.domain.model.StreamBadge
 import com.nuvio.tv.ui.components.StreamImportedBadgeChip
@@ -25,7 +36,33 @@ import kotlinx.coroutines.delay
 sealed interface PlayerBadge {
     data class Pack(val badge: StreamBadge) : PlayerBadge
     data class BuiltIn(@DrawableRes val res: Int) : PlayerBadge
+    /** The fork's own: the CM version of the Dolby Vision metadata, which no badge pack knows. */
+    data class Cm(val status: DvCmStatus) : PlayerBadge
 }
+
+/** The words of the CM badge. */
+internal fun cmBadgeText(status: DvCmStatus): String = when (status) {
+    DvCmStatus.SOURCE_V29 -> "CM 2.9"
+    DvCmStatus.SOURCE_V40 -> "CM 4.0"
+    DvCmStatus.UPGRADED -> "CM 2.9 → 4.0"
+    DvCmStatus.UPGRADED_LOOK -> "CM 2.9 → 4.0 LOOK"
+}
+
+/**
+ * [badges] with the CM badge right after the Dolby Vision badge (the built-in picture, or a pack
+ * badge named DV), so it stays when the row is too wide and its last badges drop; at the end without one.
+ */
+internal fun withCmBadge(badges: List<PlayerBadge>, status: DvCmStatus?): List<PlayerBadge> {
+    if (status == null) return badges
+    val dv = badges.indexOfFirst {
+        it is PlayerBadge.BuiltIn && it.res == R.drawable.badge_dv ||
+            it is PlayerBadge.Pack && DV_PACK_NAME.containsMatchIn(it.badge.name)
+    }
+    val at = if (dv >= 0) dv + 1 else badges.size
+    return badges.toMutableList().apply { add(at, PlayerBadge.Cm(status)) }
+}
+
+private val DV_PACK_NAME = Regex("""(?i)^(dv|dolby\s*vision)(?![a-z0-9])""")
 
 @Composable
 internal fun rememberPlayerBadges(viewModel: PlayerViewModel, uiState: PlayerUiState): List<PlayerBadge> {
@@ -70,7 +107,7 @@ internal fun rememberPlayerBadges(viewModel: PlayerViewModel, uiState: PlayerUiS
     val audioFromRelease = releaseDescribesTrack(uiState.audioTracks, playingAudio)
     if (filters.isEmpty()) {
         return remember(mediaInfo, releaseText, audioFromRelease) {
-            builtInPlayerBadges(mediaInfo, releaseText, audioFromRelease).map { PlayerBadge.BuiltIn(it) }
+            withCmBadge(builtInPlayerBadges(mediaInfo, releaseText, audioFromRelease).map { PlayerBadge.BuiltIn(it) }, mediaInfo.dvCm)
         }
     }
     val language = mediaInfo.audioLanguage ?: playingAudio?.language
@@ -80,14 +117,15 @@ internal fun rememberPlayerBadges(viewModel: PlayerViewModel, uiState: PlayerUiS
     LaunchedEffect(text) {
         Log.d(TAG, "BADGE_MATCH: \"$text\"")
     }
-    return remember(playing, text, filters) {
-        StreamBadgeMatcher.matchedPlayerBadges(
+    return remember(playing, text, filters, mediaInfo.dvCm) {
+        val pack = StreamBadgeMatcher.matchedPlayerBadges(
             playing.takeIf { it.isNotBlank() },
             listOfNotNull(text.takeIf { it.isNotBlank() }),
             filters
         )
             .filter { it.imageURL.isNotBlank() }
             .map { PlayerBadge.Pack(it) }
+        withCmBadge(pack, mediaInfo.dvCm)
     }
 }
 
@@ -109,6 +147,7 @@ internal fun PlayerBadges(
                         modifier = Modifier.height(PLAYER_BADGE_HEIGHT),
                         contentScale = ContentScale.FillHeight
                     )
+                    is PlayerBadge.Cm -> CmBadgeChip(badge.status)
                 }
             }
         },
@@ -136,7 +175,29 @@ internal fun PlayerBadges(
     }
 }
 
+/** Gold outline like the pack's Dolby Vision badge; filled when the manifest's look is on. */
+@Composable
+private fun CmBadgeChip(status: DvCmStatus) {
+    val filled = status == DvCmStatus.UPGRADED_LOOK
+    Box(
+        modifier = Modifier
+            .height(PLAYER_BADGE_HEIGHT)
+            .then(if (filled) Modifier.background(CM_GOLD, CM_SHAPE) else Modifier)
+            .border(1.dp, CM_GOLD, CM_SHAPE)
+            .padding(horizontal = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = cmBadgeText(status),
+            style = MaterialTheme.typography.labelSmall,
+            color = if (filled) Color.Black else CM_GOLD
+        )
+    }
+}
+
 private const val TAG = "PlayerBadges"
+private val CM_GOLD = Color(0xFFFFD500)
+private val CM_SHAPE = RoundedCornerShape(6.dp)
 private val PLAYER_BADGE_HEIGHT = 20.dp
 private const val BADGE_REFRESH_MS = 1_000L
 private const val QUICK_REFRESH_MS = 250L

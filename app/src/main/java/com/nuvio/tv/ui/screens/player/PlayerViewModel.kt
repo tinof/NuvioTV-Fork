@@ -619,7 +619,13 @@ class PlayerViewModel @Inject constructor(
                 converting = converting,
                 elPresent = dvElPresent,
                 felModuleLoaded = dvOffMode && dvElType == "FEL" && com.nuvio.tv.core.player.DvFelModule.loaded()
-            )
+            ).let { profile ->
+                PlaybackStatsDv.dvRowText(
+                    profile,
+                    DolbyVisionConversionStats.getCmStatus(),
+                    dolbyVisionPicture = player?.videoFormat?.sampleMimeType == MimeTypes.VIDEO_DOLBY_VISION
+                )
+            }
             rows += StatsRow("DV", text, marquee = text.length > 40)
         }
 
