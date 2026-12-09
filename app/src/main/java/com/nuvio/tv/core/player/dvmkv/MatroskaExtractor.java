@@ -341,6 +341,22 @@ public class MatroskaExtractor implements Extractor {
      */
     default void onDolbyVisionTrack(int trackId) {}
 
+    /**
+     * Fork (DV8.6): a Dolby Vision HEVC track on the transform path that keeps its own RPUs (not
+     * converted from HDR10 or HLG), with its Dolby Vision config and what a playback manifest checks it
+     * by. Called once the Segment's TimestampScale is known: at track init, or when Info ends after the
+     * track's TrackEntry. {@code identity} is null when the CodecPrivate or the dimensions are unknown.
+     */
+    default void onDolbyVisionTrackIdentity(
+        int trackId, byte[] dolbyVisionConfigBytes, @Nullable DvTrackIdentity identity) {}
+
+    /**
+     * Fork (DV8.6): the raw ticks (the Cluster timestamp plus the block's signed relative timestamp,
+     * in TimestampScale units, unrounded) and the frame count of the block whose sample the next
+     * {@link #transformHevcSample} call carries.
+     */
+    default void onSampleTicks(long ticks, int laceCount) {}
+
     /** Fork (DV2.7): the extractor starts reading at a new position, after a seek or a resync. */
     default void onReset() {}
 
@@ -2893,6 +2909,8 @@ public class MatroskaExtractor implements Extractor {
                     blockTicks,
                     blockSampleCount);
           } else {
+            // Fork (DV8.6): what a playback manifest's matcher needs of the AU besides its bytes.
+            dolbyVisionSampleTransformer.onSampleTicks(blockTicks, blockSampleCount);
             transformedPayload =
                 dolbyVisionSampleTransformer.transformHevcSample(
                     sampleLengthDelimitedData,
@@ -4723,6 +4741,24 @@ public class MatroskaExtractor implements Extractor {
       // Fork (DV8.3): L9 of the CM v4.0 upgrade is decided from these, wherever playback starts.
       if (isHevc && requiresDolbyVisionTransform) {
         dolbyVisionSampleTransformer.onHevcMasteringDisplay(number, masteringPrimaries(), hevcSeiStatic);
+        // Fork (DV8.6): with Tracks before Info, onTimestampScaleKnown announces the track.
+        if (dvTimestampScaleNs > 0) {
+          announceDolbyVisionIdentity(dolbyVisionSampleTransformer);
+        }
+      }
+    }
+
+    /**
+     * Fork (DV8.6): {@link DolbyVisionSampleTransformer#onDolbyVisionTrackIdentity} for a Dolby Vision
+     * track on the transform path that keeps its own RPUs. A track converted from HDR10 or HLG has no
+     * Dolby Vision config and takes its playback manifest through its RPU source instead.
+     */
+    private void announceDolbyVisionIdentity(DolbyVisionSampleTransformer transformer) {
+      if (isHevc
+          && requiresDolbyVisionTransform
+          && !isDolbyVisionConverted()
+          && dolbyVisionConfigBytes != null) {
+        transformer.onDolbyVisionTrackIdentity(number, dolbyVisionConfigBytes, dvTrackIdentity());
       }
     }
 
@@ -4913,7 +4949,8 @@ public class MatroskaExtractor implements Extractor {
     /**
      * Fork (DV4.1): Info ended after this track's TrackEntry, so the track identity had no time base.
      * A converted track asks its RPU source again with it, before any of its samples; a source that
-     * fails keeps the one the track has.
+     * fails keeps the one the track has. DV8.6: a Dolby Vision track that keeps its RPUs is announced
+     * now.
      */
     void onTimestampScaleKnown(
         long timestampScaleNs, @Nullable DolbyVisionSampleTransformer transformer) {
@@ -4929,6 +4966,9 @@ public class MatroskaExtractor implements Extractor {
             (DvSignallingDecision.Convert) dvSignalling,
             nalUnitLengthFieldLength,
             dvTrackFacts());
+      }
+      if (transformer != null) {
+        announceDolbyVisionIdentity(transformer);
       }
     }
 

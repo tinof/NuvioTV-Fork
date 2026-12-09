@@ -38,6 +38,10 @@ import com.nuvio.tv.core.player.fakeHdr10PlusSei
 import com.nuvio.tv.core.player.fakeShotOf
 import com.nuvio.tv.core.player.rpuOf
 import com.nuvio.tv.core.player.DvRpuSources
+import com.nuvio.tv.core.player.DoviRpuGuard
+import com.nuvio.tv.core.player.DvCmV40Look
+import com.nuvio.tv.core.player.DvCmV40Upgrade
+import com.nuvio.tv.core.player.upgradedOf
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
@@ -649,6 +653,154 @@ class MatroskaRpuInjectionTest {
         read.releaseAll()
     }
 
+    // DV8.6: a Dolby Vision track's own RPUs take the look of the file's playback manifest.
+
+    @Test
+    fun `a Profile 8_1 track's RPUs take the look of each AU's manifest shot`() {
+        val read = LookRead(mkv(trackEntry("pq", pqColour, dvMapping(8, 1)), *dvClusters.toTypedArray()))
+        assertEquals(MimeTypes.VIDEO_DOLBY_VISION, read.read.format!!.sampleMimeType)
+        assertTrue(read.native.calls.toString(), read.native.calls.contains("checkTrack 1 1920x1080 1/1000"))
+        assertDvSamplesHaveTheirShots(read.read.samples)
+        val nexts = read.native.calls.filter { it.startsWith("next") }
+        assertEquals(listOf(0L, 40L, 80L, 120L, 160L, 200L), nexts.map { it.split(' ')[2].toLong() })
+        read.release()
+    }
+
+    @Test
+    fun `a Profile 8_1 track whose Tracks come before Info takes the look once Info gives the TimestampScale`() {
+        val header = element(0x1A45DFA3, element(0x4282, "matroska".toByteArray()), uint(0x4287, 4), uint(0x4285, 2))
+        val tracks = element(0x1654AE6B, trackEntry("pq", pqColour, dvMapping(8, 1)))
+        val info = element(0x1549A966, uint(0x2AD7B1, 11_111))
+        val read = LookRead(header + element(0x18538067, tracks, info, *dvClusters.toTypedArray()))
+        assertEquals("one session, opened with the TimestampScale", 1, read.native.calls.count { it == "parse" })
+        assertTrue(read.native.calls.toString(), read.native.calls.contains("checkTrack 1 1920x1080 11111/1000000000"))
+        assertDvSamplesHaveTheirShots(read.read.samples)
+        read.release()
+    }
+
+    @Test
+    fun `Profile 5, 8_2 and 8_4 tracks open no look session and keep the plain upgrade`() {
+        for (mapping in listOf(dvMapping(5, 0), dvMapping(8, 2), dvMapping(8, 4))) {
+            val read = LookRead(mkv(trackEntry("pq", pqColour, mapping), *dvClusters.toTypedArray()))
+            assertTrue(read.native.calls.toString(), read.native.calls.isEmpty())
+            assertTrue(read.read.track!!.requiresDolbyVisionTransform)
+            for ((i, sample) in read.read.samples.withIndex()) {
+                assertTrue("AU $i", sample.endsWith(annexB(upgradedOf(dvRpu, 0, dvRpu.size))))
+            }
+            read.release()
+        }
+    }
+
+    @Test
+    fun `a plain HEVC track on the transform path of the HDR10+ strip opens no look session`() {
+        val native = readFile(file(pqColour), transformer = null)
+        val read = LookRead(file(pqColour), stripHdr10PlusSei = true)
+        assertTrue(read.read.track!!.requiresDolbyVisionTransform)
+        assertTrue(read.native.calls.toString(), read.native.calls.isEmpty())
+        assertSamplesEqual(native.samples, read.read.samples)
+        read.release()
+    }
+
+    @Test
+    fun `a converted HLG track takes its manifest through its RPU source and opens no look session`() {
+        val sourceNative = FakePlaybackManifestNative()
+        val identity = ManifestSourceIdentity(1, ByteArray(32), ByteArray(32))
+        val pending = ShotListManifests.Pending(CompletableFuture.completedFuture(FetchedManifest(identity, "{}".toByteArray())), 0)
+        val source = ShotListDvRpuSource(readySource, DoviRpuBuilder.HlgComposer.BT2100, pending, sourceNative)
+        val read = LookRead(file(hlgColour), convert = true, rpuSource = source)
+        assertEquals(MimeTypes.VIDEO_DOLBY_VISION, read.read.format!!.sampleMimeType)
+        assertTrue(read.read.track!!.isDolbyVisionConverted)
+        assertEquals(1, sourceNative.calls.count { it == "parse" })
+        assertTrue(read.native.calls.toString(), read.native.calls.isEmpty())
+        read.release()
+    }
+
+    @Test
+    fun `a converted HDR10 track takes its manifest through its RPU source and opens no look session`() {
+        val lookNative = FakePlaybackManifestNative()
+        val lookPending = ShotListManifests.Pending(CompletableFuture.completedFuture(Hdr10ManifestFixture.fetched()), 0)
+        val read = Hdr10Read(cmV40Upgrade = lookUpgrade(), cmV40Look = DvCmV40Look(lookPending, lookNative, applyLook = true, log = {}))
+        assertEquals(MimeTypes.VIDEO_DOLBY_VISION, read.collector.format!!.sampleMimeType)
+        assertTrue(read.trace.calls.contains("parse"))
+        assertTrue(lookNative.calls.toString(), lookNative.calls.isEmpty())
+        read.releaseAll()
+    }
+
+    private val dvRpu = byteArrayOf(0x7C, 0x01, 0x19, 0x08, 0x09)
+
+    /** Two Clusters of three AUs each, every AU with its RPU: AU i is at 40 ms * i. */
+    private val dvClusters = listOf(
+        cluster(0, block(0, keyframe = true, idr, dvRpu), block(40, keyframe = false, trail, dvRpu), block(80, keyframe = false, trail, dvRpu)),
+        cluster(120, block(0, keyframe = true, idr, dvRpu), block(40, keyframe = false, trail, dvRpu), block(80, keyframe = false, trail, dvRpu)),
+    )
+
+    /** A dvcC BlockAdditionMapping: version 1.0, [profile], level 6, RPU and BL present, [compatibilityId]. */
+    private fun dvMapping(profile: Int, compatibilityId: Int): ByteArray {
+        val bits = (profile shl 9) or (6 shl 3) or (1 shl 2) or 1
+        val dvcC = byteArrayOf(1, 0, (bits ushr 8).toByte(), bits.toByte(), (compatibilityId shl 4).toByte()) + ByteArray(19)
+        return element(0x41E4, uint(0x41E7, 0x64766343L), element(0x41ED, dvcC))
+    }
+
+    /** AU i of [dvClusters] with its RPU upgraded with the look of shot i / 3, as [LookRead]'s matcher gives it. */
+    private fun assertDvSamplesHaveTheirShots(samples: List<ByteArray>) {
+        assertEquals(6, samples.size)
+        for (i in samples.indices) {
+            val picture = if (i % 3 == 0) idr else trail
+            val looked = upgradedOf(dvRpu, 0, dvRpu.size) + byteArrayOf(0x4C, (i / 3).toByte())
+            assertArrayEquals("AU $i", annexB(picture, looked), samples[i])
+        }
+    }
+
+    /** The CM v4.0 upgrade on a fake library, which marks an upgraded RPU with 0x40. */
+    private fun lookUpgrade() = DvCmV40Upgrade(
+        DvCmV40Upgrade.Options(),
+        { nal, offset, length, _, _ -> DoviRpuBuilder.Outcome.Ok(upgradedOf(nal, offset, length)) },
+        log = {},
+        check = { _, _, _ -> DoviRpuGuard.Verdict.OK },
+        sceneRefresh = { _, _, _ -> true },
+    )
+
+    /**
+     * One read of [file] with the CM v4.0 upgrade and the look of a manifest on [native], whose matcher
+     * gives every AU shot i / 3, i being the AU's place in decode order.
+     */
+    private inner class LookRead(
+        file: ByteArray,
+        convert: Boolean = false,
+        rpuSource: DvRpuSource = readySource,
+        stripHdr10PlusSei: Boolean = false,
+        val native: FakePlaybackManifestNative = FakePlaybackManifestNative().apply { look = "auto" },
+    ) {
+        private val pending = ShotListManifests.Pending(
+            CompletableFuture.completedFuture(FetchedManifest(ManifestSourceIdentity(1, ByteArray(32), ByteArray(32)), "{}".toByteArray())),
+            0,
+        )
+        private val transformer = DolbyVisionMatroskaTransformer(
+            DolbyVisionConversionConfig(active = false, convertNonDolbyVision = convert, stats = DolbyVisionStatsSession()),
+            stripHdr10PlusSei = stripHdr10PlusSei,
+            cmV40Upgrade = lookUpgrade(),
+            rpuSource = rpuSource,
+            refreshEveryStart = false,
+            cmV40Look = DvCmV40Look(pending, native, applyLook = true, log = {}),
+        )
+        val read: Read
+
+        init {
+            for (i in 0 until 6) {
+                native.verdicts += DoviRpuBuilder.Outcome.Ok(
+                    DoviRpuBuilder.AuVerdict.Inject(DoviRpuBuilder.L1(1, 2, 3), i % 3 == 0, i / 3, DoviRpuBuilder.QualityClass.FULL)
+                )
+            }
+            read = readFile(file, transformer)
+        }
+
+        /** Releases the transformer, as the extractor's release does: no manifest handle may stay. */
+        fun release() {
+            transformer.onRelease()
+            assertTrue("manifest handles left: ${native.live}", native.live.isEmpty())
+        }
+    }
+
     /** The fixture read without a transformer: the native track. */
     private fun nativeHdr10(): SampleCollector {
         val extractor = LiveExtractor(null)
@@ -672,6 +824,8 @@ class MatroskaRpuInjectionTest {
         rejectAt: Int = -1,
         file: ByteArray = Hdr10ManifestFixture.mkv,
         future: Future<FetchedManifest?> = CompletableFuture.completedFuture(fetched),
+        cmV40Upgrade: DvCmV40Upgrade? = null,
+        cmV40Look: DvCmV40Look? = null,
     ) {
         val trace = TraceManifestNative(rejectAt)
         val hdr10Plus = FakeHdr10PlusNative()
@@ -693,6 +847,8 @@ class MatroskaRpuInjectionTest {
                     ),
                 ),
                 refreshEveryStart = false,
+                cmV40Upgrade = cmV40Upgrade,
+                cmV40Look = cmV40Look,
             )
         )
         val collector = SampleCollector()

@@ -91,6 +91,7 @@ internal class DolbyVisionExtractorsFactory(
         // so non-DV HEVC samples stream through
         // the stock write path at no extra cost.
         if (extractor.javaClass.name == STOCK_MATROSKA_EXTRACTOR) {
+            val shotList = shotListFor(uri)
             val mkv = DvMatroskaExtractor(
                 subtitleParsers,
                 /* flags= */ 0,
@@ -101,7 +102,8 @@ internal class DolbyVisionExtractorsFactory(
                     injectHdr10Sei = injectHdr10Sei,
                     zeroDoviLevel5 = zeroDoviLevel5,
                     cmV40Upgrade = cmV40Upgrade?.let { DvCmV40Upgrade(it) },
-                    shotList = shotListFor(uri),
+                    shotList = shotList?.takeIf { config.convertNonDolbyVision },
+                    cmV40Look = shotList?.takeIf { cmV40Upgrade != null }?.let { DvCmV40Look(it) },
                 )
             )
             // On the MKV strip path the base layer is HDR10 but its Format
@@ -115,9 +117,12 @@ internal class DolbyVisionExtractorsFactory(
         return DolbyVisionExtractor(extractor, config, nalFormat, stripDvRpu, stripHdr10PlusSei, zeroDoviLevel5)
     }
 
-    /** DV4.1: the manifest fetch for [uri], only when HDR10 and HLG tracks may convert. */
+    /**
+     * DV4.1: the manifest fetch for [uri], only when HDR10 and HLG tracks may convert, or (DV8.6) when
+     * Dolby Vision tracks take the CM v4.0 upgrade, whose RPUs then take the manifest's look.
+     */
     private fun shotListFor(uri: Uri?): ShotListManifests.Pending? {
-        if (uri == null || !config.convertNonDolbyVision) return null
+        if (uri == null || !(config.convertNonDolbyVision || cmV40Upgrade != null)) return null
         return shotLists?.forUri(uri)
     }
 
