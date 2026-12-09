@@ -10,6 +10,21 @@ from the second. Line numbers are as of commit 8db45982c.
 From 2026-10-16, roadmap steps carry stable IDs (`<item>.<n>`, for example `R2.1`), and entries from then
 on name the step ID and the PR.
 
+## 2026-12-09: DV8.6 CM v2.9 titles take their manifest's look (PR #124)
+
+- [DV8.6][desk] A labelled Profile 8.1 or converted Profile 7 Matroska track fetches, checks and matches
+  its playback manifest, and the two in-band upgrade sites take each AU's shot; the BlockAdditional path
+  and every other track stay on plain DV8. The setprop `debug.nuvio.dv_manifest_look=off` also turns it
+  off. Gate: the plan's JVM tests (both in-band sites, Tracks before Info, seek reset, rejection and
+  `applyLook = false` give plain DV8, converted HDR10/HLG, Profile 5 and 8.4 open no second session, the
+  overshoot count in `DV_CM40: closed:`), `ProtectedDvExtractorTest` and `ShotListDvRpuSourceTest` green.
+
+- **Why:** DV8.5 (PR #123) gave the library the call; nothing in playback used it.
+- **Change:** `DvCmV40Look.kt` opens one manifest session per labelled Profile 8.1 (compatibility ID 1) or converted Profile 7 track once its TimestampScale is known (also when Tracks precede Info), checks source and track, and matches each AU; the two in-band upgrade sites pass the AU's shot to `DvCmV40Upgrade`, the BlockAdditional path keeps the plain upgrade, and a rejection or failure drops to plain DV8. The fetch now also fires when the CM v4.0 upgrade is on. `DV_CM40: closed:` counts RPUs with the look, overshoots and shot starts without a stream scene refresh.
+- **Evidence:** the full JVM suite 13,068 tests, 0 failures; `DvCmV40LookTest` 19, six new `MatroskaRpuInjectionTest` cases; `ProtectedDvExtractorTest` and `ShotListDvRpuSourceTest` green; nine mutations each caught; CI on PR #124.
+- **Review:** CodeRabbit and the Neon extra pass: LGTM.
+- **Decided 2026-12-09 (agent, routine):** DV8.7 no longer needs H1.29. `releases.may_carry_hlg` already makes a never-requested release with a DV tag eligible, so the desk offers its job; H1.29 only renames the button and re-offers old Dolby Vision answers, and it runs on the Oracle host (`[design]`).
+
 ## 2026-12-09: DV8.5 The library writes a manifest's look into CM v2.9 RPUs (PR #123)
 
 - [DV8.5][desk] `libnuvio_rpu.so` writes a manifest shot's look into an upgraded CM v2.9 RPU (owner,
