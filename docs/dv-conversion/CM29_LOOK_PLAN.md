@@ -1,6 +1,6 @@
-# Plan: the look for CM v2.9 titles (draft, 2026-12-09)
+# Plan: the look for CM v2.9 titles (approved, 2026-12-09)
 
-Written by fable-planner; anchors spot-checked by the main session. Not approved yet.
+Written by fable-planner; anchors spot-checked by the main session. Approved by the owner on 2026-12-09.
 Roots: `F` = this repo, `H` = hdr-analyze, `A` = stremio-subtitles-add-on (origin/main 1c3ef72).
 
 Owner decisions (2026-12-09): keep the colorist's L1; L3 is only the look's mid-tone lift on it (no cap; overshoot counted); look on top of the colorist's trims (600-nit L8 from the look alone); Profile 8.1 and 7 only; desk button "Generate DV look metadata", CM v4.0 releases refused with "This release already carries CM v4.0 metadata; the player keeps it."
@@ -50,7 +50,7 @@ WS4.9 adds one sentence to `PLAYBACK_MANIFEST.md` and a fixture test pinning the
 
 ## Files
 
-- WS4.9: `H/mkvdovi/src/pipeline/manifest/mod.rs:390-446` (`admit_input`, `refusal_hint`); refusals exit 65 (no DV record via `verify/dv_record.rs probe_input`, CM v4.0 via `metadata/format.rs:472 probe_rpu_kind`, Profile 5, `--look off`); `H/mkvdovi/src/main.rs:142-143`; `H/docs/PLAYBACK_MANIFEST.md`.
+- WS4.9: `H/mkvdovi/src/pipeline/manifest/mod.rs:390-446` (`admit_input`, `refusal_hint`); refusals exit 65 (no DV record via `verify/dv_record.rs probe_input`, CM v4.0 via `metadata::sample_rpus`, Profile 5, `--look off`); `H/mkvdovi/src/main.rs:142-143`; `H/docs/PLAYBACK_MANIFEST.md`.
 - H1.28: `A/scripts/dv_worker.py:312-315` drop DV refusal, `:457-458` exit 65 → `not_hlg` with reason; `A/modal_worker/hlg_app.py:44` `HDR_ANALYZE_SHA`.
 - H1.29: `A/src/stremio_subtitles/synced_store/dv_jobs.py:59,167`; `dashboard/context/dv_line.py:53-116`; `routes/dv_jobs.py:51`.
 - DV8.5: `cm_upgrade.rs`, `manifest.rs`, `ffi.rs` (22nd export, with an out array `[code, flags]` whose flag reports L1 avg + lift > L1 max, for the overshoot counter), `native/rpu_builder/README.md`, `scripts/verify_native_apk.py:17-21` (`RPU_BUILDER_MARKERS` gains the export); `DoviRpuBuilder.kt`, `PlaybackManifestSession.kt`, `FakePlaybackManifestNative.kt`. L8[1] sums all six `(look − 2048)` deltas onto the base (identical for `auto`, correct for a custom look file); an all-neutral L8[1] is not written (`--look l3`).
@@ -67,8 +67,8 @@ WS4.9 adds one sentence to `PLAYBACK_MANIFEST.md` and a fixture test pinning the
 ## Risks
 
 - The lift is sized on the measured mean; where the colorist's average sits well above it, the sum overshoots the look's intent. `DV_CM40: closed:` counts RPUs whose L1 average plus lift passes their L1 maximum. Not verified how close colorist averages are to measured means on real CM v2.9 titles.
-- Direct analysis of a DV MKV unverified (`--mdfix` measures an extracted BL, `measure.rs:516-582`); WS4.9 starts with that check.
-- No FEL fixture. Unlabelled DV would take the HDR10 path (refusal test covers it). Shot start without scene refresh: counter added. Host down: up to 3 s added to a DV start. L2 change provable only in Rust tests (C9 ignores L2 under L254). Modal cost grows. `dv_worker.py` at 730 of 800 lines.
+- WS4.9 (hdr-analyze PR #189) found that `--mdfix` already analyses the DV container directly.
+- WS4.9 added a FEL fixture. Unlabelled DV would take the HDR10 path (refusal test covers it). Shot start without scene refresh: counter added. Host down: up to 3 s added to a DV start. L2 change provable only in Rust tests (C9 ignores L2 under L254). Modal cost grows. `dv_worker.py` at 730 of 800 lines.
 - `dvManifestEnabled` gates the lookup (`PlayerSettingsDataStore.kt:401`); with it off there is no look.
 
 ## Out of scope
