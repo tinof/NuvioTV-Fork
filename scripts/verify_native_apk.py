@@ -12,11 +12,13 @@ MACHINES = {"arm64-v8a": (2, 183), "armeabi-v7a": (1, 40)}
 REQUIRED = {"libdovi_bridge.so", "libffmpegJNI.so", "libasskt.so"}
 # Dolby Vision conversion (ROADMAP DV2.2), built by scripts/build_rpu_builder.sh for arm64-v8a only.
 RPU_BUILDER = "libnuvio_rpu.so"
-# Two exports the app calls and the version string. nativeRenderManifestShot (DV4.14) keeps out a library
-# from before the manifest's look: with it, the app drops every manifest at its first injected AU.
+# Three exports and the version string. nativeRenderManifestShot (DV4.14) keeps out a library from before
+# the manifest's look: with it, the app drops every manifest at its first injected AU. nativeUpgradeCmV40Look
+# (DV8.5) keeps out one that cannot give a CM v2.9 Dolby Vision title its manifest's look.
 RPU_BUILDER_MARKERS = (
     b"Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeRenderShot",
     b"Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeRenderManifestShot",
+    b"Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeUpgradeCmV40Look",
     b"nuvio_rpu ",
 )
 REQUIRED_BY_ABI = {"arm64-v8a": REQUIRED | {RPU_BUILDER}, "armeabi-v7a": REQUIRED}
