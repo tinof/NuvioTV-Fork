@@ -12,6 +12,8 @@
 //!   the manifest's own handle is released. [`look_name`] names that look for the player's log.
 //! - [`create_matcher`], [`next`] and [`reset`] wrap `AuMatcher`. A matcher keeps its own copy of
 //!   the AU table, so it outlives the release of its manifest.
+//! - [`upgrade_cm_v40_look`] (DV8.5) upgrades an RPU a Dolby Vision track delivers to CM v4.0 with
+//!   the look of a manifest's shot ([`shot_look`], `cm_upgrade.rs`).
 //!
 //! Every refusal of the crate is code 8; a mismatch inside the stream is not a code but a
 //! [`next`] verdict with the crate's stable reason (1 unknown pts, 2 size, 3 CRC, 4 order,
@@ -23,6 +25,7 @@ use dovi_rpu_builder::manifest::{AuMatcher, AuVerdict, PlaybackManifest, Quality
 use dovi_rpu_builder::{Error, Profile, RpuBuilder};
 
 use crate::api::{bad, composer, u32_field, Entry, Handles, Result, WrapperError};
+use crate::cm_upgrade::{self, ShotLook, Upgraded, MAX_LIFT};
 
 /// Longer than any version 1 manifest: three hours at 60 fps is about 650 000 AUs, under 20 bytes
 /// of JSON each. A longer one is refused (code 20) without being read.
@@ -50,6 +53,9 @@ pub const FALLBACK: i64 = 1;
 pub const REJECTED: i64 = 2;
 pub const CLASS_FULL: i64 = 0;
 pub const CLASS_APPROXIMATE: i64 = 1;
+
+/// The code of a zero L3 offset: a parsed `L3Offsets` field is the signed offset plus this.
+const L3_ZERO: i32 = 2048;
 
 fn manifest_error(message: impl Into<String>) -> WrapperError {
     Error::Manifest(message.into()).into()
@@ -183,6 +189,59 @@ pub fn look_name(handles: &Handles, handle: i64) -> Result<Option<String>> {
         .look
         .as_ref()
         .map(|look| look.name.clone()))
+}
+
+/// The look of shot `shot` for a delivered CM v2.9 RPU (DV8.5, `cm_upgrade.rs`), or `None` past the
+/// last shot. A manifest without a look gives [`ShotLook::NONE`].
+///
+/// The lift is the look's average target minus the measured mean, derived from version 1 as it is
+/// (`docs/dv-conversion/CM29_LOOK_PLAN.md`): `shots.avg` is the measured mean `m`, unclamped, and
+/// the look's L3 average is the target minus the average the generator writes, which is
+/// [`L1::clamped`](dovi_rpu_builder::L1::clamped) of the whole shot L1 under the manifest's
+/// `l1_avg_pq_cm_version`. So the lift is that written average plus the L3 average minus `m`,
+/// clamped to 0..=[`MAX_LIFT`]. The look's L3 minimum and maximum are not used.
+pub fn shot_look(manifest: &PlaybackManifest, shot: usize) -> Option<ShotLook<'_>> {
+    let measured = manifest.shots.get(shot)?.l1;
+    let trims = manifest.shot_trims(shot)?;
+    let lift = trims.l3.map(|l3| {
+        let written = measured.clamped(manifest.rpu.l1_avg_pq_cm_version).avg_pq;
+        // The parsed offset carries the 2048 bias; the manifest's JSON holds it signed.
+        let offset = i32::from(l3.avg_pq_offset) - L3_ZERO;
+        let lift = i32::from(written) + offset - i32::from(measured.avg_pq);
+        lift.clamp(0, i32::from(MAX_LIFT)) as u16
+    });
+    Some(ShotLook {
+        lift,
+        l8: &trims.l8,
+        l2: &trims.l2,
+    })
+}
+
+/// `nativeUpgradeCmV40Look` (DV8.5): [`cm_upgrade::upgrade_cm_v40`] of `nal` with the look of shot
+/// `shot` of the manifest under `handle` (a manifest, not its builder), the shot index of the
+/// matcher's verdict. A manifest without a look writes the plain upgrade's bytes.
+///
+/// Code 20 for an unknown choice or a negative shot (before the handle is looked up) and for a shot
+/// past the manifest's last; code 21 for a handle that is not a manifest; code 23 for an RPU that
+/// does not parse or write.
+pub fn upgrade_cm_v40_look(
+    handles: &Handles,
+    handle: i64,
+    shot: i32,
+    nal: &[u8],
+    source_primaries: i32,
+    l8_from_l2: i32,
+) -> Result<Option<Upgraded>> {
+    cm_upgrade::check_choices(source_primaries, l8_from_l2)?;
+    let index = usize::try_from(shot).map_err(|_| bad(format!("shot {shot} is negative")))?;
+    let manifest = manifest(handles, handle)?;
+    let look = shot_look(&manifest, index).ok_or_else(|| {
+        bad(format!(
+            "shot {shot}: the manifest has {} shots",
+            manifest.shots.len()
+        ))
+    })?;
+    cm_upgrade::upgrade_cm_v40_look(nal, source_primaries, l8_from_l2, &look)
 }
 
 /// `nativeMatcherCreate`: a matcher for the manifest, waiting for its first IRAP.
@@ -449,7 +508,8 @@ mod tests {
     };
     use super::*;
     use crate::api::{self, ShotNals, BAD_ARGUMENT, PANIC_HANDLE, UNKNOWN_HANDLE};
-    use dovi_rpu_builder::{static_84_params, HlgComposer, ShotTrims, L1};
+    use dolby_vision::rpu::extension_metadata::blocks::ExtMetadataBlock;
+    use dovi_rpu_builder::{static_84_params, HlgComposer, L3Offsets, ShotTrims, L1};
     use serde_json::{json, Value};
 
     const MANIFEST: i32 = 8;
@@ -947,5 +1007,199 @@ mod tests {
             class: QualityClass::Approximate,
         };
         assert_eq!(verdict_fields(&approximate), [0, 7, 8, 9, 0, 41, 1, 0, -1]);
+    }
+
+    // DV8.5: the look of a manifest's shot for a delivered CM v2.9 RPU.
+
+    /// [`fixture::manifest_81_look`] with each shot's L1 `[min, avg, max]` and the signed L3 average
+    /// of its look, through the strict parser. The look's L3 minimum and maximum are far from 0.
+    fn lift_manifest(shots: [([u16; 3], i16); 2]) -> PlaybackManifest {
+        let mut manifest = fixture::manifest_81_look();
+        let look = manifest.look.as_mut().unwrap();
+        for (index, ([min, avg, max], l3_avg)) in shots.into_iter().enumerate() {
+            manifest.shots[index].l1 = L1::new(min, avg, max);
+            look.shots[index].l3 = Some(L3Offsets::from_signed(633, l3_avg, -1300).unwrap());
+        }
+        let json = serde_json::to_string(&manifest.to_json().unwrap()).unwrap();
+        PlaybackManifest::parse(&json).unwrap()
+    }
+
+    /// CM v2.9 8.1 RPUs as a Dolby Vision track delivers them, both variants of each `l1`.
+    fn delivered(handles: &Handles, cm: i32, l1s: &[[u16; 3]]) -> Vec<Vec<u8>> {
+        let params = api::params(81, 0, cm, cm, None, None, Some(&[0, 0, 276, 276])).unwrap();
+        let builder = api::create(handles, &params).unwrap();
+        let nals = l1s
+            .iter()
+            .flat_map(|l1| {
+                let [min, avg, max] = l1.map(i32::from);
+                let nals = api::render_shot(handles, builder, min, avg, max).unwrap();
+                [nals.scene_refresh, nals.no_refresh]
+            })
+            .collect();
+        api::release(handles, builder).unwrap();
+        nals
+    }
+
+    /// `(min, max, avg)` offsets of the RPU's L3.
+    fn l3_of(nal: &[u8]) -> (u16, u16, u16) {
+        let rpu = dolby_vision::rpu::dovi_rpu::DoviRpu::parse_unspec62_nalu(nal).unwrap();
+        match rpu.vdr_dm_data.unwrap().get_block(3) {
+            Some(ExtMetadataBlock::Level3(l3)) => {
+                (l3.min_pq_offset, l3.max_pq_offset, l3.avg_pq_offset)
+            }
+            other => panic!("no L3: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_shots_lift_is_the_looks_average_target_minus_the_measured_mean() {
+        // (L1, the look's L3 average, the lift). mkvdovi writes the L3 average as its target
+        // minus the average the generator writes (the clamped L1: floor 819 under V29, at most
+        // max - 1). The targets come from mkvdovi's own table (hdr-analyze
+        // mkvdovi/src/look/tests.rs, avg_target) and from the hdr10_81_look fixture's first shot.
+        let cases: [([u16; 3], i16, u16); 8] = [
+            // Below 819, where the generator writes 819.
+            ([0, 0, 3000], -224, 595),   // target 595
+            ([5, 450, 3000], 5, 374),    // target 824
+            ([645, 709, 781], 138, 248), // target 957; the maximum clamps up to 2081
+            // Between 819 and 1214.
+            ([5, 1050, 3000], 80, 80), // target 1130
+            ([5, 1213, 3000], 1, 1),   // target 1214
+            // From 1214 up the target is m itself: no lift.
+            ([5, 1214, 3000], 0, 0),
+            ([5, 2000, 3000], 0, 0),
+            // m at its maximum: the generator writes max - 1, the target is 4095.
+            ([5, 4095, 4095], 1, 0),
+        ];
+        for pair in cases.chunks(2) {
+            let manifest = lift_manifest([(pair[0].0, pair[0].1), (pair[1].0, pair[1].1)]);
+            for (shot, (l1, _, lift)) in pair.iter().enumerate() {
+                let look = shot_look(&manifest, shot).unwrap();
+                assert_eq!(look.lift, Some(*lift), "L1 {l1:?}");
+                let trims = &manifest.look.as_ref().unwrap().shots[shot];
+                assert_eq!((look.l8, look.l2), (&trims.l8[..], &trims.l2[..]));
+            }
+        }
+    }
+
+    #[test]
+    fn the_lift_is_never_negative_and_needs_the_looks_l3() {
+        // A look whose L3 average sits below the written average gives no lift, not a negative one.
+        let manifest = lift_manifest([([5, 2000, 3000], -100), ([5, 1500, 3000], -1500)]);
+        for shot in 0..2 {
+            assert_eq!(shot_look(&manifest, shot).unwrap().lift, Some(0));
+        }
+        // The test manifest's look: L1 averages 1000 and 1500, L3 averages +150 and -20.
+        let manifest = fixture::manifest_81_look();
+        let lifts: Vec<_> = (0..2)
+            .map(|shot| shot_look(&manifest, shot).unwrap().lift)
+            .collect();
+        assert_eq!(lifts, [Some(150), Some(0)]);
+        assert!(shot_look(&manifest, 2).is_none());
+
+        // No look: nothing; a look without L3: its L8 and L2, no lift.
+        let plain = fixture::manifest_81();
+        let none = shot_look(&plain, 1).unwrap();
+        assert_eq!((none.lift, none.l8.len(), none.l2.len()), (None, 0, 0));
+        assert!(shot_look(&plain, 2).is_none());
+        let mut no_l3 = fixture::manifest_81_look();
+        for trims in &mut no_l3.look.as_mut().unwrap().shots {
+            trims.l3 = None;
+        }
+        let no_l3 =
+            PlaybackManifest::parse(&serde_json::to_string(&no_l3.to_json().unwrap()).unwrap())
+                .unwrap();
+        let look = shot_look(&no_l3, 0).unwrap();
+        assert_eq!((look.lift, look.l8.len(), look.l2.len()), (None, 2, 1));
+    }
+
+    #[test]
+    fn a_manifests_shot_upgrades_a_delivered_rpu_with_its_look() {
+        let handles = Handles::new();
+        // Shot 0's lift is 150: an RPU with L1 average 2000 and maximum 2100 overshoots.
+        let nals = delivered(&handles, 29, &[SHOT_L1[0], SHOT_L1[1], [0, 2000, 2100]]);
+        let manifest = parse(&handles, &fixture::json_81_look()).unwrap();
+        let reference = fixture::manifest_81_look();
+        for (index, nal) in nals.iter().enumerate() {
+            for shot in 0..2 {
+                for l8_from_l2 in 0..=3 {
+                    let look = shot_look(&reference, shot).unwrap();
+                    let expected =
+                        cm_upgrade::upgrade_cm_v40_look(nal, -1, l8_from_l2, &look).unwrap();
+                    let upgraded =
+                        upgrade_cm_v40_look(&handles, manifest, shot as i32, nal, -1, l8_from_l2)
+                            .unwrap();
+                    assert_eq!(upgraded, expected, "RPU {index}, shot {shot}");
+                    let upgraded = upgraded.unwrap();
+                    let (min, max, avg) = l3_of(&upgraded.nal);
+                    assert_eq!((min, max), (2048, 2048), "the look's are -40 and -300");
+                    assert_eq!(avg, if shot == 0 { 2198 } else { 2048 });
+                    assert_eq!(upgraded.overshoot, shot == 0 && index >= 4, "RPU {index}");
+                }
+            }
+        }
+
+        // Without a look, every shot gives the plain upgrade's bytes.
+        let plain = parse(&handles, &fixture::json_81()).unwrap();
+        for nal in &nals {
+            for shot in 0..2 {
+                for (primaries, l8_from_l2) in [(-1, 0), (0, 1), (1, 2), (2, 3)] {
+                    let upgraded =
+                        upgrade_cm_v40_look(&handles, plain, shot, nal, primaries, l8_from_l2);
+                    let bytes = cm_upgrade::upgrade_cm_v40(nal, primaries, l8_from_l2).unwrap();
+                    let upgraded = upgraded.unwrap().unwrap();
+                    assert_eq!(Some(upgraded.nal), bytes);
+                    assert!(!upgraded.overshoot);
+                }
+            }
+        }
+
+        // CM v4.0 stays; an RPU that does not parse is code 23.
+        let cm_v40 = delivered(&handles, 40, &[SHOT_L1[0]]);
+        let kept = upgrade_cm_v40_look(&handles, manifest, 0, &cm_v40[0], -1, 3);
+        assert_eq!(kept.unwrap(), None);
+        let nal = &nals[0];
+        assert_eq!(
+            code(upgrade_cm_v40_look(
+                &handles,
+                manifest,
+                0,
+                &[0x7C, 0x01, 0x19],
+                -1,
+                0
+            )),
+            api::RPU_REWRITE
+        );
+        // Bad choices and a negative shot are code 20 before the handle is looked up, a shot
+        // past the last is code 20, and a handle that is not a manifest is code 21.
+        let unknown = 1 << 40;
+        for (shot, primaries, l8_from_l2) in [(-1, -1, 0), (0, 3, 0), (0, -1, 4)] {
+            assert_eq!(
+                code(upgrade_cm_v40_look(
+                    &handles, unknown, shot, nal, primaries, l8_from_l2
+                )),
+                BAD_ARGUMENT
+            );
+        }
+        assert_eq!(
+            code(upgrade_cm_v40_look(&handles, manifest, 2, nal, -1, 0)),
+            BAD_ARGUMENT
+        );
+        let builder = create_builder(&handles, manifest).unwrap();
+        let matcher = create_matcher(&handles, manifest).unwrap();
+        for handle in [unknown, builder, matcher] {
+            assert_eq!(
+                code(upgrade_cm_v40_look(&handles, handle, 0, nal, -1, 0)),
+                UNKNOWN_HANDLE
+            );
+        }
+        for handle in [builder, matcher, manifest, plain] {
+            api::release(&handles, handle).unwrap();
+        }
+        assert_eq!(
+            code(upgrade_cm_v40_look(&handles, manifest, 0, nal, -1, 0)),
+            UNKNOWN_HANDLE
+        );
+        assert_eq!(handles.len(), 0);
     }
 }
