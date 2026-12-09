@@ -168,6 +168,9 @@ its L1 maximum. A manifest without a look writes `nativeUpgradeCmV40`'s
 bytes. A negative shot, one past the manifest's last, or an unknown choice is code 20; a handle that is
 not a manifest is code 21.
 
+The player calls it from `DvCmV40Upgrade.kt` for each in-band RPU whose AU `DvCmV40Look.kt` matched to a
+manifest shot; every other RPU takes `nativeUpgradeCmV40`.
+
 ## Playback manifest (DV4.6)
 
 hdr-analyze `docs/PLAYBACK_MANIFEST.md` is the contract; the crate's parser and `AuMatcher` do the work.
