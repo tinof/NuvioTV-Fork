@@ -10,7 +10,7 @@ use jni::sys::{jint, jintArray, jlong, JNI_FALSE, JNI_TRUE};
 use jni::{InitArgsBuilder, JNIEnv, JNIVersion, JavaVM};
 
 use crate::api::{self, BAD_ARGUMENT, OK, RPU_REWRITE, UNKNOWN_HANDLE};
-use crate::cm_upgrade::{self, DEFAULT_PRIMARIES, L8_SATURATION};
+use crate::cm_upgrade::{self, DEFAULT_PRIMARIES, FLAG_OVERSHOOT, L8_SATURATION};
 use crate::ffi::{
     Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeCreate as native_create,
     Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeCreateStatic84 as native_create_static_84,
@@ -32,6 +32,7 @@ use crate::ffi::{
     Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeSourceRange81 as native_source_range_81,
     Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeStatic84L1 as native_static_84_l1,
     Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeUpgradeCmV40 as native_upgrade_cm_v40,
+    Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeUpgradeCmV40Look as native_upgrade_cm_v40_look,
     Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeVersion as native_version,
 };
 use crate::fixture_tests::{fixture, json, payloads, push_record, shots};
@@ -39,7 +40,7 @@ use crate::manifest::fixture::{
     self as manifest_fixture, data, expected_verdicts, look_trims, CODEC_PRIVATE, HEAD, HEIGHT,
     KEY, LOOK_NAME, PTS, SHOT_L1, SIZE, TAIL, TIME_BASE, WIDTH,
 };
-use crate::manifest::VERDICT_LEN;
+use crate::manifest::{self, VERDICT_LEN};
 
 /// One JVM per process (JNI_CreateJavaVM works once); every test thread attaches to it.
 fn vm() -> &'static JavaVM {
@@ -1003,5 +1004,157 @@ fn a_cm_v29_rpu_gains_cm_v40_through_jni() {
         );
         assert_no_exception(env, "nativeUpgradeCmV40");
         assert!(!raw.is_null());
+    });
+}
+
+/// nativeUpgradeCmV40Look (DV8.5) on `length` bytes from `offset` of `array`, with shot `shot` of
+/// `manifest`: `Ok(Some((nal, flags)))`, `Ok(None)` when it returns null with `out` `[0, 0]`, or
+/// `Err(out[0])`.
+fn upgrade_cm_v40_look(
+    env: &mut JNIEnv<'_>,
+    array: Option<&[u8]>,
+    [offset, length]: [jint; 2],
+    [source_primaries, l8_from_l2]: [jint; 2],
+    (manifest, shot): (jlong, jint),
+) -> Result<Option<(Vec<u8>, jint)>, jint> {
+    let nal = bytes(env, array);
+    let out = ints(env, &[-1, -1]);
+    let (call_env, class) = args(env);
+    let out_arg = same(env, &out);
+    let raw = native_upgrade_cm_v40_look(
+        call_env,
+        class,
+        nal,
+        offset,
+        length,
+        source_primaries,
+        l8_from_l2,
+        manifest,
+        shot,
+        out_arg,
+    );
+    assert_no_exception(env, "nativeUpgradeCmV40Look");
+    let [code, flags] = read_ints(env, &out)[..] else {
+        panic!("out keeps its two values");
+    };
+    if raw.is_null() {
+        assert_eq!(flags, 0, "no flags without an RPU");
+        return if code == OK { Ok(None) } else { Err(code) };
+    }
+    assert_eq!(code, OK, "out[0] beside an array");
+    // SAFETY: a local reference to the byte[] the export just returned.
+    let upgraded = unsafe { JByteArray::from_raw(raw) };
+    Ok(Some((env.convert_byte_array(upgraded).unwrap(), flags)))
+}
+
+#[test]
+fn a_cm_v29_rpu_gains_a_manifest_shots_look_through_jni() {
+    with_env(|env| {
+        let cm_v29 = create(env, [81, 0, 29, 29], None, None, Some(&[0, 0, 276, 276]));
+        let cm_v40 = create(env, [81, 0, 40, 40], None, None, Some(&[0, 0, 276, 276]));
+        let [nal, _] = render_shot(env, cm_v29, [7, 1200, 3079]).unwrap();
+        // L1 average 2000 and maximum 2100: shot 0's lift of 150 passes the maximum.
+        let [high, _] = render_shot(env, cm_v29, [0, 2000, 2100]).unwrap();
+        let [kept, _] = render_shot(env, cm_v40, [7, 1200, 3079]).unwrap();
+        let look = manifest_parse(env, Some(&manifest_fixture::json_81_look()));
+        let plain = manifest_parse(env, Some(&manifest_fixture::json_81()));
+        assert!(look > 0 && plain > 0, "{look} {plain}");
+
+        // The NAL inside a larger array, as the sample buffer holds it.
+        let reference = manifest_fixture::manifest_81_look();
+        let buffer = [&[0xAA; 3][..], &nal, &[0xBB; 2]].concat();
+        let range = [3, nal.len() as jint];
+        for shot in 0..2 {
+            for choices in [[DEFAULT_PRIMARIES, 0], [2, L8_SATURATION]] {
+                let shot_look = manifest::shot_look(&reference, shot).unwrap();
+                let expected =
+                    cm_upgrade::upgrade_cm_v40_look(&nal, choices[0], choices[1], &shot_look)
+                        .unwrap()
+                        .unwrap();
+                assert_eq!(
+                    upgrade_cm_v40_look(env, Some(&buffer), range, choices, (look, shot as jint)),
+                    Ok(Some((expected.nal, 0))),
+                    "shot {shot}"
+                );
+            }
+        }
+        let whole = |nal: &[u8]| [0, nal.len() as jint];
+        let choices = [DEFAULT_PRIMARIES, 0];
+        let mut flags = |shot| {
+            upgrade_cm_v40_look(env, Some(&high), whole(&high), choices, (look, shot))
+                .unwrap()
+                .unwrap()
+                .1
+        };
+        assert_eq!(flags(0), FLAG_OVERSHOOT);
+        assert_eq!(flags(1), 0, "no lift in shot 1");
+
+        // A manifest without a look writes nativeUpgradeCmV40's bytes.
+        let bare = upgrade_cm_v40(env, Some(&buffer), range, choices).unwrap();
+        assert_eq!(
+            upgrade_cm_v40_look(env, Some(&buffer), range, choices, (plain, 1)),
+            Ok(bare.map(|nal| (nal, 0)))
+        );
+
+        // An RPU with CM v4.0 stays: null, and out says it is no failure.
+        assert_eq!(
+            upgrade_cm_v40_look(env, Some(&kept), whole(&kept), choices, (look, 0)),
+            Ok(None)
+        );
+
+        // Not an RPU, unknown choices, a range outside the array, no array, a negative shot and
+        // one past the last are refused; a builder and a released manifest are no manifest.
+        let shot0 = (look, 0);
+        assert_eq!(
+            upgrade_cm_v40_look(env, Some(&buffer), [0, 3], choices, shot0),
+            Err(RPU_REWRITE)
+        );
+        for (array, range, choices, target) in [
+            (Some(&buffer[..]), range, [3, 0], shot0),
+            (Some(&buffer[..]), range, [DEFAULT_PRIMARIES, 4], shot0),
+            (Some(&buffer[..]), [3, buffer.len() as jint], choices, shot0),
+            (None, [0, 0], choices, shot0),
+            (Some(&buffer[..]), range, choices, (look, -1)),
+            (Some(&buffer[..]), range, choices, (look, 2)),
+        ] {
+            assert_eq!(
+                upgrade_cm_v40_look(env, array, range, choices, target),
+                Err(BAD_ARGUMENT),
+                "{range:?} {choices:?} {target:?}"
+            );
+        }
+        let (call_env, class) = args(env);
+        let builder = native_manifest_create_builder(call_env, class, look);
+        assert!(builder > 0, "{builder}");
+        assert_eq!(
+            upgrade_cm_v40_look(env, Some(&buffer), range, choices, (builder, 0)),
+            Err(UNKNOWN_HANDLE)
+        );
+
+        // Without an out array the array still comes back, and no exception is left.
+        let array = bytes(env, Some(&nal));
+        let (call_env, class) = args(env);
+        let raw = native_upgrade_cm_v40_look(
+            call_env,
+            class,
+            array,
+            0,
+            nal.len() as jint,
+            DEFAULT_PRIMARIES,
+            0,
+            look,
+            0,
+            null_ints(),
+        );
+        assert_no_exception(env, "nativeUpgradeCmV40Look");
+        assert!(!raw.is_null());
+
+        for handle in [builder, look, plain, cm_v29, cm_v40] {
+            assert_eq!(release(env, handle), OK);
+        }
+        assert_eq!(
+            upgrade_cm_v40_look(env, Some(&buffer), range, choices, shot0),
+            Err(UNKNOWN_HANDLE)
+        );
     });
 }
