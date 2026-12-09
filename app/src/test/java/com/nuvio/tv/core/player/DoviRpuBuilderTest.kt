@@ -217,6 +217,10 @@ class DoviRpuBuilderTest {
         assertEquals(unavailable, DoviRpuBuilder.createManifestBuilder(manifest))
         assertEquals(unavailable, DoviRpuBuilder.renderManifestShot(Handle(3), 0, L1(0, 1283, 3079)))
         assertEquals(unavailable, DoviRpuBuilder.manifestLookName(manifest))
+        assertEquals(
+            unavailable,
+            DoviRpuBuilder.upgradeCmV40Look(ByteArray(4), 0, 4, DoviRpuBuilder.PRIMARIES_SAFE_DEFAULT, 0, manifest, 0)
+        )
         assertEquals(unavailable, DoviRpuBuilder.createMatcher(manifest))
         assertEquals(unavailable, DoviRpuBuilder.matchAu(matcher, 0, ByteArray(4), 0, 4, laced = false))
         assertEquals(Code.UNAVAILABLE, DoviRpuBuilder.resetMatcher(matcher))
@@ -240,6 +244,15 @@ class DoviRpuBuilderTest {
         // DV4.14: a negative shot or an L1 that does not fit, before the library is asked.
         assertEquals(badArgument, DoviRpuBuilder.renderManifestShot(Handle(3), -1, L1(0, 1283, 3079)))
         assertEquals(badArgument, DoviRpuBuilder.renderManifestShot(Handle(3), 0, L1(0, 65_536, 3079)))
+        // DV8.5: a negative shot or a range outside the NAL, before the library is asked.
+        val nal = ByteArray(10)
+        for ((offset, length, shot) in listOf(Triple(0, 10, -1), Triple(-1, 2, 0), Triple(9, 2, 0), Triple(0, -1, 0))) {
+            assertEquals(
+                "$offset+$length shot $shot",
+                badArgument,
+                DoviRpuBuilder.upgradeCmV40Look(nal, offset, length, DoviRpuBuilder.PRIMARIES_SAFE_DEFAULT, 0, manifest, shot)
+            )
+        }
         val matcher = MatcherHandle(2)
         val data = ByteArray(10)
         for ((offset, length) in listOf(-1 to 2, 0 to -1, 9 to 2, 11 to 0, Int.MAX_VALUE to Int.MAX_VALUE)) {
@@ -293,6 +306,24 @@ class DoviRpuBuilderTest {
         for (fields in malformed) {
             assertNull(fields.joinToString(), DoviRpuBuilder.auVerdictOf(fields))
         }
+    }
+
+    @Test
+    fun `an upgrade with a look unpacks the code and the overshoot flag`() {
+        val nal = byteArrayOf(0x7C, 0x01, 5)
+        fun ok(out: IntArray) = (DoviRpuBuilder.upgradedRpuOf(nal, out) as Outcome.Ok).value!!
+        val overshoot = ok(intArrayOf(0, DoviRpuBuilder.UPGRADE_FLAG_OVERSHOOT))
+        assertTrue(overshoot.overshoot)
+        assertTrue("the library's array is handed on", overshoot.nal === nal)
+        assertFalse(ok(intArrayOf(0, 0)).overshoot)
+        // Flags the library does not set are no overshoot.
+        assertFalse(ok(intArrayOf(0, 2)).overshoot)
+        assertEquals(1, DoviRpuBuilder.UPGRADE_FLAG_OVERSHOOT)
+        // Null: kept with code 0, else the failure; the initial UNKNOWN when the library set nothing.
+        assertEquals(Outcome.Ok(null), DoviRpuBuilder.upgradedRpuOf(null, intArrayOf(0, 0)))
+        assertEquals(Outcome.Failed(Code.RPU_REWRITE), DoviRpuBuilder.upgradedRpuOf(null, intArrayOf(23, 0)))
+        assertEquals(Outcome.Failed(Code.UNKNOWN_HANDLE), DoviRpuBuilder.upgradedRpuOf(null, intArrayOf(21, 0)))
+        assertEquals(Outcome.Failed(Code.UNKNOWN), DoviRpuBuilder.upgradedRpuOf(null, intArrayOf(Code.UNKNOWN.value, 0)))
     }
 
     @Test
