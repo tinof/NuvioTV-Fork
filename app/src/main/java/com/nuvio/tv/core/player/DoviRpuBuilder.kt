@@ -204,7 +204,7 @@ internal object DoviRpuBuilder {
 
     /**
      * An RPU [upgradeCmV40Look] upgraded: the new NAL, which the caller owns, and whether the RPU's L1
-     * average plus the look's lift passes its L1 maximum, which the player counts.
+     * average plus the look's lift passes its L1 maximum, which [DvCmV40Upgrade] counts (DV8.6).
      */
     class UpgradedRpu(val nal: ByteArray, val overshoot: Boolean)
 
