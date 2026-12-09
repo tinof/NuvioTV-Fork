@@ -37,9 +37,10 @@ lift    = clamp(written + (L3Offsets.avg_pq_offset[i] - 2048) - m, 0, 2047)   //
 L3.min_pq_offset = L3.max_pq_offset = 2048
 L3.avg_pq_offset = 2048 + lift          // no look L3, or no L1 block in the RPU: 2048 on all three
 base       = level8(l2_100, l8_from_l2), else a neutral index-1 block
-L8[1].power           = clamp(base.power + look_l8_100.power - 2048, 0, 4095)
-L8[1].saturation_gain = clamp(base.sat   + look_l8_100.sat   - 2048, 0, 4095)
-L8[1] other fields    = base; every other look L8 target (index 27) as carried
+for each of slope, offset, power, chroma_weight, saturation_gain, ms_weight:
+    L8[1].field = clamp(base.field + look_l8_100.field - 2048, 0, 4095)
+                                        // `auto` moves only power and saturation_gain
+L8[1] all neutral: not written; every other look L8 target (index 27) as carried
 stream L2 whose target_max_pq equals a look L2 target:
     saturation_gain = clamp(l2.sat + look_l2.sat - 2048, 0, 4095)
 ```
