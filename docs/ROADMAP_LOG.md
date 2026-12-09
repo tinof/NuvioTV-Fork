@@ -10,6 +10,20 @@ from the second. Line numbers are as of commit 8db45982c.
 From 2026-10-16, roadmap steps carry stable IDs (`<item>.<n>`, for example `R2.1`), and entries from then
 on name the step ID and the PR.
 
+## 2026-12-10: DV8.8 The player badges the Dolby Vision CM version (PR #125)
+
+- [DV8.8] The player shows the CM version the TV gets for a Dolby Vision picture (owner, 2026-12-09): a
+  gold badge after the DV badge, with the built-in badges and with an imported pack ("CM 2.9", "CM 4.0",
+  "CM 2.9 → 4.0", filled "CM 2.9 → 4.0 LOOK"), and the same at the end of the stats HUD's DV row. It
+  follows what the upgrade did, not its settings. The desk side is the add-on's H1.29 design. Gate:
+  `DvCmStatusTest`, `PlayerBadgeCmTest` and a report test each in `DvCmV40UpgradeTest` and `DvCmV40LookTest`.
+
+- **Why:** the owner could not tell from the player whether a title played its own CM v2.9, the CM v4.0 upgrade made on the box, or the manifest's look; only logcat said so.
+- **Change:** `DvCmV40Upgrade` tells the playback stats session once per extractor that an RPU became CM v4.0, and once that one took the look; `DvCmStatus` combines that with the source's CM version from the first RPU read before any rewrite. `PlayerMediaInfo` carries it while a Dolby Vision picture plays, `withCmBadge` puts a gold label badge after the DV badge (built-in or pack, else last), and the HUD's DV row ends with the same words.
+- **Evidence:** the full JVM suite 13,076 tests, 0 failures; `DvCmStatusTest` 2, `PlayerBadgeCmTest` 4, a new report test each in `DvCmV40UpgradeTest` and `DvCmV40LookTest`; CI on PR #125.
+- **Review:** CodeRabbit: LGTM. The Neon extra pass was skipped (small change; weekly pool kept for advice).
+- **Not checked:** the badge on the Shield's screen; it shows on the next APK.
+
 ## 2026-12-09: DV8.6 CM v2.9 titles take their manifest's look (PR #124)
 
 - [DV8.6][desk] A labelled Profile 8.1 or converted Profile 7 Matroska track fetches, checks and matches
