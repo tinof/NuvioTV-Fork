@@ -9,6 +9,7 @@ import com.nuvio.tv.core.player.DoviRpuBuilder.ManifestHandle
 import com.nuvio.tv.core.player.DoviRpuBuilder.MatcherHandle
 import com.nuvio.tv.core.player.DoviRpuBuilder.Outcome
 import com.nuvio.tv.core.player.DoviRpuBuilder.ShotRpu
+import com.nuvio.tv.core.player.DoviRpuBuilder.UpgradedRpu
 
 /**
  * A stand-in for libnuvio_rpu.so's manifest calls (ROADMAP DV4.6). Handles come from one counter,
@@ -26,6 +27,12 @@ internal class FakePlaybackManifestNative : PlaybackManifestNative {
     /** The manifest's look (DV4.14), or null: then [renderManifestShot] gives [renderShot]'s RPUs, as the library does. */
     var look: String? = null
     var lookResult: Code? = null
+    /** DV8.5: a failure both upgrade calls answer, or null. */
+    var upgradeResult: Code? = null
+    /** DV8.5: both upgrade calls answer `Ok(null)`, as for an RPU that carries CM v4.0 already. */
+    var keep = false
+    /** DV8.5: the overshoot [upgradeCmV40Look] reports for a manifest with a [look]. */
+    var overshoot = false
     val composers = mutableListOf<HlgComposer>()
     var composerResult = Code.OK
     var profile81Result = Code.OK
@@ -100,6 +107,40 @@ internal class FakePlaybackManifestNative : PlaybackManifestNative {
         return Outcome.Ok(if (look == null) rpuOf(l1) else lookRpuOf(shot, l1))
     }
 
+    /** [upgradedOf] the NAL; the call is recorded with its range and choices. */
+    override fun upgradeCmV40(
+        nal: ByteArray,
+        offset: Int,
+        length: Int,
+        sourcePrimaries: Int,
+        l8FromL2: Int
+    ): Outcome<ByteArray?> {
+        calls += "upgrade $offset+$length $sourcePrimaries $l8FromL2"
+        upgradeResult?.let { return Outcome.Failed(it) }
+        return Outcome.Ok(if (keep) null else upgradedOf(nal, offset, length))
+    }
+
+    /**
+     * With a [look], [upgradedOf] the NAL then 0x4C and the shot, with [overshoot]; without one, the bytes of
+     * [upgradeCmV40] and no overshoot, as the library does.
+     */
+    override fun upgradeCmV40Look(
+        manifest: ManifestHandle,
+        shot: Int,
+        nal: ByteArray,
+        offset: Int,
+        length: Int,
+        sourcePrimaries: Int,
+        l8FromL2: Int
+    ): Outcome<UpgradedRpu?> {
+        calls += "upgradeLook ${manifest.value} $shot $offset+$length $sourcePrimaries $l8FromL2"
+        upgradeResult?.let { return Outcome.Failed(it) }
+        if (keep) return Outcome.Ok(null)
+        val plain = upgradedOf(nal, offset, length)
+        val upgraded = if (look == null) UpgradedRpu(plain, false) else UpgradedRpu(plain + byteArrayOf(0x4C, shot.toByte()), overshoot)
+        return Outcome.Ok(upgraded)
+    }
+
     override fun lookName(manifest: ManifestHandle): Outcome<String?> {
         calls += "lookName ${manifest.value}"
         lookResult?.let { return Outcome.Failed(it) }
@@ -148,6 +189,10 @@ internal fun lookRpuOf(shot: Int, l1: L1): ShotRpu {
     fun bytes(refresh: Boolean) = plain.bytes(refresh) + byteArrayOf(0x4C, shot.toByte())
     return ShotRpu(bytes(true), bytes(false))
 }
+
+/** The RPU [FakePlaybackManifestNative.upgradeCmV40] gives for [length] bytes of [nal] from [offset]: those bytes, then 0x40. */
+internal fun upgradedOf(nal: ByteArray, offset: Int, length: Int): ByteArray =
+    nal.copyOfRange(offset, offset + length) + byteArrayOf(0x40)
 
 /** The NAL [ShotRpu.writeTo] writes, in its [refresh] variant. */
 internal fun ShotRpu.bytes(refresh: Boolean): ByteArray =

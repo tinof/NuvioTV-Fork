@@ -9,6 +9,7 @@ import com.nuvio.tv.core.player.DoviRpuBuilder.ManifestHandle
 import com.nuvio.tv.core.player.DoviRpuBuilder.MatcherHandle
 import com.nuvio.tv.core.player.DoviRpuBuilder.Outcome
 import com.nuvio.tv.core.player.DoviRpuBuilder.ShotRpu
+import com.nuvio.tv.core.player.DoviRpuBuilder.UpgradedRpu
 
 /**
  * The playback manifest calls of [DoviRpuBuilder] (ROADMAP DV4.6), behind an interface so that JVM
@@ -37,6 +38,16 @@ internal interface PlaybackManifestNative {
     fun renderShot(builder: Handle, l1: L1): Outcome<ShotRpu>
     fun renderManifestShot(builder: Handle, shot: Int, l1: L1): Outcome<ShotRpu>
     fun lookName(manifest: ManifestHandle): Outcome<String?>
+    fun upgradeCmV40(nal: ByteArray, offset: Int, length: Int, sourcePrimaries: Int, l8FromL2: Int): Outcome<ByteArray?>
+    fun upgradeCmV40Look(
+        manifest: ManifestHandle,
+        shot: Int,
+        nal: ByteArray,
+        offset: Int,
+        length: Int,
+        sourcePrimaries: Int,
+        l8FromL2: Int
+    ): Outcome<UpgradedRpu?>
     fun createMatcher(manifest: ManifestHandle): Outcome<MatcherHandle>
     fun next(matcher: MatcherHandle, pts: Long, data: ByteArray, offset: Int, length: Int, laced: Boolean): Outcome<AuVerdict>
     fun reset(matcher: MatcherHandle): Code
@@ -78,6 +89,19 @@ internal interface PlaybackManifestNative {
 
         override fun lookName(manifest: ManifestHandle) = DoviRpuBuilder.manifestLookName(manifest)
 
+        override fun upgradeCmV40(nal: ByteArray, offset: Int, length: Int, sourcePrimaries: Int, l8FromL2: Int) =
+            DoviRpuBuilder.upgradeCmV40(nal, offset, length, sourcePrimaries, l8FromL2)
+
+        override fun upgradeCmV40Look(
+            manifest: ManifestHandle,
+            shot: Int,
+            nal: ByteArray,
+            offset: Int,
+            length: Int,
+            sourcePrimaries: Int,
+            l8FromL2: Int
+        ) = DoviRpuBuilder.upgradeCmV40Look(nal, offset, length, sourcePrimaries, l8FromL2, manifest, shot)
+
         override fun createMatcher(manifest: ManifestHandle) = DoviRpuBuilder.createMatcher(manifest)
 
         override fun next(matcher: MatcherHandle, pts: Long, data: ByteArray, offset: Int, length: Int, laced: Boolean) =
@@ -104,6 +128,8 @@ internal interface PlaybackManifestNative {
  *   the rest of the playback, as it does for [AuVerdict.Rejected].
  * - [renderShot] writes the look the manifest carries (DV4.14) unless [applyLook] is false
  *   ([DvManifestLook.SWITCH] `off`); then, and for a manifest without a look, L1 only.
+ * - [upgradeCmV40] (DV8.5) puts a shot's look into an RPU a Dolby Vision track delivers, under the
+ *   same [applyLook]; without it the plain CM v4.0 upgrade.
  * - After [close] every call fails with [Code.UNKNOWN_HANDLE] and touches no native state.
  * - Every method is synchronized: the extractor's loading thread calls [next] and [reset], the
  *   player's thread may call [close].
@@ -191,6 +217,28 @@ internal class PlaybackManifestSession private constructor(
         is Outcome.Ok ->
             if (applyLook) native.renderManifestShot(builder.value, shot, l1) else native.renderShot(builder.value, l1)
         is Outcome.Failed -> builder
+    }
+
+    /**
+     * The RPU NAL in [nal] with the CM v4.0 extension and, with [applyLook], the look of the verdict's
+     * [shot] ([DoviRpuBuilder.upgradeCmV40Look], DV8.5). Without [applyLook] it is
+     * [DoviRpuBuilder.upgradeCmV40]'s upgrade, which never overshoots. `Ok(null)` when the RPU stays as it is.
+     */
+    @Synchronized
+    fun upgradeCmV40(
+        shot: Int,
+        nal: ByteArray,
+        offset: Int,
+        length: Int,
+        sourcePrimaries: Int,
+        l8FromL2: Int
+    ): Outcome<UpgradedRpu?> {
+        val manifest = manifest ?: return Outcome.Failed(Code.UNKNOWN_HANDLE)
+        if (applyLook) return native.upgradeCmV40Look(manifest, shot, nal, offset, length, sourcePrimaries, l8FromL2)
+        return when (val plain = native.upgradeCmV40(nal, offset, length, sourcePrimaries, l8FromL2)) {
+            is Outcome.Ok -> Outcome.Ok(plain.value?.let { UpgradedRpu(it, overshoot = false) })
+            is Outcome.Failed -> plain
+        }
     }
 
     /** The log's words for the manifest's look and whether this session writes it ([DvManifestLook.describe]). */

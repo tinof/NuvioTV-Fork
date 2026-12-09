@@ -11,6 +11,7 @@ import com.nuvio.tv.core.player.DoviRpuBuilder.Outcome
 import com.nuvio.tv.core.player.DoviRpuBuilder.QualityClass
 import com.nuvio.tv.core.player.DoviRpuBuilder.RejectReason
 import com.nuvio.tv.core.player.DoviRpuBuilder.ShotRpu
+import com.nuvio.tv.core.player.DoviRpuBuilder.UpgradedRpu
 import com.nuvio.tv.core.player.FetchedManifest
 import com.nuvio.tv.core.player.ManifestSourceIdentity
 import com.nuvio.tv.core.player.PlaybackManifestNative
@@ -98,6 +99,8 @@ internal object Hdr10ManifestFixture {
  *   other of a later one. The fixture's manifest has no look (DV4.14), so [renderManifestShot] gives the
  *   same, once the shot index is the one the fixture's verdicts give that L1.
  * - [reset] (a seek) only lifts the decode-order check; these tests do not seek.
+ * - [upgradeCmV40] and [upgradeCmV40Look] (DV8.5) fail as without the library: the clip is HDR10 and
+ *   delivers no RPU to upgrade.
  */
 internal class TraceManifestNative(private val rejectAt: Int = -1) : PlaybackManifestNative {
     private var next = 0L
@@ -193,6 +196,30 @@ internal class TraceManifestNative(private val rejectAt: Int = -1) : PlaybackMan
     override fun lookName(manifest: ManifestHandle): Outcome<String?> {
         calls += "lookName"
         return Outcome.Ok(null)
+    }
+
+    override fun upgradeCmV40(
+        nal: ByteArray,
+        offset: Int,
+        length: Int,
+        sourcePrimaries: Int,
+        l8FromL2: Int
+    ): Outcome<ByteArray?> {
+        calls += "upgrade"
+        return Outcome.Failed(Code.UNAVAILABLE)
+    }
+
+    override fun upgradeCmV40Look(
+        manifest: ManifestHandle,
+        shot: Int,
+        nal: ByteArray,
+        offset: Int,
+        length: Int,
+        sourcePrimaries: Int,
+        l8FromL2: Int
+    ): Outcome<UpgradedRpu?> {
+        calls += "upgradeLook $shot"
+        return Outcome.Failed(Code.UNAVAILABLE)
     }
 
     override fun createMatcher(manifest: ManifestHandle): Outcome<MatcherHandle> {
