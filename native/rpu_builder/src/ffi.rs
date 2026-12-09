@@ -2,7 +2,8 @@
 //! `@JvmStatic` on an object). Each one moves values between Java and `api.rs` inside
 //! [`guard`], so a panic returns code 99 instead of unwinding into the JVM. The playback
 //! manifest's exports (`nativeManifest*`, `nativeMatcher*`, DV4.6) call `manifest.rs`;
-//! `nativeRenderManifestShot` (DV4.14) writes a manifest's shot with its look.
+//! `nativeRenderManifestShot` (DV4.14) writes a manifest's shot with its look, and
+//! `nativeUpgradeCmV40Look` (DV8.5) puts that look into an RPU a Dolby Vision track delivers.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
@@ -567,6 +568,58 @@ pub extern "system" fn Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeUpgrad
     // Without a usable codeOut, Kotlin still sees the array or null.
     guard((), || {
         let _ = write_ints(&mut env, &code_out, &[code]);
+    });
+    array
+}
+
+/// `nativeUpgradeCmV40Look` (DV8.5): `nativeUpgradeCmV40` with the look of shot `shot` of the
+/// manifest under `manifest` (`manifest::upgrade_cm_v40_look`). `out` is an `int[2]`: the code, and
+/// the flags ([`cm_upgrade::FLAG_OVERSHOOT`]). Null with `out` `[0, 0]` when the RPU stays as it is,
+/// null with the code when the call failed.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeUpgradeCmV40Look<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    nal: JByteArray<'local>,
+    offset: jint,
+    length: jint,
+    source_primaries: jint,
+    l8_from_l2: jint,
+    manifest: jlong,
+    shot: jint,
+    out: JIntArray<'local>,
+) -> jbyteArray {
+    let result = guard(Err(PANIC), || {
+        (|| {
+            let bytes = read_region(&mut env, &nal, offset, length)?;
+            let upgraded = manifest::upgrade_cm_v40_look(
+                &HANDLES,
+                manifest,
+                shot,
+                &bytes,
+                source_primaries,
+                l8_from_l2,
+            )?;
+            match upgraded {
+                Some(upgraded) => {
+                    let array = env.byte_array_from_slice(&upgraded.nal);
+                    Ok((checked(&mut env, array)?.into_raw(), upgraded.flags()))
+                }
+                None => Ok((ptr::null_mut(), 0)),
+            }
+        })()
+        .map_err(|error: WrapperError| error.code())
+    });
+    let (array, values) = match result {
+        Ok((array, flags)) => (array, [OK, flags]),
+        Err(code) => (ptr::null_mut(), [code, 0]),
+    };
+    // Without a usable out, Kotlin still sees the array or null.
+    guard((), || {
+        let _ = write_ints(&mut env, &out, &values);
     });
     array
 }

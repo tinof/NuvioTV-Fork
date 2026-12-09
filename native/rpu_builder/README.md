@@ -25,7 +25,7 @@ The vendored `DV7/libdovi/*/lib/libdovi.a` is a Rust staticlib with its own copy
 staticlib in `libdovi_bridge.so` fails to link under fat LTO on the duplicate unmangled
 `rust_eh_personality`, and links without LTO only while both archives come from the same rustc
 (`DESIGN.md` 2.7). As its own `cdylib` the builder needs only `libc`, `libm` and `libdl`, exports only
-the 21 `Java_*` functions, and is loaded by its own `System.loadLibrary("nuvio_rpu")`. Without it
+the 22 `Java_*` functions, and is loaded by its own `System.loadLibrary("nuvio_rpu")`. Without it
 (armeabi-v7a, a build without cargo-ndk) `DoviRpuBuilder.isAvailable()` is false and playback stays
 native.
 
@@ -72,8 +72,8 @@ They start one JVM with `-Xcheck:jni` in the test process and call every `Java_*
 `JNIEnv` and Java arrays: static 8.4 (bt2100, canary) and an 8.1 case equal the fixtures through
 JNI, `nativeHdr10PlusL1` fills its out array, `nativeHdr10PlusFrame` gives one key per HDR10+ scene and
 `nativeSourceRange81` the fixtures' 7..3079, wrong-length and null arrays are code 20, a released
-handle is code 21, `nativeUpgradeCmV40` returns what `cm_upgrade.rs` returns for a NAL inside a larger
-array, the manifest exports parse, check, match and reset the test manifest with AU bytes
+handle is code 21, `nativeUpgradeCmV40` and `nativeUpgradeCmV40Look` return what `cm_upgrade.rs` returns
+for a NAL inside a larger array, the manifest exports parse, check, match and reset the test manifest with AU bytes
 inside a larger array, `nativeRenderManifestShot` writes each shot's trims (and without a look what
 `nativeRenderShot` writes), and no call leaves a Java exception pending. jni finds `libjvm` through
 `JAVA_HOME` (without it, macOS's default `/usr/libexec/java_home`, or the `java` on `PATH` on Linux)
@@ -102,9 +102,9 @@ Every call returns one of these (Kotlin: `DoviRpuBuilder.Code`). A code is never
 | 7 | `RPU` | the `dolby_vision` crate failed after the checks passed (internal) |
 | 8 | `MANIFEST` | the playback manifest does not parse, or its source, track, composer or profile differs |
 | 20 | `BAD_ARGUMENT` | a null or wrong-length array, an unknown enum value, a value that does not fit its field (negative, or above 65535 for a 16-bit field), a shot the manifest does not have |
-| 21 | `UNKNOWN_HANDLE` | a handle never created or already released, or of another kind (`nativeRenderManifestShot` takes a manifest's builder only) |
+| 21 | `UNKNOWN_HANDLE` | a handle never created or already released, or of another kind (`nativeRenderManifestShot` takes a manifest's builder only, `nativeUpgradeCmV40Look` a manifest only) |
 | 22 | `JNI_FAILURE` | a Java array could not be allocated or accessed (the pending exception is cleared) |
-| 23 | `RPU_REWRITE` | an RPU the stream delivered does not parse, or cannot be written again (`nativeUpgradeCmV40`) |
+| 23 | `RPU_REWRITE` | an RPU the stream delivered does not parse, or cannot be written again (`nativeUpgradeCmV40`, `nativeUpgradeCmV40Look`) |
 | 99 | `PANIC` | a panic, caught at the JNI boundary |
 | - | `UNAVAILABLE` | Kotlin only: the library is not loaded, or the call threw |
 | - | `UNKNOWN` | Kotlin only: a number the library should not return |
@@ -113,6 +113,7 @@ Every call returns one of these (Kotlin: `DoviRpuBuilder.Code`). A code is never
 `nativeManifestCreateBuilder` and `nativeMatcherCreate` return a handle > 0 or the negated code;
 `nativeRenderShot` and `nativeRenderManifestShot` return null and set `codeOut[0]`. `nativeUpgradeCmV40`
 returns the new NAL, or null with `codeOut[0]` 0 when the RPU stays as it is, or null with the code;
+`nativeUpgradeCmV40Look` does the same with `out[0]` and sets `out[1]` to its flags;
 `nativeManifestLookName` returns the name, or null with `codeOut[0]` 0 for no look, or null with the code.
 
 `nativeHdr10PlusFrame` (DV3.1) fills `[min, avg, max, k0, k1, k2, k3]`: the L1 of `nativeHdr10PlusL1` and
@@ -143,6 +144,29 @@ A CM v2.9 stream holds nothing to fill L3 (the colorist's offsets to L1) from. O
 with its own CM v4.0 release (2026-12-06, 1103 frames, 4 shots), the saturation pair was equal in L2 and
 L8 in every shot and slope, offset and power were not, so the app copies only the first by default.
 The Kotlin side is `DvCmV40Upgrade.kt`; it covers Matroska only.
+
+### With a manifest's look (DV8.5)
+
+`nativeUpgradeCmV40Look(nal, offset, length, sourcePrimaries, l8FromL2, manifest, shot, out)` is
+`nativeUpgradeCmV40` plus the look of shot `shot` of a parsed playback manifest (the manifest handle,
+not its builder), the shot index of the matcher's verdict. The manifest is the ordinary `--look`
+manifest of the title's HDR10 base layer. The owner's rule (2026-12-09, `docs/dv-conversion/CM29_LOOK_PLAN.md`):
+
+- L1 stays as the stream delivered it. L3 adds only the look's mid-tone lift to its average; minimum
+  and maximum stay neutral. The lift is derived from version 1 as it is: the generator's written
+  average of the shot's measured L1 (`L1::clamped`), plus the look's L3 average, minus the measured
+  mean `shots.avg`, clamped to 0..2047. That is mkvdovi's average target minus the mean, the same for
+  every RPU of the shot. A look without L3, or an RPU without L1, keeps L3 neutral.
+- The 100-nit L8 is the `l8FromL2` copy (or a neutral L8) plus the look's six deltas from 2048 at
+  target display 1, each clamped to 0..4095; an all-neutral result is not written. The look's other
+  L8 targets go in as it carries them.
+- A stream L2 whose target the look also trims gets the look's saturation delta. No L2 is added, and
+  the L8 copy reads the L2 as delivered.
+
+`out` is an `int[2]`: the code, and the flags. Flag 1 means the RPU's L1 average plus the lift passes
+its L1 maximum. A manifest without a look writes `nativeUpgradeCmV40`'s
+bytes. A negative shot, one past the manifest's last, or an unknown choice is code 20; a handle that is
+not a manifest is code 21.
 
 ## Playback manifest (DV4.6)
 
