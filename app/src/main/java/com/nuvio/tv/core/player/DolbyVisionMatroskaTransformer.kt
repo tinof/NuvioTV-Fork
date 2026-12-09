@@ -59,6 +59,11 @@ internal fun defaultRpuSource(
  * as read, or just converted from Profile 7) gains the CM v4.0 extension when it has only
  * CM v2.9 metadata. Unconverted Profile 7 and stripped RPUs are not touched, and neither is
  * a BlockAdditional RPU kept as read, which no path appends to its sample.
+ *
+ * DV8.6: with [cmV40Look] too, a Profile 8.1 track and a Profile 7 track that converts to 8.1
+ * look up the file's playback manifest ([onDolbyVisionTrackIdentity]). Each AU of such a track goes
+ * to the manifest's matcher before anything in it changes, and the in-band RPUs of an AU with a shot
+ * take that shot's look. A BlockAdditional RPU converted from Profile 7 gets the plain upgrade.
  */
 @UnstableApi
 internal class DolbyVisionMatroskaTransformer(
@@ -81,6 +86,8 @@ internal class DolbyVisionMatroskaTransformer(
     shotList: ShotListManifests.Pending? = null,
     private val rpuSource: DvRpuSource = defaultRpuSource(hdr10PlusEnabled, seiStaticEnabled, shotList = shotList),
     private val refreshEveryStart: Boolean = DebugSwitches.flag(REFRESH_EVERY_START_SWITCH) == true,
+    // DV8.6: the look of the file's playback manifest for the RPUs of Dolby Vision tracks; only with cmV40Upgrade.
+    private val cmV40Look: DvCmV40Look? = null,
 ) : MatroskaExtractor.DolbyVisionSampleTransformer {
 
     private var lastTransformedLength = 0
@@ -325,11 +332,55 @@ internal class DolbyVisionMatroskaTransformer(
 
     override fun onDolbyVisionTrack(trackId: Int) {
         cmV40Upgrade?.selectTrack(trackId)
+        cmV40Look?.selectTrack(trackId)
+    }
+
+    override fun onDolbyVisionTrackIdentity(trackId: Int, dolbyVisionConfigBytes: ByteArray, identity: DvTrackIdentity?) {
+        val look = cmV40Look ?: return
+        val upgrade = cmV40Upgrade ?: return
+        if (stripRpuOnly) return
+        val kind = lookTrackKind(dolbyVisionConfigBytes) ?: return
+        if (look.onTrack(trackId, identity, kind)) upgrade.onLookOpened()
+    }
+
+    /**
+     * DV8.6: the track's name in the log when its in-band RPUs reach the upgrade as 8.1 RPUs, which a
+     * manifest of its HDR10 base layer may give a look: Profile 8 with an HDR10 base layer
+     * (compatibility id 1), and Profile 7 that converts. Null for every other track: Profile 5, 8.2, 8.4
+     * and unconverted Profile 7.
+     */
+    private fun lookTrackKind(dolbyVisionConfigBytes: ByteArray): String? =
+        when (resolveProfile(null, dolbyVisionConfigBytes)) {
+            8 -> "Profile 8.1".takeIf { DolbyVisionBaseLayerColor.compatibilityId(dolbyVisionConfigBytes) == 1 }
+            7 -> "Profile 7".takeIf { config.shouldConvert(7) }
+            else -> null
+        }
+
+    // DV8.6: the raw ticks and lace count of the AU the next transformHevcSample carries, and its shot.
+    private var auTicks = 0L
+    private var auLaceCount = 1
+    private var auTicksKnown = false
+    private var auShot: DvCmV40Look.Shot? = null
+
+    override fun onSampleTicks(ticks: Long, laceCount: Int) {
+        auTicks = ticks
+        auLaceCount = laceCount
+        auTicksKnown = true
+    }
+
+    /** The AU's shot in its track's manifest; an AU without its ticks is not matched. */
+    private fun lookShot(sample: ByteArray, sampleLength: Int): DvCmV40Look.Shot? {
+        val look = cmV40Look ?: return null
+        if (!auTicksKnown) return null
+        auTicksKnown = false
+        return look.onAccessUnit(sample, sampleLength, auTicks, auLaceCount)
     }
 
     override fun onRelease() {
         for (injector in convertedTracks.values) injector.release()
         convertedTracks.clear()
+        auShot = null
+        cmV40Look?.release()
         cmV40Upgrade?.onRelease()
     }
 
@@ -361,6 +412,9 @@ internal class DolbyVisionMatroskaTransformer(
 
     override fun onReset() {
         for (injector in convertedTracks.values) injector.onReset()
+        auShot = null
+        auTicksKnown = false
+        cmV40Look?.onReset()
     }
 
     override fun shouldTransform(codecs: String?, dolbyVisionConfigBytes: ByteArray?): Boolean {
@@ -450,6 +504,8 @@ internal class DolbyVisionMatroskaTransformer(
         probeRpuMetadata(sample, sampleLength, nalUnitLengthFieldLength)
         sampleLiveDm(sample, sampleLength, nalUnitLengthFieldLength)
         cmV40Upgrade?.onAccessUnit(sample, sampleLength, nalUnitLengthFieldLength)
+        // DV8.6: the AU as stored, before the EL strip, gives the shot its in-band RPUs take.
+        auShot = lookShot(sample, sampleLength)
 
         if (stripRpuOnly) {
             if (profile == 5) {
@@ -643,7 +699,10 @@ internal class DolbyVisionMatroskaTransformer(
         return null
     }
 
-    /** The converted 8.1 RPU in the first [outLen] bytes of [DoviBridge.rpuOutBuffer], with CM v4.0 when that is on. */
+    /**
+     * The converted 8.1 RPU in the first [outLen] bytes of [DoviBridge.rpuOutBuffer], with CM v4.0 when that is on.
+     * Only the BlockAdditional RPU comes here, before its AU is read, so it takes no shot's look (DV8.6).
+     */
     private fun convertedRpu(outLen: Int): ByteArray =
         cmV40Upgrade?.upgrade(DoviBridge.rpuOutBuffer, 0, outLen) ?: DoviBridge.rpuOutBuffer.copyOfRange(0, outLen)
 
@@ -666,9 +725,9 @@ internal class DolbyVisionMatroskaTransformer(
             }
         }
         val upgraded = if (data == null) {
-            cmV40Upgrade?.upgrade(sample, offset, nalSize)
+            cmV40Upgrade?.upgrade(sample, offset, nalSize, auShot)
         } else {
-            cmV40Upgrade?.upgrade(data, 0, length)
+            cmV40Upgrade?.upgrade(data, 0, length, auShot)
         }
         if (upgraded != null) {
             data = upgraded
@@ -776,7 +835,7 @@ internal class DolbyVisionMatroskaTransformer(
                     if (outLen > 0) {
                         changed = true
                         consecutiveRpuFailures = 0
-                        val upgraded = cmV40Upgrade?.upgrade(DoviBridge.rpuOutBuffer, 0, outLen)
+                        val upgraded = cmV40Upgrade?.upgrade(DoviBridge.rpuOutBuffer, 0, outLen, auShot)
                         if (upgraded != null) {
                             if (!writeLengthField(out, upgraded.size, nalUnitLengthFieldLength)) return false
                             out.write(upgraded, 0, upgraded.size)
