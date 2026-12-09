@@ -5,10 +5,12 @@
 //! (`MatroskaRpuInjectionTest`) replays without the library; `NUVIO_WRITE_FIXTURES=1` rewrites it.
 //!
 //! DV4.14: `dv_manifest/hdr10_81_look/` is the same clip's manifest with `--look auto`, and every AU
-//! gets `mkvdovi --look auto`'s RPU through `nativeRenderManifestShot`.
+//! gets `mkvdovi --look auto`'s RPU through `nativeRenderManifestShot`. DV8.5: its shots give a
+//! delivered CM v2.9 RPU the lift mkvdovi's look aims at.
 
 use std::path::PathBuf;
 
+use dolby_vision::rpu::extension_metadata::blocks::ExtMetadataBlock;
 use serde_json::Value;
 
 use crate::api::{self, Handles};
@@ -251,6 +253,63 @@ fn look_manifest_fixture_every_au_gets_mkvdovis_look_rpu() {
         api::release(&handles, handle).unwrap();
     }
     assert_eq!(handles.len(), 0);
+}
+
+/// DV8.5: mkvdovi's `--look auto` manifest gives a delivered CM v2.9 RPU the lift its first shot
+/// needs: the written 819 plus the look's L3 average 138 minus the measured 709 is 248, which is
+/// mkvdovi's average target 957 minus 709. The second shot (mean 3046) gets none.
+#[test]
+fn look_manifest_fixture_lifts_a_cm_v29_rpu_by_its_shot() {
+    let text = read_of(LOOK, "dvmanifest.json");
+    let json: Value = serde_json::from_slice(&text).unwrap();
+    assert_eq!(json["shots"]["avg"], serde_json::json!([709, 3046]));
+    assert_eq!(
+        json["look"]["shots"]["l3"]["avg"],
+        serde_json::json!([138, 0])
+    );
+    let parsed =
+        dovi_rpu_builder::manifest::PlaybackManifest::parse(std::str::from_utf8(&text).unwrap())
+            .unwrap();
+    let lifts: Vec<_> = (0..2)
+        .map(|shot| manifest::shot_look(&parsed, shot).unwrap().lift)
+        .collect();
+    assert_eq!(lifts, [Some(248), Some(0)]);
+
+    let handles = Handles::new();
+    let handle = manifest::parse(&handles, &text).unwrap();
+    let params = api::params(81, 0, 29, 29, None, None, None).unwrap();
+    let builder = api::create(&handles, &params).unwrap();
+    let nal = api::render_shot(&handles, builder, 0, 900, 2800)
+        .unwrap()
+        .scene_refresh;
+    for (shot, avg_offset) in [(0, 2048 + 248), (1, 2048)] {
+        let upgraded = manifest::upgrade_cm_v40_look(&handles, handle, shot, &nal, -1, 1)
+            .unwrap()
+            .unwrap();
+        assert!(!upgraded.overshoot);
+        let rpu = dolby_vision::rpu::dovi_rpu::DoviRpu::parse_unspec62_nalu(&upgraded.nal).unwrap();
+        let dm = rpu.vdr_dm_data.unwrap();
+        let mut l3 = None;
+        let mut l8 = Vec::new();
+        for block in dm.level_blocks_iter(3).chain(dm.level_blocks_iter(8)) {
+            match block {
+                ExtMetadataBlock::Level3(b) => {
+                    l3 = Some((b.min_pq_offset, b.max_pq_offset, b.avg_pq_offset))
+                }
+                ExtMetadataBlock::Level8(b) => {
+                    l8.push((b.target_display_index, b.trim_power, b.trim_saturation_gain))
+                }
+                _ => {}
+            }
+        }
+        // The look's L3 minimum and maximum (633 and -1300) are not written.
+        assert_eq!(l3, Some((2048, 2048, avg_offset)), "shot {shot}");
+        // This RPU has no L2, so the 100-nit L8 is the look's alone; the 600-nit one as carried.
+        assert_eq!(l8, [(1, 1853, 2171), (27, 2048, 2171)], "shot {shot}");
+    }
+    for handle in [builder, handle] {
+        api::release(&handles, handle).unwrap();
+    }
 }
 
 #[test]
