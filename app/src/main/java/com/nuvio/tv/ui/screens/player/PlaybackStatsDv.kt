@@ -3,6 +3,7 @@ package com.nuvio.tv.ui.screens.player
 import android.os.SystemClock
 import androidx.media3.common.Format
 import com.nuvio.tv.core.player.DoviBridge
+import com.nuvio.tv.core.player.DvCmStatus
 import com.nuvio.tv.core.player.VideoCodecsString
 import java.io.File
 import java.util.Locale
@@ -63,6 +64,18 @@ internal object PlaybackStatsDv {
             else -> name
         }
     }
+
+    /** The "DV" row's tail: the CM version the TV gets, and the CM v4.0 upgrade's part in it. */
+    fun cmStatusText(status: DvCmStatus): String = when (status) {
+        DvCmStatus.SOURCE_V29 -> "CM v2.9"
+        DvCmStatus.SOURCE_V40 -> "CM v4.0"
+        DvCmStatus.UPGRADED -> "CM v2.9 → v4.0"
+        DvCmStatus.UPGRADED_LOOK -> "CM v2.9 → v4.0 + look"
+    }
+
+    /** [profileText] with [cmStatusText] when a Dolby Vision picture plays and its CM version is known. */
+    fun dvRowText(profileText: String, status: DvCmStatus?, dolbyVisionPicture: Boolean): String =
+        if (status == null || !dolbyVisionPicture) profileText else "$profileText · ${cmStatusText(status)}"
 
     fun cmText(dm: DoviBridge.RpuDmInfo): String? = when (dm.cmVersion) {
         40 -> "v4.0"

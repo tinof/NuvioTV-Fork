@@ -101,7 +101,7 @@ internal class DolbyVisionExtractorsFactory(
                     stripHdr10PlusSei = stripHdr10PlusSei,
                     injectHdr10Sei = injectHdr10Sei,
                     zeroDoviLevel5 = zeroDoviLevel5,
-                    cmV40Upgrade = cmV40Upgrade?.let { DvCmV40Upgrade(it) },
+                    cmV40Upgrade = cmV40Upgrade?.let { DvCmV40Upgrade(it, onUpgraded = config.stats::recordCmV40Upgrade) },
                     shotList = shotList?.takeIf { config.convertNonDolbyVision },
                     cmV40Look = shotList?.takeIf { cmV40Upgrade != null }?.let { DvCmV40Look(it) },
                 )
@@ -167,6 +167,7 @@ internal object DolbyVisionConversionStats {
     fun getConvertedTrackTarget() = session.getConvertedTrackTarget()
     fun getFirstDm() = session.getFirstDm()
     fun liveDmAt(positionUs: Long) = session.liveDmAt(positionUs)
+    fun getCmStatus() = session.getCmStatus()
 }
 
 internal class DolbyVisionStatsSession {
@@ -181,6 +182,9 @@ internal class DolbyVisionStatsSession {
     @Volatile private var lastRpuMetadata: DoviBridge.RpuStaticMetadata? = null
     // DV2.3: the target of a track this playback signalled as converted, set on the loading thread.
     @Volatile private var convertedTrackTarget: DvSignallingDecision.Target? = null
+    // Whether the CM v4.0 upgrade took an RPU of this playback, and one with the manifest's look.
+    @Volatile private var cmV40Upgraded = false
+    @Volatile private var cmV40Look = false
 
     // HUD: RPU display-management summaries keyed by media time (us). The feeders (extractor hooks,
     // native FEL renderer) run seconds ahead of playback, so the HUD shows the entry at the playback position.
@@ -213,7 +217,18 @@ internal class DolbyVisionStatsSession {
         liveDm.clear()
         resetLiveDmThrottle()
         firstDm = null
+        cmV40Upgraded = false
+        cmV40Look = false
     }
+
+    /** The CM v4.0 upgrade turned an RPU of this playback into CM v4.0; [look] when with the manifest's look. */
+    fun recordCmV40Upgrade(look: Boolean) {
+        cmV40Upgraded = true
+        if (look) cmV40Look = true
+    }
+
+    /** What this playback's RPUs carry for content mapping, null before the first RPU. */
+    @Synchronized fun getCmStatus(): DvCmStatus? = DvCmStatus.of(cmV40Upgraded, cmV40Look, firstDm?.cmVersion)
 
     /**
      * True when the sample at [mediaTimeUs] should be parsed for the live HUD rows by [writer]: every
