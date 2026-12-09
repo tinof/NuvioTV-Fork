@@ -65,6 +65,7 @@ class DvCmV40LookTest {
         Outcome.Ok(upgradedOf(nal, offset, length))
     }
     private val refreshReads = mutableListOf<List<Byte>>()
+    private val reports = mutableListOf<Boolean>()
     private var streamRefresh: Boolean? = true
     private val pending = ShotListManifests.Pending(CompletableFuture.completedFuture(FetchedManifest(source, "{}".toByteArray())), 0)
 
@@ -90,6 +91,7 @@ class DvCmV40LookTest {
                 refreshReads += nal.copyOfRange(offset, offset + length).toList()
                 streamRefresh
             },
+            onUpgraded = { reports += it },
         ).takeIf { withUpgrade },
         cmV40Look = DvCmV40Look(pending, native, applyLook, log = { lines += it }),
     )
@@ -351,6 +353,17 @@ class DvCmV40LookTest {
         assertTrue(lines.toString(), lines.any { it.endsWith("3 AUs with a shot, 1 without") })
         assertTrue(lines.toString(), lines.any { it.startsWith("DV_CM40: CM v2.9 RPUs of the manifest's shots get CM v4.0 metadata with the look (L1 as read") })
         assertTrue("every handle is released", native.live.isEmpty())
+    }
+
+    @Test
+    fun `the player's CM badge hears once of the look and once of the plain upgrade`() {
+        native.verdicts += listOf(inject(0, start = true), inject(0), Outcome.Ok(AuVerdict.Fallback), Outcome.Ok(AuVerdict.Fallback))
+        val t = transformer()
+        t.onDolbyVisionTrackIdentity(1, p81, identity)
+
+        for (ticks in listOf(0L, 40L, 80L, 120L)) t.au(sample(idr, rpu), ticks, p81)
+
+        assertEquals(listOf(true, false), reports)
     }
 
     @Test

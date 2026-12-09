@@ -50,6 +50,8 @@ internal class DvCmV40Upgrade(
     },
     // DV8.6: the stream's scene_refresh_flag, read only at a manifest shot's first picture.
     private val sceneRefresh: RpuSceneRefreshReader = DoviBridgeSceneRefreshReader,
+    // The player's CM badge: told once per extractor that an RPU became CM v4.0, and once that one took the look.
+    private val onUpgraded: (look: Boolean) -> Unit = {},
 ) {
     data class Options(
         val sourcePrimaries: Boolean = true,
@@ -96,6 +98,8 @@ internal class DvCmV40Upgrade(
     private var keepLogged = false
     private var failureLogged = false
     private var refusalLogged = false
+    private var upgradeReported = false
+    private var lookReported = false
     private var upgradedCount = 0L
     private var keptCount = 0L
     private var refusedCount = 0L
@@ -185,6 +189,10 @@ internal class DvCmV40Upgrade(
                     upgraded[1] = header1
                 }
                 if (upgraded != null) upgradedCount++ else keptCount++
+                if (upgraded != null && !(if (fromLook) lookReported else upgradeReported)) {
+                    if (fromLook) lookReported = true else upgradeReported = true
+                    onUpgraded(fromLook)
+                }
                 if (result != null && fromLook) {
                     lookCount++
                     if (result.overshoot) overshootCount++

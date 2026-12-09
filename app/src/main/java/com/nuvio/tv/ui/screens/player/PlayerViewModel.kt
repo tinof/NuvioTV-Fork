@@ -582,8 +582,14 @@ class PlayerViewModel @Inject constructor(
                 modeEffective = dvDiag.dv7ModeEffective,
                 sourceCodecs = controller.currentVideoTrackCodecs ?: player?.videoFormat?.codecs,
                 converting = converting
-            )
-            rows += StatsRow("DV", text)
+            ).let { profile ->
+                PlaybackStatsDv.dvRowText(
+                    profile,
+                    DolbyVisionConversionStats.getCmStatus(),
+                    dolbyVisionPicture = player?.videoFormat?.sampleMimeType == MimeTypes.VIDEO_DOLBY_VISION
+                )
+            }
+            rows += StatsRow("DV", text, marquee = text.length > 40)
         }
 
         // DV source mastering metadata (static per stream), read from the
