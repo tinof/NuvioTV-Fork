@@ -92,6 +92,7 @@ Newest first. One line per step. The full text is in [`docs/ROADMAP_LOG.md`](doc
 
 | Date | Step | Items | Where |
 |------|------|-------|-------|
+| 2026-12-09 | DV8.5 closed: `libnuvio_rpu.so` can write a manifest shot's look into an upgraded CM v2.9 RPU (colorist L1 kept, the look's lift as L3, its L8 on the copied trim); playback wiring is DV8.6. | DV8 | [log](docs/ROADMAP_LOG.md), PR #123 |
 | 2026-12-08 | Q6.17 closed: mono and stereo FLAC take the DTS-HD MA transcode too (bit for bit at 48 kHz), and the DTS-HD MA writer is dcaxll `7516511` with unchanged AAC output; the device check is Q6.18. | Q6 | [log](docs/ROADMAP_LOG.md), PR #118 |
 | 2026-12-07 | DV8.3 closed: the CM v4.0 upgrade checks an RPU before the library reads it, takes RPU NALs with a layer id, decides L9 per track at track init so a resume and a start agree, and logs its counts when a title closes. | DV8 | [log](docs/ROADMAP_LOG.md), PR #117 |
 | 2026-12-07 | DV8.1 closed: Dolby Vision MKV titles with only CM v2.9 metadata get the CM v4.0 extension during playback, on by default, with switches for L9 and the two L8 trim groups; the owner's A/B on the C9 is DV8.2. | DV8 | [log](docs/ROADMAP_LOG.md), PR #116 |
@@ -1158,7 +1159,8 @@ stays off. Every device session follows [M2](#m2-device-safety-protocol).
 - **Status:** Open. The upgrade is in the player, on by default, with its three level switches, an RPU
   check before the library and L9 decided per track at init (DV8.1, DV8.3; log). Open: the owner's A/B
   on the C9, which decides each default (DV8.2), unlabelled Profile 5 (DV8.4), and the hdr-analyze look
-  for CM v2.9 titles from add-on manifests (DV8.5 to DV8.7).
+  for CM v2.9 titles from add-on manifests: the library writes it (DV8.5), the wiring and the C9 check
+  are open (DV8.6, DV8.7).
 - [DV8.2][device][owner][new-build] The owner's A/B on the C9 with the CM v2.9 release of the compared
   title: the upgrade off, on with the defaults, and with each level switch changed, against the CM v4.0
   release. Gate: the `DV_CM40` logcat lines for each run, the RPU dump read by `dovi_tool info` as CM
@@ -1172,22 +1174,12 @@ stays off. Every device session follows [M2](#m2-device-safety-protocol).
   bytes, so the transformer resolves no profile and its Profile 5 branches do not see the track. Gate:
   an extractor test with an unlabelled Profile 5 file whose RPUs reach the transformer after the
   relabel, with the upgrade on and with the RPU strip on.
-- [DV8.5][desk] `libnuvio_rpu.so` writes a manifest shot's look into an upgraded CM v2.9 RPU (owner,
-  2026-12-09; plan `docs/dv-conversion/CM29_LOOK_PLAN.md`). The stream's L1 is written back as read; L3
-  average is the look's mid-tone lift `avg_target(m) − m`, derived from the manifest's `shots.avg` and
-  `look` L3 (minimum and maximum neutral, no cap); the look's L8 deltas go on top of the DV8 copy of the
-  100-nit L2, the 600-nit L8 comes from the look; a matching stream L2 gets the look's saturation delta.
-  A 22nd JNI export returns the RPU and a flag for L1 average plus lift above L1 maximum. Gate:
-  `cargo test` and `cargo test --features jvm-tests` cases of the plan (no look is byte-identical to
-  today; the lift on four shot kinds; same L3 within a shot, L1 kept; switches; CM v4.0 kept), Kotlin
-  tests of `DoviRpuBuilder` and `PlaybackManifestSession`, and `verify_native_apk.py` knows the export.
 - [DV8.6][desk] A labelled Profile 8.1 or converted Profile 7 Matroska track fetches, checks and matches
   its playback manifest, and the two in-band upgrade sites take each AU's shot; the BlockAdditional path
   and every other track stay on plain DV8. The setprop `debug.nuvio.dv_manifest_look=off` also turns it
   off. Gate: the plan's JVM tests (both in-band sites, Tracks before Info, seek reset, rejection and
   `applyLook = false` give plain DV8, converted HDR10/HLG, Profile 5 and 8.4 open no second session, the
   overshoot count in `DV_CM40: closed:`), `ProtectedDvExtractorTest` and `ShotListDvRpuSourceTest` green.
-  Needs: DV8.5.
 - [DV8.7][device][owner][new-build] One Profile 8.1 and one Profile 7 CM v2.9 title requested on the
   add-on desk ("Generate DV look metadata") and played on the C9. Gate: `DV_MANIFEST: … accepted`,
   `DV_CM40: closed:` with every upgraded RPU carrying the look and none rejected, a dump that `dovi_tool
