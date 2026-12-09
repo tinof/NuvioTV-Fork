@@ -92,6 +92,7 @@ Newest first. One line per step. The full text is in [`docs/ROADMAP_LOG.md`](doc
 
 | Date | Step | Items | Where |
 |------|------|-------|-------|
+| 2026-12-10 | DV8.8 closed: the player's badge row and the stats HUD's DV row show the CM version the TV gets for a Dolby Vision picture, and whether the box upgraded it to CM v4.0 with or without the manifest's look. | DV8 | [log](docs/ROADMAP_LOG.md), PR #125 |
 | 2026-12-09 | DV8.6 closed: a labelled Profile 8.1 or converted Profile 7 MKV fetches its playback manifest during the CM v4.0 upgrade, and each matched frame gets the look on top of its own L1 and trims; the C9 check is DV8.7. | DV8 | [log](docs/ROADMAP_LOG.md), PR #124 |
 | 2026-12-09 | DV8.5 closed: `libnuvio_rpu.so` can write a manifest shot's look into an upgraded CM v2.9 RPU (colorist L1 kept, the look's lift as L3, its L8 on the copied trim); playback wiring is DV8.6. | DV8 | [log](docs/ROADMAP_LOG.md), PR #123 |
 | 2026-12-08 | Q6.17 closed: mono and stereo FLAC take the DTS-HD MA transcode too (bit for bit at 48 kHz), and the DTS-HD MA writer is dcaxll `7516511` with unchanged AAC output; the device check is Q6.18. | Q6 | [log](docs/ROADMAP_LOG.md), PR #118 |
@@ -1160,8 +1161,8 @@ stays off. Every device session follows [M2](#m2-device-safety-protocol).
 - **Status:** Open. The upgrade is in the player, on by default, with its three level switches, an RPU
   check before the library and L9 decided per track at init (DV8.1, DV8.3; log). Open: the owner's A/B
   on the C9, which decides each default (DV8.2), unlabelled Profile 5 (DV8.4), and the hdr-analyze look
-  for CM v2.9 titles from add-on manifests: the player applies it (DV8.5, DV8.6), the C9 check is
-  open (DV8.7).
+  for CM v2.9 titles from add-on manifests: the player applies it and badges the CM version (DV8.5,
+  DV8.6, DV8.8), the C9 check is open (DV8.7).
 - [DV8.2][device][owner][new-build] The owner's A/B on the C9 with the CM v2.9 release of the compared
   title: the upgrade off, on with the defaults, and with each level switch changed, against the CM v4.0
   release. Gate: the `DV_CM40` logcat lines for each run, the RPU dump read by `dovi_tool info` as CM
@@ -1183,11 +1184,6 @@ stays off. Every device session follows [M2](#m2-device-safety-protocol).
   DV8.2. hdr-analyze WS4.9 (PR #189), add-on H1.28 (PR #188, deployed) and DV8.6 are in; the desk
   already offers a never-requested Dolby Vision release, so H1.29 (button label, re-offer) does not
   block it (agent decision, 2026-12-09).
-- [DV8.8] The player shows the CM version the TV gets for a Dolby Vision picture (owner, 2026-12-09): a
-  gold badge after the DV badge, with the built-in badges and with an imported pack ("CM 2.9", "CM 4.0",
-  "CM 2.9 → 4.0", filled "CM 2.9 → 4.0 LOOK"), and the same at the end of the stats HUD's DV row. It
-  follows what the upgrade did, not its settings. The desk side is the add-on's H1.29 design. Gate:
-  `DvCmStatusTest`, `PlayerBadgeCmTest` and a report test each in `DvCmV40UpgradeTest` and `DvCmV40LookTest`.
 
 #### Owner decisions
 
