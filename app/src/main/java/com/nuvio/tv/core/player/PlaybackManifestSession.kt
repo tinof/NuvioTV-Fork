@@ -129,7 +129,7 @@ internal interface PlaybackManifestNative {
  * - [renderShot] writes the look the manifest carries (DV4.14) unless [applyLook] is false
  *   ([DvManifestLook.SWITCH] `off`); then, and for a manifest without a look, L1 only.
  * - [upgradeCmV40] (DV8.5) puts a shot's look into an RPU a Dolby Vision track delivers, under the
- *   same [applyLook]; without it the plain CM v4.0 upgrade.
+ *   same [applyLook]; without it the plain CM v4.0 upgrade. [DvCmV40Look] opens one per such track (DV8.6).
  * - After [close] every call fails with [Code.UNKNOWN_HANDLE] and touches no native state.
  * - Every method is synchronized: the extractor's loading thread calls [next] and [reset], the
  *   player's thread may call [close].
@@ -239,6 +239,13 @@ internal class PlaybackManifestSession private constructor(
             is Outcome.Ok -> Outcome.Ok(plain.value?.let { UpgradedRpu(it, overshoot = false) })
             is Outcome.Failed -> plain
         }
+    }
+
+    /** The name of the manifest's look ([DoviRpuBuilder.manifestLookName]), `Ok(null)` without one (DV8.6). */
+    @Synchronized
+    fun lookName(): Outcome<String?> {
+        val manifest = manifest ?: return Outcome.Failed(Code.UNKNOWN_HANDLE)
+        return native.lookName(manifest)
     }
 
     /** The log's words for the manifest's look and whether this session writes it ([DvManifestLook.describe]). */
