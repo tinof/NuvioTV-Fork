@@ -10,6 +10,26 @@ from the second. Line numbers are as of commit 8db45982c.
 From 2026-10-16, roadmap steps carry stable IDs (`<item>.<n>`, for example `R2.1`), and entries from then
 on name the step ID and the PR.
 
+## 2026-12-09: DV8.5 The library writes a manifest's look into CM v2.9 RPUs (PR #123)
+
+- [DV8.5][desk] `libnuvio_rpu.so` writes a manifest shot's look into an upgraded CM v2.9 RPU (owner,
+  2026-12-09; plan `docs/dv-conversion/CM29_LOOK_PLAN.md`). The stream's L1 is written back as read; L3
+  average is the look's mid-tone lift `avg_target(m) − m`, derived from the manifest's `shots.avg` and
+  `look` L3 (minimum and maximum neutral, no cap); the look's L8 deltas go on top of the DV8 copy of the
+  100-nit L2, the 600-nit L8 comes from the look; a matching stream L2 gets the look's saturation delta.
+  A 22nd JNI export returns the RPU and a flag for L1 average plus lift above L1 maximum. Gate:
+  `cargo test` and `cargo test --features jvm-tests` cases of the plan (no look is byte-identical to
+  today; the lift on four shot kinds; same L3 within a shot, L1 kept; switches; CM v4.0 kept), Kotlin
+  tests of `DoviRpuBuilder` and `PlaybackManifestSession`, and `verify_native_apk.py` knows the export.
+
+- **Why:** the owner asked on 2026-12-09 for CM v2.9 titles to get the hdr-analyze look during the CM v4.0 upgrade, keeping the colorist's L1 and adding only the look's mid-tone lift and trims (plan `docs/dv-conversion/CM29_LOOK_PLAN.md`).
+- **Change:** `nativeUpgradeCmV40Look` (the 22nd export) upgrades an RPU with a manifest shot's look: L3 average `avg_target(m) − m` from `shots.avg` and the look's L3, minimum and maximum neutral; the look's six L8 deltas on the DV8 copy of the 100-nit L2; the 600-nit L8 as carried; a matching stream L2 gets the saturation delta; an out array returns a flag when L1 average plus lift passes L1 maximum. `DoviRpuBuilder` and `PlaybackManifestSession` can call it; `verify_native_apk.py` refuses a library without it.
+- **Evidence:**
+  - without a look the output equals the old upgrade on 48 RPUs (6 inputs, 2 L9 choices, 4 switch settings), pinned as one fingerprint;
+  - the `hdr10_81_look` fixture gives shot 0 a lift of 248 and shot 1 none;
+  - native `cargo test` 61 and `cargo test --features jvm-tests` 77; the full JVM suite 13,043 tests, 0 failures; CI on PR #123.
+- **Review:** CodeRabbit: one finding, the plan's L8 arithmetic disagreed with its file list (fixed in the plan). Neon extra pass: LGTM.
+
 ## 2026-12-08: DV4.14 The look a manifest carries (PR #119)
 
 - [DV4.14][desk] Apply the look a manifest carries (hdr-analyze WS4.8, PR #186: per-shot L3, L8 and
