@@ -8,10 +8,10 @@ They come from the owner's own repository `dts-hdma` (`~/Documents/GitHub/dts-hd
 |---|---|
 | Author | tinof (the NuvioTV fork owner), written with Claude |
 | Licence | LGPL-2.1-or-later (SPDX header in both files; full text in `COPYING` of that repository) |
-| Commit | `7516511e688b44850c3d72fdf5a0a1aa590759ba` ("Adaptive LPC prediction with part A coding and a segment search") |
-| `dcaxll_enc.c` SHA-256 | `ca30452daae1a63758954660b55308380dabf76540df616296554f45a43357ad` |
-| `dcaxll_enc.h` SHA-256 | `72dbc3626228a9ab63c6fbcca6cdde78cb1e5a1f83854265da9426f3331659eb` |
-| Copied | 2026-12-08 (first copy 2026-10-22, from `f8df9b3`) |
+| Commit | `f3cc38a24c4ebb7f68737c98f2212badbc53baec` (the library itself last changed in `d8d4668`, "Write 5.1 (six channels, one channel set) beside mono and stereo") |
+| `dcaxll_enc.c` SHA-256 | `7bc3255890456953851155a442e20f86ccb01e7a8585d593eaea2ae8b1e54cad` |
+| `dcaxll_enc.h` SHA-256 | `bc430944963946b0b5251ae9095d07b887d6ed43b86ca9b9011c90662fe76352` |
+| Copied | 2026-12-12 (first copy 2026-10-22, from `f8df9b3`; second 2026-12-08, from `7516511`) |
 
 **Rename:** until 2026-10-22 the library was called dtshdma (`dtshdma_enc.{c,h}`, prefix `dtshdma_`,
 macros `DTSHDMA_`, folder `jni/dtshdma/`, copied from commit `991777a`). dts-hdma commit `c4866a4`
@@ -28,6 +28,12 @@ per-unit segment search (`seg_search`), both off by default until the HT-A9 has 
 byte-identical to those of the `f8df9b3` copy. The header bounds grew with the new options:
 `DCAXLL_MAX_UNIT_BYTES_24(2, 2012)` is 5447 bytes (was 5369), still inside the 8172-byte payload
 of a 2-channel DTS-HD burst.
+
+**Update of 2026-12-12:** `d8d4668` adds 5.1 (six channels in the order L, R, C, LFE, Ls, Rs, one
+channel set) beside mono and stereo. Mono and stereo output is unchanged: the host test's 27 streams
+are byte-identical to those of the `7516511` copy. A 5.1 unit with a 2012-byte core is at most
+`DCAXLL_MAX_UNIT_BYTES_24(6, 2012)` = 11951 bytes, inside the 32748-byte payload of the 8-channel
+DTS-HD burst, but not inside the 2-channel one.
 
 **Rule:** never edit the copies here. Fix the library in `dts-hdma` first (with its unit tests and
 `tests/run.sh`), commit there, copy both files again, and update the commit and the hashes above.
