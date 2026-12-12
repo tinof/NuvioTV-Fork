@@ -991,7 +991,7 @@
     <string name="audio_force_optical_passthrough">Force AC-3 transcoding (optical/SPDIF)</string>
     <string name="audio_force_optical_passthrough_sub">Transcodes multichannel formats (TrueHD, DTS, AAC, etc.) to Dolby Digital 5.1 in real-time for Optical/SPDIF connections.</string>
     <string name="audio_transcode_aac_to_dts">Transcode AAC and FLAC to DTS</string>
-    <string name="audio_transcode_aac_to_dts_sub">Sends mono and stereo AAC and FLAC to your receiver as DTS-HD Master Audio when the output accepts it, otherwise as DTS (1.5 Mbps), both at 48 kHz, so a DTS upmixer such as Neural:X can process it. FLAC above 48 kHz is resampled to 48 kHz. In DTS-HD MA, mono plays the same signal on left and right. Needs an output that accepts DTS. Bluetooth and speeds other than 1x stay PCM.</string>
+    <string name="audio_transcode_aac_to_dts_sub">Sends mono, stereo and 5.1 AAC and FLAC to your receiver as DTS-HD Master Audio when the output accepts it, so a DTS upmixer such as Neural:X can process it. Otherwise mono and stereo go out as DTS (1.5 Mbps) and 5.1 stays PCM. The output is always 48 kHz, so FLAC above that is resampled. In DTS-HD MA, mono plays the same signal on left and right. Needs an output that accepts DTS. Force AC-3 and a downmix below 5.1 take priority for 5.1 tracks. Bluetooth and speeds other than 1x stay PCM.</string>
     <string name="audio_surround_header">Surround Sound</string>
     <string name="audio_surround_reset_iec_probe">Clear IEC Probe Decision</string>
     <string name="audio_surround_reset_iec_probe_sub">Test IEC 61937 output again. Use this if lossless formats fall back to PCM after changing receiver or input.</string>
