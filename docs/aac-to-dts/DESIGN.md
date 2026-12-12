@@ -377,8 +377,11 @@ Summary; the details, the Codex review and every deviation from the port design 
 - **Carrier:** the sink format says 6 channels, as a real 5.1 DTS-HD MA track does. The own IEC engine opens
   8 channels (period 8192) for it and the platform route gets the 8-channel layout (`passthroughLayout`).
   Stereo keeps its 2-channel carrier.
-- **Buffers:** a 5.1 unit is at most 11951 bytes, so the stream is at most 8.97 Mbit/s. The 245760-byte
-  AudioTrack cap on Nvidia holds at least 219 ms of that, above the pacer's 200 ms.
+- **Buffers:** a 5.1 unit is at most 11951 bytes, so the stream is at most 8.97 Mbit/s. On the
+  platform route the AudioTrack takes these units as they are, and its 245760-byte cap on Nvidia
+  (`PassthroughBufferCaps`) holds at least 219 ms of them, above the pacer's 200 ms. The own IEC engine is not
+  under that cap: it writes padded bursts (32768 bytes per unit on 8 channels, 3.07 MB/s) and asks for a buffer
+  of 1 s (`IEC_BUFFER_TARGET_MS`).
 - **The core's LFE is wrong, in FFmpeg.** For 3/2 + LFE, dcaenc's `channel_reorder_lfe` has -1 for the LFE
   (`dcaenc.h:121`, n7.0.2 and master of 2026-12-07), so `shift_history` fills the LFE filter's history from
   the right surround of the sample before. A 50 Hz tone comes out about 9 dB low and distorted. With 3 in
