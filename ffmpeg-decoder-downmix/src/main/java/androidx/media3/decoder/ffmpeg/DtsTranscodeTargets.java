@@ -28,11 +28,15 @@ public final class DtsTranscodeTargets {
   // xHE-AAC (USAC). FFmpeg 7.0 has no decoder for it.
   private static final String XHE_AAC_CODECS_PREFIX = "mp4a.40.42";
 
+  /** Channels of a 5.1 source, and of the DTS-HD MA written for it. */
+  public static final int SURROUND_CHANNEL_COUNT = 6;
+
   private DtsTranscodeTargets() {}
 
   /**
-   * Whether a track is a source the transcode accepts: mono or stereo AAC (not xHE-AAC) or FLAC,
-   * not encrypted. A FLAC source above 48 kHz is resampled to 48 kHz; at 48 kHz, DTS-HD MA
+   * Whether a track is a source the transcode accepts: mono, stereo or 5.1 AAC (not xHE-AAC) or
+   * FLAC, not encrypted. 5.1 also needs the renderer's surround switch ({@link
+   * FfmpegAudioRenderer#setDtsTranscodeSurround}) and takes DTS-HD MA only. A FLAC source above 48 kHz is resampled to 48 kHz; at 48 kHz, DTS-HD MA
    * carries its PCM bit for bit (up to 24 bits).
    */
   public static boolean isSource(
@@ -40,7 +44,18 @@ public final class DtsTranscodeTargets {
     boolean aac = MimeTypes.AUDIO_AAC.equals(sampleMimeType)
         && (codecs == null || !codecs.startsWith(XHE_AAC_CODECS_PREFIX));
     boolean flac = MimeTypes.AUDIO_FLAC.equals(sampleMimeType);
-    return (aac || flac) && channelCount >= 1 && channelCount <= 2 && !encrypted;
+    boolean channels = (channelCount >= 1 && channelCount <= 2) || isSurround(channelCount);
+    return (aac || flac) && channels && !encrypted;
+  }
+
+  /** Whether a source of this many channels goes out as 5.1. */
+  public static boolean isSurround(int channelCount) {
+    return channelCount == SURROUND_CHANNEL_COUNT;
+  }
+
+  /** Channels of the DTS-HD MA written for a source: 5.1 stays 5.1, the rest is stereo. */
+  public static int hdChannelCount(int sourceChannelCount) {
+    return isSurround(sourceChannelCount) ? SURROUND_CHANNEL_COUNT : 2;
   }
 
   /**
@@ -50,9 +65,13 @@ public final class DtsTranscodeTargets {
    * needs DTS to play at all, so Bluetooth, other speeds, the PCM latch and a policy that denies
    * DTS still give PCM; it also honours a disallowed HD, so a refused HD cannot loop.
    *
+   * <p>Without {@code coreAllowed} (a 5.1 source) the DTS core is never the answer: the track
+   * stays on PCM, which carries its channels without a lossy step.
+   *
    * @param enabled The setting is on.
    * @param eligible The track is a source the transcode accepts ({@link #isSource}).
    * @param hdAllowed DTS-HD MA may be written (the renderer switch and the stream's step-down).
+   * @param coreAllowed The DTS core alone may be written.
    * @param override {@link #AUTO}, {@link #CORE} or {@link #HD}.
    * @param hdDirect Whether the sink plays the DTS-HD transcode format directly.
    * @param coreDirect Whether the sink plays the DTS core format directly.
@@ -61,6 +80,7 @@ public final class DtsTranscodeTargets {
       boolean enabled,
       boolean eligible,
       boolean hdAllowed,
+      boolean coreAllowed,
       int override,
       BooleanSupplier hdDirect,
       BooleanSupplier coreDirect) {
@@ -73,6 +93,6 @@ public final class DtsTranscodeTargets {
             : hdDirect.getAsBoolean())) {
       return HD;
     }
-    return coreDirect.getAsBoolean() ? CORE : NONE;
+    return coreAllowed && coreDirect.getAsBoolean() ? CORE : NONE;
   }
 }

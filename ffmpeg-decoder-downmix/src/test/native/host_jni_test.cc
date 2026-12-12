@@ -282,6 +282,7 @@ struct Options {
   const char* input = nullptr;
   std::string codec = "aac";
   int target = TRANSCODE_TARGET_DTS;
+  int outputChannels = 0;  // FfmpegAudioRenderer's nativeOutputChannelCount: 6 for 5.1
   int trim = 0;
   bool eosFlag = true;
   long resetAt = -1;      // packet index before which ffmpegReset runs (a seek)
@@ -296,7 +297,7 @@ struct Options {
 
 void usage() {
   fprintf(stderr,
-          "usage: host_jni_test --in in.aac --target N --out out.dts --oracle oracle.s32\n"
+          "usage: host_jni_test --in in.aac --target N [--output-channels 6] --out out.dts --oracle oracle.s32\n"
           "       [--codec aac|flac (flac: --in is a packet file)]\n"
           "       [--trim samples] [--no-eos-flag] [--reset-at P --resume-from Q\n"
           "        --out-after-reset f --oracle-after-reset f [--start-us S]] [--stop-at P]\n");
@@ -314,6 +315,7 @@ Options parse(int argc, char** argv) {
     if (a == "--in") o.input = next();
     else if (a == "--codec") o.codec = next();
     else if (a == "--target") o.target = atoi(next());
+    else if (a == "--output-channels") o.outputChannels = atoi(next());
     else if (a == "--trim") o.trim = atoi(next());
     else if (a == "--no-eos-flag") o.eosFlag = false;
     else if (a == "--reset-at") o.resetAt = atol(next());
@@ -349,7 +351,7 @@ int main(int argc, char** argv) {
   jlong context = DECODER_FUNC(ffmpegInitialize)(
       env, thiz, reinterpret_cast<jstring>(const_cast<char*>(opt.codec.c_str())),
       reinterpret_cast<jbyteArray>(&extraData), stream.sampleRate, stream.channels,
-      /* outputChannelCount= */ 0, /* requestedOutputLayoutName= */ nullptr,
+      opt.outputChannels, /* requestedOutputLayoutName= */ nullptr,
       /* outputFloat= */ JNI_FALSE, opt.target);
   if (!context) {
     fprintf(stderr, "ffmpegInitialize failed\n");
@@ -491,7 +493,7 @@ int main(int argc, char** argv) {
   }
   printf("hd_writer_errors=%ld hd_clipped=%ld hd_max_unit=%zu hd_unit_bound=%zu\n",
          decoderContext->hd.writer_errors, decoderContext->hd.clipped, decoderContext->hd.max_unit,
-         (size_t)DCAXLL_MAX_UNIT_BYTES_24(2, 2012));
+         (size_t)DCAXLL_MAX_UNIT_BYTES_24(opt.outputChannels == 6 ? 6 : 2, 2012));
   DECODER_FUNC(ffmpegRelease)(env, thiz, context);
   free(g_input.data);
   free(g_output.data);
