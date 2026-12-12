@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Build the full debug (or benchmark) APK and, optionally, install it on the Shield over adb with
+# Build the full debug (or release, or benchmark) APK and, optionally, install it on the Shield over adb with
 # `install -r` and check the installed hash. By default the build runs in the cloud: Modal builds HEAD in
 # the private workspace, and scripts/shield_cloud_build.py downloads and verifies the APK
 # (scripts/cloud-build/README.md). --github builds it in the private repo tinof/NuvioTV-Builds instead.
 # --local builds this tree on the Mac with upstream's toolchain (JDK 17); libnuvio_rpu.so is built first
 # by scripts/build_rpu_builder.sh when cargo-ndk is installed.
 #
-#   scripts/shield_build_install.sh [--local | --modal | --github] [--suffix .shield] [--benchmark]
+#   scripts/shield_build_install.sh [--local | --modal | --github] [--suffix .shield]
+#                                   [--release | --benchmark]
 #                                   [--debuggable] [--install] [--rebuild] [--allow-empty-config]
 #
 # - --local       build here with Gradle: the way to build a dirty tree or a commit that is not on origin.
@@ -15,6 +16,9 @@
 # - --github      build in the cloud on the build repo's GitHub runner, when Modal fails or is down.
 #                 Only one of --local, --modal and --github.
 # - --suffix      applicationId suffix (default .shield, the same package CI builds).
+# - --release     the build for daily use, "Nuvio Arc (mdarcy ed.)": :app:assembleFullRelease with R8, signed
+#                 with the same key, so it updates the .shield package in place. With --install the Shield
+#                 also compiles it with its baseline profile.
 # - --benchmark   build :app:assembleFullBenchmark (release-like, for UI timings) instead of debug.
 # - --debuggable  pass -Pdebuggable=true (heap dumps, run-as backups); debug builds only. Use a separate
 #                 suffix, e.g. .shielddbg, so it never replaces the CI build.
@@ -71,17 +75,18 @@ while [ $# -gt 0 ]; do
     --local) choose "$1"; local_build=true; shift ;;
     --modal|--github) choose "$1"; host="${1#--}"; shift ;;
     --suffix) suffix="$2"; shift 2 ;;
+    --release) variant="Release"; shift ;;
     --benchmark) variant="Benchmark"; shift ;;
     --debuggable) debuggable=true; shift ;;
     --install) install=true; shift ;;
     --rebuild) rebuild=true; shift ;;
     --allow-empty-config) allow_empty_config=true; shift ;;
-    -h|--help) sed -n '2,51p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,55p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
-if [ "$variant" = "Benchmark" ] && $debuggable; then
-  echo "--debuggable is for debug builds: a benchmark build is never debuggable" >&2; exit 2
+if [ "$variant" != "Debug" ] && $debuggable; then
+  echo "--debuggable is for debug builds: a $(echo "$variant" | tr '[:upper:]' '[:lower:]') build is never debuggable" >&2; exit 2
 fi
 if $allow_empty_config && ! $local_build; then
   echo "--allow-empty-config needs --local: the cloud build always gets the Supabase URL of its secret" >&2; exit 2
@@ -141,6 +146,7 @@ build_local() {
   gradle_args=(":app:assembleFull${variant}" "-PnuvioAppIdSuffix=${suffix}"
     "-ParcVersionCode=${version_code}" "-ParcVersionName=${version_name}")
   $debuggable && gradle_args+=("-Pdebuggable=true")
+  if [ "$variant" = "Release" ]; then export CI_USE_DEBUG_SIGNING=true; fi
   echo "== building ${gradle_args[*]} at ${head_sha:0:9}${dirty}, key: ${key_desc}"
   scripts/stop_kotlin_lsp.sh "$root"
   # Backstop: a KSP incremental cache corrupted by an earlier crash or a concurrent build fails every
@@ -273,4 +279,23 @@ if [ "$device_sha" = "$local_sha" ]; then
 else
   echo "installed hash $device_sha does not match $local_sha" >&2
   exit 1
+fi
+
+# Debug builds carry no profile. AndroidX's ProfileInstallReceiver writes the one in the APK,
+# and speed-profile compiles what it names: less code to map than speed, on a box short of memory.
+if [ "$variant" != "Debug" ]; then
+  echo "== compiling $pkg with its baseline profile"
+  receiver="$pkg/androidx.profileinstaller.ProfileInstallReceiver"
+  written="$(adb shell am broadcast -f 32 -a androidx.profileinstaller.action.INSTALL_PROFILE "$receiver" | tr -d '\r')"
+  # 1: written; 2: this version's profile was there already.
+  case "$written" in
+    *"result=1"|*"result=2"|*"result=1,"*|*"result=2,"*) ;;
+    *) echo "the baseline profile was not installed: $written" >&2; exit 1 ;;
+  esac
+  adb_long shell cmd package compile -m speed-profile -f "$pkg"
+  case "$(adb shell dumpsys package "$pkg")" in
+    *"arm64: [status=speed-profile]"*) ;;
+    *) echo "the Shield did not compile $pkg with speed-profile" >&2; exit 1 ;;
+  esac
+  echo "== compiled: speed-profile"
 fi

@@ -23,12 +23,13 @@ on:
         required: true
         type: string
       variant:
-        description: Debug or Benchmark
+        description: Debug, Benchmark or Release
         required: true
         type: choice
         options:
           - Debug
           - Benchmark
+          - Release
         default: Debug
       suffix:
         description: applicationId suffix
