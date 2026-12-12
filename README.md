@@ -419,8 +419,9 @@ Parts from other projects keep their own licences:
 - dcaxll writer (LGPL-2.1-or-later) by tinof: the DCA core + XLL writer behind the DTS-HD MA
   transcode, copied from the owner's `dts-hdma` repository, see
   `ffmpeg-decoder-downmix/src/main/jni/dcaxll/PROVENANCE.md`.
-- FFmpeg (LGPL-2.1-or-later): audio decoder built from FFmpeg 7.0.2, recipe in
-  `.github/workflows/build-ffmpeg-decoder.yml`; headers only under `app/src/main/cpp/third_party/`.
+- FFmpeg (LGPL-2.1-or-later): audio decoder built from FFmpeg 9.1, recipe in
+  `scripts/build_ffmpeg_libs.sh`. The AAR in `app/libs` holds FFmpeg 7.0.2 (recipe in
+  `.github/workflows/build-ffmpeg-decoder.yml`). Headers only under `app/src/main/cpp/third_party/`.
 - dav1d by VideoLAN and the dav1d authors (BSD-2-Clause) for software AV1 decoding, with
   cpu_features by Google (Apache-2.0).
 - libdovi by quietvoid (MIT). Matroska extractor files from AndroidX Media3 (Apache-2.0), changed.

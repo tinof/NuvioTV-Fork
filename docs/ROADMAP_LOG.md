@@ -30,8 +30,8 @@ on name the step ID and the PR.
 - **Device, 2026-12-12** (APK of 166721ce1, Modal): the owner reports a 48 kHz 5.1 title plays flawlessly. Own IEC
   engine, 192 kHz, 8 channels, 0 underruns; the decoder thread takes 32 to 34 % of one core. Snapshot:
   `~/shield-snapshots/20261212-1512-q6-20-51-install/`.
-- **Found:** FFmpeg's dcaenc builds the 5.1 core's LFE from the right surround (n7.0.2 and master of 2026-12-07).
-  Only a receiver that plays the core hears it. The fix is in Q6.22 with the FFmpeg upgrade.
+- **Found:** FFmpeg n7.0.2's dcaenc builds the 5.1 core's LFE from the right surround. Only a receiver that plays
+  the core hears it. FFmpeg 9.1 fixes it (Q6.22).
 - **Review:** CodeRabbit raised one finding, on a buffer figure in DESIGN.md that did not name its route (fixed).
   The Neon extra pass said LGTM, with a note that on the own IEC route the sink does not ask the platform for a
   channel count; a refused 8-channel track falls back in `configure`, as for a real DTS-HD track.
