@@ -1,13 +1,13 @@
 # Host build of the transcode test driver (not part of the Gradle build). See README.md.
 #
-#   make FFMPEG_HOST_DIR=<host n7.0.2 tree with libavcodec.a, libavutil.a, libswresample.a>
+#   make FFMPEG_HOST_DIR=<host n9.1 tree with libavcodec.a, libavutil.a, libswresample.a>
 #
 # The tree is configured with
-#   --disable-everything --disable-programs --disable-doc
+#   --disable-everything --disable-programs --disable-doc --disable-vulkan
 #   --enable-encoder=dca --enable-decoder=dca,aac,flac --enable-swresample
 # and built with `make libavcodec/libavcodec.a libavutil/libavutil.a libswresample/libswresample.a`.
 
-FFMPEG_HOST_DIR ?= $(error set FFMPEG_HOST_DIR to the host FFmpeg n7.0.2 build tree)
+FFMPEG_HOST_DIR ?= $(error set FFMPEG_HOST_DIR to the host FFmpeg n9.1 build tree)
 JAVA_HOME ?= $(shell /usr/libexec/java_home -v 17)
 JNI_DIR := ../../main/jni
 

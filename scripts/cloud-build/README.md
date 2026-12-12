@@ -10,7 +10,8 @@ Hard rule: the APK carries the DTS-HD writer (`dcaxll`), so no such binary may r
 its artifacts, releases or logs. On GitHub the job runs only when the repository is
 `tinof/NuvioTV-Builds` and private, and the artifact lives one day. On Modal the outputs stay on the
 private Volume `nuvio-shield-builds` until the Mac downloads them, and outputs older than a day are
-pruned. The FFmpeg asset holds plain FFmpeg n7.0.2 libraries (the writer compiles from
+pruned. The FFmpeg asset holds plain FFmpeg 9.1 libraries that
+`scripts/build_ffmpeg_libs.sh` built (the writer compiles from
 `ffmpeg-decoder-downmix/src/main/jni` of the checked-out commit).
 
 ## Files
@@ -37,7 +38,7 @@ Once, from the Mac, in this order. Each step is idempotent: a second run writes 
 ```sh
 python3 -I scripts/shield_cloud_setup.py repo      # create it private; read-only token, SHA-pinned GitHub actions, 1-day retention
 python3 -I scripts/shield_cloud_setup.py secrets   # LOCAL_PROPERTIES_BASE64 (filtered) and DEBUG_KEYSTORE_BASE64, on stdin
-python3 -I scripts/shield_cloud_setup.py ffmpeg    # pack, deps check, release ffmpeg-n7.0.2-<n>, write ffmpeg-asset.json
+python3 -I scripts/shield_cloud_setup.py ffmpeg    # pack, deps check, release ffmpeg-n<version>-<n>, write ffmpeg-asset.json
 git add scripts/cloud-build/ffmpeg-asset.json && git commit -m "fork: pin the FFmpeg asset of the cloud build"
 python3 -I scripts/shield_cloud_setup.py workflow  # push HEAD's shield-build.yml
 python3 -I scripts/shield_cloud_setup.py modal-secret   # the Modal Secret nuvio-shield-build, same keys as secrets

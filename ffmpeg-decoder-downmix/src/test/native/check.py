@@ -188,13 +188,12 @@ def check_alignment(tag, oracle, decoded, nch):
     """The decoded core peaks where the PCM sent to the core encoder peaks: no 512-sample lag."""
     for ch in range(nch):
         if nch == 6 and ch == LFE:
-            # Only the lag is judged (512 samples are half a period of the 50 Hz tone), because
-            # n7.0.2 itself encodes the 5.1 core's LFE badly: dcaenc's channel_reorder_lfe has -1
-            # for the LFE of 3/2 + LFE, so its filter history comes from the right surround. The
-            # tone comes out about 9 dB low and distorted. The XLL does not depend on the core.
+            # No impulse here, and dcaenc's LFE filter takes about 2 dB off a 50 Hz tone, which alone
+            # leaves 14 dB. FFmpeg before 9.1 also built the filter's history from the right
+            # surround: the tone was 9 dB low and distorted, 3 dB here.
             o, d = channel(oracle, ch, nch), channel(decoded, ch, nch)
             aligned, late = snr_db(o, d, 0), snr_db(o, d, UNIT)
-            check(aligned > late + 4,
+            check(aligned > 10 and aligned > late + 10,
                   "%s: LFE core SNR %.1f dB aligned vs %.1f dB one frame late" % (tag, aligned, late))
             continue
         o, d = channel(oracle, ch, nch), channel(decoded, ch, nch)
@@ -220,7 +219,7 @@ def case_eos(env, target, aac, rate, nch, packets, tag):
     frames = seg["encoder_frames"]
     check(run["failures"] == 0 and run["frame_mismatch"] == 0,
           "%s: encoded-sample count moves 512 per emitted unit" % tag)
-    check(seg["bad_core_size"] == 0 and seg["unparsed"] == 0, "%s: every core is 2012 bytes (n7.0.2 at 1509 kbit/s)" % tag)
+    check(seg["bad_core_size"] == 0 and seg["unparsed"] == 0, "%s: every core is 2012 bytes (dcaenc at 1509 kbit/s)" % tag)
     check(seg["units"] == frames - 1,
           "%s: units %d = frames sent %d - 1 (pre-roll dropped, zero frame flushes the last)" % (tag, seg["units"], frames))
     check(len(oracle) == frames * UNIT * nch_out(target, nch), "%s: oracle holds every sent frame" % tag)
