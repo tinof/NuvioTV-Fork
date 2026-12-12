@@ -30,6 +30,7 @@ DECODERS="aac aac_latm ac3 eac3 dca mlp truehd flac alac vorbis opus mp1 mp2 mp3
 ENCODERS="ac3 dca"
 
 out="${1:-$HOME/.local/share/nuvio-ffmpeg/ffmpeg-$VERSION}"
+case "$out" in /*) ;; *) out="$PWD/$out" ;; esac   # the build changes directory
 [ ! -e "$out" ] || { echo "$out exists; remove it or name another directory" >&2; exit 1; }
 sdk="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 bin="$(echo "$sdk/ndk/$NDK_VERSION/toolchains/llvm/prebuilt"/*/bin)"
