@@ -1,6 +1,6 @@
 """Build the Shield APK in the cloud and download it, verified: on Modal or on the private build repo.
 
-    python3 -I scripts/shield_cloud_build.py build --variant Debug|Benchmark --suffix .shield [--debuggable]
+    python3 -I scripts/shield_cloud_build.py build --variant Debug|Benchmark|Release --suffix .shield [--debuggable]
         --version-code 1580 --version-name 1.1.0-nt.10.shield [--rebuild] [--host modal|github]
 
 --host modal (the default) starts the function of scripts/cloud-build/modal_build.py in the private Modal
@@ -295,8 +295,8 @@ def build_inputs(args):
         raise CloudError(f"--version-code must be a whole number, was {args.version_code!r}", code=2)
     if not RE_NAME.fullmatch(args.version_name):
         raise CloudError(f"--version-name must match {RE_NAME.pattern}, was {args.version_name!r}", code=2)
-    if args.variant == "Benchmark" and args.debuggable:
-        raise CloudError("a Benchmark build is never debuggable", code=2)
+    if args.variant != "Debug" and args.debuggable:
+        raise CloudError(f"a {args.variant} build is never debuggable", code=2)
     return {"variant": args.variant, "suffix": args.suffix, "debuggable": bool(args.debuggable),
             "version_code": args.version_code, "version_name": args.version_name}
 
@@ -1117,7 +1117,7 @@ def main(argv=None):
                                      formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     build = commands.add_parser("build", help="build HEAD in the cloud (or reuse or attach), download and verify it")
-    build.add_argument("--variant", choices=("Debug", "Benchmark"), required=True)
+    build.add_argument("--variant", choices=("Debug", "Benchmark", "Release"), required=True)
     build.add_argument("--suffix", required=True, help="applicationId suffix, e.g. .shield")
     build.add_argument("--debuggable", action="store_true", help="pass -Pdebuggable=true (Debug only)")
     build.add_argument("--version-code", required=True)

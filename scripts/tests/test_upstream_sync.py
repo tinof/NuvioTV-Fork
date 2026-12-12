@@ -1768,6 +1768,7 @@ sys.exit(int(os.environ.get("FAKE_CLOUD_EXIT", "0")))
     def test_flags_the_cloud_cannot_take_exit_2_before_it_runs(self):
         for flags, message in ((["--allow-empty-config"], "--allow-empty-config needs --local"),
                                (["--benchmark", "--debuggable"], "a benchmark build is never debuggable"),
+                               (["--release", "--debuggable"], "a release build is never debuggable"),
                                (["--local", "--benchmark", "--debuggable"], "a benchmark build is never debuggable")):
             with self.subTest(flags=flags):
                 r = self.cloud(*flags)

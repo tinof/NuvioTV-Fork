@@ -315,8 +315,8 @@ def run(params, root, commit_volume, self_path, environ, fork=FORK):
         try:
             if not RE_COMMIT.fullmatch(commit):
                 raise BuildError(f"--commit must be a full 40-hex SHA, was {commit!r}", code=2)
-            if variant not in ("Debug", "Benchmark"):
-                raise BuildError(f"--variant must be Debug or Benchmark, was {variant!r}", code=2)
+            if variant not in ("Debug", "Benchmark", "Release"):
+                raise BuildError(f"--variant must be Debug, Benchmark or Release, was {variant!r}", code=2)
             log(f"== Modal build of {commit} for request {request}, task {environ.get('MODAL_TASK_ID', '?')}")
             resources(log)
             prune(root / "out", time.time(), log)
