@@ -14,7 +14,7 @@ import org.junit.Test;
 public final class DtsTranscodeTargetsTest {
 
   private static int choose(boolean hdAllowed, int override, boolean hdDirect, boolean coreDirect) {
-    return DtsTranscodeTargets.choose(true, true, hdAllowed, override, () -> hdDirect, () -> coreDirect);
+    return DtsTranscodeTargets.choose(true, true, hdAllowed, true, override, () -> hdDirect, () -> coreDirect);
   }
 
   @Test
@@ -57,9 +57,30 @@ public final class DtsTranscodeTargetsTest {
     assertEquals(CORE, choose(false, HD, true, true));
   }
 
+  private static int chooseSurround(boolean hdAllowed, int override, boolean hdDirect) {
+    return DtsTranscodeTargets.choose(
+        true, true, hdAllowed, /* coreAllowed= */ false, override, () -> hdDirect, () -> true);
+  }
+
+  @Test
+  public void surround_isDtsHdOrPcm_neverTheCore() {
+    assertEquals(HD, chooseSurround(true, AUTO, true));
+    assertEquals(NONE, chooseSurround(true, AUTO, false));
+    assertEquals(NONE, chooseSurround(false, AUTO, true));
+    assertEquals(NONE, chooseSurround(true, CORE, true));
+    assertEquals(HD, chooseSurround(true, HD, false));
+  }
+
+  @Test
+  public void hdChannelCount_keepsFivePointOneAndWritesTheRestAsStereo() {
+    assertEquals(6, DtsTranscodeTargets.hdChannelCount(6));
+    assertEquals(2, DtsTranscodeTargets.hdChannelCount(2));
+    assertEquals(2, DtsTranscodeTargets.hdChannelCount(1));
+  }
+
   @Test
   public void settingOffOrIneligible_givesNone() {
-    assertEquals(NONE, DtsTranscodeTargets.choose(false, true, true, AUTO, () -> true, () -> true));
-    assertEquals(NONE, DtsTranscodeTargets.choose(true, false, true, AUTO, () -> true, () -> true));
+    assertEquals(NONE, DtsTranscodeTargets.choose(false, true, true, true, AUTO, () -> true, () -> true));
+    assertEquals(NONE, DtsTranscodeTargets.choose(true, false, true, true, AUTO, () -> true, () -> true));
   }
 }

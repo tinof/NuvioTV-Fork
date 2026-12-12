@@ -61,7 +61,7 @@ public final class FfmpegAudioRenderer extends DecoderAudioRenderer<FfmpegAudioD
   public static final int DTS_SAMPLE_RATE = 48_000;
 
   /**
-   * {@link Format#id} of {@link #dtsHdOutputFormat()}. Media3 says a sink plays DTS-HD directly
+   * {@link Format#id} of {@link #dtsHdOutputFormat}. Media3 says a sink plays DTS-HD directly
    * when the output takes only DTS (it then opens the core); the app's sink recognises this id
    * and answers for DTS-HD itself, so the transcode never writes DTS-HD that plays as its core.
    */
@@ -79,6 +79,8 @@ public final class FfmpegAudioRenderer extends DecoderAudioRenderer<FfmpegAudioD
   private volatile boolean transcodeAacToDts;
   // Off by default: an app that does not know about DTS-HD MA gets today's DTS core transcode.
   private volatile boolean transcodeAacToDtsHd;
+  // Off by default: an app that does not know about 5.1 keeps its own path for it.
+  private volatile boolean dtsTranscodeSurround;
   private volatile int dtsTranscodeTargetOverride = DtsTranscodeTargets.AUTO;
 
   public FfmpegAudioRenderer() {
@@ -204,7 +206,9 @@ public final class FfmpegAudioRenderer extends DecoderAudioRenderer<FfmpegAudioD
     if (transcodeToDts) {
       outputEncoding =
           dtsTarget == DtsTranscodeTargets.HD ? C.ENCODING_DTS_HD : C.ENCODING_DTS;
-      nativeOutputChannelCount = 0;
+      // 6 makes the native side write 5.1, the layout the sink was asked for; 0 is mono or stereo.
+      nativeOutputChannelCount =
+          DtsTranscodeTargets.isSurround(format.channelCount) ? format.channelCount : 0;
       outputLayoutName = null;
       downmixActive = false;
     } else if (transcodeToAc3) {
@@ -242,10 +246,13 @@ public final class FfmpegAudioRenderer extends DecoderAudioRenderer<FfmpegAudioD
     checkNotNull(decoder);
     int encoding = decoder.getEncoding();
     if (encoding == C.ENCODING_DTS_HD) {
-      // Always stereo: a mono source is written as dual mono. No codecs string: Media3 maps
+      // 5.1 or stereo (a mono source is written as dual mono). No codecs string: Media3 maps
       // audio/vnd.dts.hd to ENCODING_DTS_HD whatever it says. Marked like the query, so the
       // app's sink knows the transcode from a real DTS-HD track when it configures.
-      return dtsHdOutputFormat().buildUpon().setSampleRate(decoder.getSampleRate()).build();
+      return dtsHdOutputFormat(decoder.getChannelCount())
+          .buildUpon()
+          .setSampleRate(decoder.getSampleRate())
+          .build();
     }
     if (encoding == C.ENCODING_DTS) {
       // A mono DTS bitstream still opens a stereo AudioTrack: passthrough bytes are opaque to the
@@ -332,6 +339,15 @@ public final class FfmpegAudioRenderer extends DecoderAudioRenderer<FfmpegAudioD
   }
 
   /**
+   * Sets whether 5.1 AAC and FLAC take the transcode too. Off by default. They go out as 5.1
+   * DTS-HD Master Audio or not at all: without DTS-HD output they keep the PCM path. The app's
+   * sink is given the same value, so both renderers agree on who takes the track.
+   */
+  public void setDtsTranscodeSurround(boolean allowed) {
+    this.dtsTranscodeSurround = allowed;
+  }
+
+  /**
    * Forces the transcode target for testing: {@link DtsTranscodeTargets#CORE}, {@link
    * DtsTranscodeTargets#HD} (skips the DTS-HD capability check, still needs DTS), or {@link
    * DtsTranscodeTargets#AUTO}.
@@ -389,8 +405,8 @@ public final class FfmpegAudioRenderer extends DecoderAudioRenderer<FfmpegAudioD
   }
 
   /**
-   * Channels in the DTS bitstream being written: 1 or 2 for the core, 2 for DTS-HD MA (dual mono
-   * for a mono source), 0 when not transcoding to DTS.
+   * Channels in the DTS bitstream being written: 1 or 2 for the core, 6 for DTS-HD MA of a 5.1
+   * source and else 2 (dual mono for a mono source), 0 when not transcoding to DTS.
    */
   public int getDtsTranscodeChannelCount() {
     @Nullable FfmpegAudioDecoder decoder = activeDecoder;
@@ -403,7 +419,7 @@ public final class FfmpegAudioRenderer extends DecoderAudioRenderer<FfmpegAudioD
         : 0;
   }
 
-  /** Mono or stereo AAC or FLAC that the DTS transcode accepts; see {@link DtsTranscodeTargets#isSource}. */
+  /** Mono, stereo or 5.1 AAC or FLAC that the DTS transcode accepts; see {@link DtsTranscodeTargets#isSource}. */
   public static boolean isDtsTranscodeSource(Format format) {
     return DtsTranscodeTargets.isSource(
         format.sampleMimeType,
@@ -421,12 +437,16 @@ public final class FfmpegAudioRenderer extends DecoderAudioRenderer<FfmpegAudioD
         .build();
   }
 
-  /** The sink format of the DTS-HD MA transcode, marked with {@link #DTS_HD_TRANSCODE_FORMAT_ID}. */
-  public static Format dtsHdOutputFormat() {
+  /**
+   * The sink format of the DTS-HD MA transcode of a source with this many channels, marked with
+   * {@link #DTS_HD_TRANSCODE_FORMAT_ID}. 5.1 says 6 channels, as a real 5.1 DTS-HD track does:
+   * its units need the 8-channel HDMI carrier, which the app's sink picks from this count.
+   */
+  public static Format dtsHdOutputFormat(int sourceChannelCount) {
     return new Format.Builder()
         .setId(DTS_HD_TRANSCODE_FORMAT_ID)
         .setSampleMimeType(MimeTypes.AUDIO_DTS_HD)
-        .setChannelCount(2)
+        .setChannelCount(DtsTranscodeTargets.hdChannelCount(sourceChannelCount))
         .setSampleRate(DTS_SAMPLE_RATE)
         .build();
   }
@@ -446,12 +466,18 @@ public final class FfmpegAudioRenderer extends DecoderAudioRenderer<FfmpegAudioD
   // getSinkFormatSupport, not sinkSupportsFormat: the app's sink applies Bluetooth, speed and the
   // passthrough policy in getFormatSupport only, and MediaCodec's decline asks the same question.
   private int dtsTranscodeTarget(Format format) {
+    boolean surround = DtsTranscodeTargets.isSurround(format.channelCount);
+    // A track already sent on as Dolby Digital 5.1 (setDeniedTranscodeMimes) stays on that path.
+    boolean surroundAllowed =
+        dtsTranscodeSurround && !deniedTranscodeMimes.contains(format.sampleMimeType);
     return DtsTranscodeTargets.choose(
         transcodeAacToDts,
-        isDtsTranscodeSource(format),
+        isDtsTranscodeSource(format) && (!surround || surroundAllowed),
         transcodeAacToDtsHd,
+        /* coreAllowed= */ !surround,
         dtsTranscodeTargetOverride,
-        () -> getSinkFormatSupport(dtsHdOutputFormat()) == AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY,
+        () -> getSinkFormatSupport(dtsHdOutputFormat(format.channelCount))
+            == AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY,
         () -> getSinkFormatSupport(dtsOutputFormat()) == AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY);
   }
 
