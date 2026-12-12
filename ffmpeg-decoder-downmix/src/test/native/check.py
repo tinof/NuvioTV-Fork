@@ -19,8 +19,12 @@ TARGET_DTS_HD = 3
 UNIT = 512
 AAC_FRAME = 1024
 TRIM = 1024  # priming of FFmpeg's native AAC encoder
-# Tight bound of a stereo unit with a 2012-byte core (DCAXLL_MAX_UNIT_BYTES_24).
+# Tight bound of a stereo and of a 5.1 unit with a 2012-byte core (DCAXLL_MAX_UNIT_BYTES_24).
 MAX_UNIT_BYTES = 5447
+MAX_SURROUND_UNIT_BYTES = 11951
+# One tone per 5.1 channel, in the order L, R, C, LFE, Ls, Rs.
+SURROUND_TONES = (440, 660, 880, 50, 330, 550)
+LFE = 3
 # End-of-stream loss without the last-sample flag: FIFO remainder (511) + resampler (about 108)
 # + the frame held back for alignment (512), in 48 kHz samples.
 MAX_UNFLAGGED_LOSS = 1131
@@ -44,6 +48,19 @@ class Env:
 
     def path(self, name):
         return os.path.join(self.work, name)
+
+    def make_surround(self, name, rate, args, layout, seconds=2.5):
+        """5.1 with its own tone per channel and, but for the LFE, the impulse of make_aac."""
+        out = self.path(name)
+        n = int(10000 * rate / 48000)
+        exprs = ["0.%02d*sin(2*PI*%d*t)%s" % (
+            20 if ch == LFE else 5, tone,
+            "" if ch == LFE else "+if(eq(n\\,%d)\\,%s0.8\\,0)" % (n, "-" if ch % 2 else ""))
+            for ch, tone in enumerate(SURROUND_TONES)]
+        subprocess.run([self.ffmpeg, "-nostdin", "-hide_banner", "-v", "error", "-y", "-filter_complex",
+                        "aevalsrc=exprs='%s':c=%s:s=%d:d=%s" % ("|".join(exprs), layout, rate, seconds)]
+                       + args + [out], check=True)
+        return out
 
     def make_aac(self, name, rate, channels, seconds=2.5, loud=False):
         """A low tone per channel plus an impulse at 48 kHz sample 10000 (opposite signs L/R).
@@ -77,6 +94,10 @@ class Env:
         subprocess.run([self.ffmpeg, "-nostdin", "-hide_banner", "-v", "error", "-y",
                         "-filter_complex", "aevalsrc=exprs='%s':s=%d:d=%s" % ("|".join(exprs), rate, seconds),
                         "-c:a", "flac"] + fmt + ["-frame_size", str(frame_size), "-f", "flac", flac], check=True)
+        return self.flac_packets(flac, pkts, rate, channels, frame_size)
+
+    def flac_packets(self, flac, pkts, rate, channels, frame_size):
+        """The driver's packet file for a FLAC file, its PCM as interleaved s32, its packet count."""
         data = open(flac, "rb").read()
         assert data[:4] == b"fLaC" and data[4] & 0x7F == 0 and int.from_bytes(data[5:8], "big") == 34
         streaminfo = data[8:42]
@@ -121,7 +142,7 @@ class Env:
 
     def probe(self, dts):
         p = subprocess.run([self.ffprobe, "-v", "error", "-f", "dts", "-show_entries",
-                            "stream=profile,channels,sample_rate", "-of", "default=nw=1", dts],
+                            "stream=profile,channels,channel_layout,sample_rate", "-of", "default=nw=1", dts],
                            capture_output=True, text=True)
         return dict(line.split("=", 1) for line in p.stdout.splitlines() if "=" in line)
 
@@ -166,6 +187,16 @@ def snr_db(ref, test, lag=0):
 def check_alignment(tag, oracle, decoded, nch):
     """The decoded core peaks where the PCM sent to the core encoder peaks: no 512-sample lag."""
     for ch in range(nch):
+        if nch == 6 and ch == LFE:
+            # Only the lag is judged (512 samples are half a period of the 50 Hz tone), because
+            # n7.0.2 itself encodes the 5.1 core's LFE badly: dcaenc's channel_reorder_lfe has -1
+            # for the LFE of 3/2 + LFE, so its filter history comes from the right surround. The
+            # tone comes out about 9 dB low and distorted. The XLL does not depend on the core.
+            o, d = channel(oracle, ch, nch), channel(decoded, ch, nch)
+            aligned, late = snr_db(o, d, 0), snr_db(o, d, UNIT)
+            check(aligned > late + 4,
+                  "%s: LFE core SNR %.1f dB aligned vs %.1f dB one frame late" % (tag, aligned, late))
+            continue
         o, d = channel(oracle, ch, nch), channel(decoded, ch, nch)
         po, pd = peak(o), peak(d)
         check(abs(po - pd) <= 1, "%s: ch%d core peak %d at the input peak %d" % (tag, ch, pd, po))
@@ -176,9 +207,14 @@ def check_alignment(tag, oracle, decoded, nch):
               "%s: ch%d core SNR %.1f dB aligned vs %.1f dB one frame late" % (tag, ch, aligned, late))
 
 
+def surround_args(nch):
+    """What the renderer passes for a 5.1 source (FfmpegAudioRenderer.createDecoder)."""
+    return ["--output-channels", "6"] if nch == 6 else []
+
+
 def case_eos(env, target, aac, rate, nch, packets, tag):
     """Flagged end of stream: nothing lost, only the last unit's padding added."""
-    out, oracle_path, st, _ = env.run(aac, target, tag)
+    out, oracle_path, st, _ = env.run(aac, target, tag, surround_args(nch))
     oracle = read_s32(oracle_path)
     run, seg = st["run"], st["segment0"]
     frames = seg["encoder_frames"]
@@ -196,7 +232,20 @@ def case_eos(env, target, aac, rate, nch, packets, tag):
 
 
 def nch_out(target, nch):
-    return 2 if target == TARGET_DTS_HD else nch
+    return (6 if nch == 6 else 2) if target == TARGET_DTS_HD else nch
+
+
+def tone_of(x, rate=48000):
+    """Which of SURROUND_TONES is strongest in x, after the impulse (a single-bin DFT per tone)."""
+    import math
+    x = x[24000:72000]
+
+    def power(f):
+        w = 2 * math.pi * f / rate
+        re = sum(v * math.cos(w * i) for i, v in enumerate(x))
+        im = sum(v * math.sin(w * i) for i, v in enumerate(x))
+        return re * re + im * im
+    return max(SURROUND_TONES, key=power)
 
 
 def run_core(env):
@@ -230,7 +279,7 @@ def case_unflagged(env, target, aac, nch, packets, tag):
 
 def case_reset(env, target, aac, nch, tag):
     """A seek: the reset drops what the encoder holds; after it, packet 0 is dropped again."""
-    out, oracle_path, st, _ = env.run(aac, target, tag, [
+    out, oracle_path, st, _ = env.run(aac, target, tag, surround_args(nch) + [
         "--reset-at", "50", "--resume-from", "70",
         "--out-after-reset", env.path(tag + "_after.dts"),
         "--oracle-after-reset", env.path(tag + "_after.s32")])
@@ -255,7 +304,7 @@ def case_reset(env, target, aac, nch, tag):
 def case_seek(env, target, aac, nch, start_us, tag, expect_drop):
     """A seek that resumes at packet 70 with a later target: the input-time skip and the
     output-time discard together make the output start at the first unit at or after the target."""
-    out, oracle_path, st, _ = env.run(aac, target, tag, [
+    out, oracle_path, st, _ = env.run(aac, target, tag, surround_args(nch) + [
         "--reset-at", "50", "--resume-from", "70", "--start-us", str(start_us),
         "--out-after-reset", env.path(tag + "_after.dts"),
         "--oracle-after-reset", env.path(tag + "_after.s32")])
@@ -278,6 +327,8 @@ def case_seek(env, target, aac, nch, start_us, tag, expect_drop):
     rc, core, err = env.decode(env.path(tag + "_after.dts"), core_only=True)
     check(rc == 0 and len(core) == len(expected), "%s: the cut stream decodes" % tag)
     for ch in range(n):
+        if n == 6 and ch == LFE:
+            continue  # judged by check_alignment; the XLL below covers the cut
         o, d = channel(expected, ch, n), channel(core, ch, n)
         aligned, late = snr_db(o, d, 0), snr_db(o, d, UNIT)
         check(aligned > 20 and aligned > late + 10,
@@ -302,7 +353,7 @@ def main():
     ap.add_argument("--driver", required=True)
     ap.add_argument("--work", required=True)
     ap.add_argument("--ffmpeg", default="/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg")
-    ap.add_argument("--targets", default="core,hd,flac")
+    ap.add_argument("--targets", default="core,hd,flac,surround")
     args = ap.parse_args()
     env = Env(args)
     targets = args.targets.split(",")
@@ -312,6 +363,8 @@ def main():
         run_hd(env)
     if "flac" in targets:
         run_flac(env)
+    if "surround" in targets:
+        run_surround(env)
     print("\n%s" % ("ALL HOST CHECKS PASSED" if not failures else "%d CHECKS FAILED" % len(failures)))
     return 1 if failures else 0
 
@@ -425,6 +478,74 @@ def run_flac(env):
                 sent = [channel(oracle, ch, 2)[:total] for ch in range(2)]
                 src = [channel(pcm, min(ch, nch - 1), nch) for ch in range(2)]
                 check(sent == src, "%s: the DTS-HD MA carries the FLAC PCM bit for bit" % t)
+
+
+def check_surround(env, tag, out, oracle, st):
+    """What every 5.1 DTS-HD MA output must be. A core the writer refuses would go out as a plain
+    core with one log line, so the unit counts matter as much as the decode."""
+    seg, hd, run = st["segment0"], st["hd"], st["run"]
+    check(run["channel_count"] == 6 and run["sample_rate"] == 48000, "%s: decoder reports 48000 Hz 6 ch" % tag)
+    check(seg["bad_core_size"] == 0 and seg["unparsed"] == 0, "%s: every core is 2012 bytes" % tag)
+    check(seg["hd_units"] == seg["units"] > 0 and seg["core_only_units"] == 0, "%s: every unit is core + ExSS" % tag)
+    check(hd["hd_writer_errors"] == 0 and hd["hd_clipped"] == 0, "%s: no writer errors or clipping" % tag)
+    check(hd["hd_unit_bound"] == MAX_SURROUND_UNIT_BYTES and seg["max_unit"] <= MAX_SURROUND_UNIT_BYTES,
+          "%s: largest unit %d <= tight bound %d" % (tag, seg["max_unit"], MAX_SURROUND_UNIT_BYTES))
+    info = env.probe(out)
+    check((info.get("profile"), info.get("channels"), info.get("channel_layout")) == ("DTS-HD MA", "6", "5.1(side)"),
+          "%s: probes as %s %s ch %s" % (tag, info.get("profile"), info.get("channels"), info.get("channel_layout")))
+    rc, dec, err = env.decode(out)
+    check(rc == 0 and "XLL" not in err, "%s: strict XLL decode ok %s" % (tag, err.strip()[:200]))
+    check(len(dec) == len(oracle) - UNIT * 6 and dec == oracle[: len(dec)],
+          "%s: XLL decodes bit-exactly to the PCM sent to the core encoder, all six channels" % tag)
+    check(all(v & 0xFF == 0 for v in oracle), "%s: the core encoder got the 24-bit values" % tag)
+    return dec
+
+
+def run_surround(env):
+    """5.1 sources, DTS-HD MA only. AAC (back surrounds in FFmpeg's decoder) at 48 and 44.1 kHz with
+    a reset and seeks, FLAC with side and with back surrounds bit for bit, and sources announced as
+    5.1 that decode to fewer channels."""
+    for rate in (48000, 44100):
+        tag = "hd51_aac_%d" % rate
+        aac = env.make_surround("in_%d_6.aac" % rate, rate, ["-c:a", "aac", "-b:a", "512k", "-f", "adts"], "5.1")
+        packets = count_adts(aac)
+        out, oracle, st = case_eos(env, TARGET_DTS_HD, aac, rate, 6, packets, tag)
+        dec = check_surround(env, tag, out, oracle, st)
+        tones = [tone_of(channel(dec, ch, 6)) for ch in range(6)]
+        check(tones == list(SURROUND_TONES), "%s: each channel plays its own tone %s" % (tag, tones))
+        rc, core, err = env.decode(out, core_only=True)
+        check(rc == 0 and len(core) == len(dec), "%s: the core alone decodes to the same length" % tag)
+        check_alignment(tag + " core", oracle, core, 6)
+        if rate == 48000:
+            case_reset(env, TARGET_DTS_HD, aac, 6, "hd51_reset")
+            for name, start, drop in (("hd51_seek_mid", 80 * 21333 + 5000, False),
+                                      ("hd51_seek_on", 81 * 64000 // 3, True)):
+                case_seek(env, TARGET_DTS_HD, aac, 6, start, name, drop)
+    for rate, bits, block, layout in ((48000, 24, 4096, "5.1(side)"), (48000, 16, 32768, "5.1"),
+                                      (96000, 24, 4096, "5.1")):
+        tag = "hd51_flac_%d_%dbit_%s" % (rate, bits, "side" if "side" in layout else "back")
+        fmt = ["-sample_fmt", "s16"] if bits == 16 else ["-sample_fmt", "s32", "-bits_per_raw_sample", "24"]
+        flac = env.make_surround("in_" + tag + ".flac", rate,
+                                 ["-c:a", "flac"] + fmt + ["-frame_size", str(block), "-f", "flac"], layout)
+        pkts, pcm, _ = env.flac_packets(flac, env.path("in_" + tag + ".pkts"), rate, 6, block)
+        out, oracle_path, st, _ = env.run(pkts, TARGET_DTS_HD, tag, ["--codec", "flac"] + surround_args(6), trim=0)
+        oracle = read_s32(oracle_path)
+        check_surround(env, tag, out, oracle, st)
+        total = -(-len(pcm) // 6 * 48000 // rate)
+        check(st["segment0"]["units"] * UNIT == (total + UNIT - 1) // UNIT * UNIT,
+              "%s: %d units cover all %d samples at 48 kHz" % (tag, st["segment0"]["units"], total))
+        if block == 32768:
+            check(st["run"]["grow_calls"] > 0, "%s: the output buffer grew (%d calls)" % (tag, st["run"]["grow_calls"]))
+        if rate == 48000:
+            check(oracle[: len(pcm)] == pcm, "%s: the DTS-HD MA carries the FLAC PCM bit for bit" % tag)
+    for nch, playing in ((1, (2,)), (2, (0, 1))):
+        # The encoder keeps the announced 5.1; the decoded channels go to their own speakers.
+        tag = "hd51_from_%dch" % nch
+        aac = env.make_aac("in_48000_%d.aac" % nch, 48000, nch)
+        out, oracle_path, st, _ = env.run(aac, TARGET_DTS_HD, tag, surround_args(6))
+        dec = check_surround(env, tag, out, read_s32(oracle_path), st)
+        check([any(channel(dec, ch, 6)) for ch in range(6)] == [ch in playing for ch in range(6)],
+              "%s: only channels %s play" % (tag, list(playing)))
 
 
 if __name__ == "__main__":
