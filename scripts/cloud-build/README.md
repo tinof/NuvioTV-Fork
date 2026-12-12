@@ -59,8 +59,9 @@ again after a change to `local.properties` or the keystore, `workflow` after a c
 failure names `--github`.
 
 ```sh
+scripts/shield_build_install.sh --release --install               # the production build for daily use, on Modal
 scripts/shield_build_install.sh --install                         # debug .shield of HEAD on Modal, then adb install
-scripts/shield_build_install.sh --github --install                # the same build on GitHub
+scripts/shield_build_install.sh --github --install                # the same debug build on GitHub
 scripts/shield_build_install.sh --benchmark                       # the benchmark build, no install
 scripts/shield_build_install.sh --debuggable --suffix .shielddbg  # a debuggable build beside .shield
 ```
@@ -85,7 +86,8 @@ script stops and names `--local`. `scripts/shield_cloud_build.py` does the cloud
   and needs no gh.
 
 The rest is the local build's tail: protected-apk with the downloaded stamp, the package and certificate,
-the row in `.local/shield-builds.tsv` and, with `--install`, the install over adb. A cloud row has a
+the row in `.local/shield-builds.tsv` and, with `--install`, the install over adb (with `--release` also the
+profile compile on the Shield). A cloud row has a
 sixth column `cloud:<run id>`; a Modal run id is the app id (`ap-…`). apksigner and keytool need a Java runtime of any version (`JAVA17_HOME`,
 `JAVA_HOME` or `/usr/libexec/java_home`). `--allow-empty-config` needs `--local`, and
 `--debuggable` with `--release` or `--benchmark` exits 2.
