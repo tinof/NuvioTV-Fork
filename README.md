@@ -150,9 +150,11 @@ stream's static SEI. An HDR10+ track gets its L1 from its own HDR10+ metadata.
 The per-profile setting "Transcode AAC and FLAC to DTS" is off by default. It is for a DTS upmixer such
 as the HT-A9's Neural:X.
 
-- Mono and stereo AAC and FLAC go to the receiver as DTS-HD Master Audio (DTS core + lossless XLL) when
-  the output lists DTS-HD.
-- Otherwise they go out as the DTS core (1.5 Mbps). Both run at 48 kHz.
+- Mono, stereo and 5.1 AAC and FLAC go to the receiver as DTS-HD Master Audio (DTS core + lossless XLL)
+  when the output lists DTS-HD.
+- Otherwise mono and stereo go out as the DTS core (1.5 Mbps), and 5.1 stays PCM. The output is always
+  48 kHz.
+- Force AC-3 and a downmix below 5.1 take priority for 5.1 tracks.
 - FLAC above 48 kHz is resampled to 48 kHz. In DTS-HD MA, mono plays the same signal on left and right.
 - It needs an output that accepts DTS. Bluetooth and speeds other than 1x stay PCM.
 
