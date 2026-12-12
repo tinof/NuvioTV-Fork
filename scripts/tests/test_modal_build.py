@@ -441,7 +441,7 @@ class BodyTest(unittest.TestCase):
         self.assertFalse((self.record / "env-names").exists())
 
     def test_bad_inputs_get_a_failed_status_and_a_bad_request_touches_nothing(self):
-        status, _ = self.run_body(variant="Release")
+        status, _ = self.run_body(variant="Profile")
         self.assertEqual((False, 2), (status["ok"], status["exit_code"]))
         self.assertFalse((self.record / "env-names").exists())
         with self.assertRaises(SystemExit):
