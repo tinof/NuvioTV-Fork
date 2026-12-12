@@ -145,7 +145,8 @@ has no setting, upstream's new default applies on the Shield too, with no fork s
 - The FFmpeg module mixes the LFE into stereo downmixes at -6 dB (a1359b2e6). The committed decoder AAR is still
   the fork's, built before that change, so only local module builds have it (`app/libs/README.md`).
 - Updates can install in the background on Android 12 and newer, off by default. The Shield (Android 11) still
-  asks before installing.
+  asks before installing. Since 2026-12-12 a build with an application id suffix, such as `.shield`, does not
+  check for updates.
 
 Measurements taken before 2026-10-26 predate these defaults.
 
