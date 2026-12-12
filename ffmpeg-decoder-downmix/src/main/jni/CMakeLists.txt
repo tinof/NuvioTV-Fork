@@ -65,6 +65,9 @@ set_source_files_properties(dcaxll/dcaxll_enc.c dcaxll/dtshd_stage.c
 # FFmpeg ships a top-level file named VERSION. On case-insensitive hosts a
 # regular -I for the FFmpeg root can shadow libc++'s <version> header. Search
 # the FFmpeg root only after the toolchain's system include directories.
+# Debug builds run on the Shield too, and at -O0 the lossless writer takes about 7 times the CPU.
+target_compile_options(ffmpegJNI PRIVATE -O2)
+
 target_compile_options(ffmpegJNI PRIVATE
                        "-idirafter"
                        "${ffmpeg_include_dir}")
