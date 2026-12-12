@@ -22,7 +22,8 @@ internal object FfmpegRendererDtsHd {
 
     private const val TAG = "FfmpegRendererDtsHd"
 
-    private class Api(val setHd: Method, val setOverride: Method, val getTarget: Method)
+    // setSurround came after the other three, so it can be missing on its own.
+    private class Api(val setHd: Method, val setOverride: Method, val getTarget: Method, val setSurround: Method?)
 
     private val api: Api? by lazy {
         runCatching {
@@ -30,13 +31,19 @@ internal object FfmpegRendererDtsHd {
             Api(
                 setHd = cls.getMethod("setTranscodeAacToDtsHd", Boolean::class.javaPrimitiveType),
                 setOverride = cls.getMethod("setDtsTranscodeTargetOverride", Int::class.javaPrimitiveType),
-                getTarget = cls.getMethod("getDtsTranscodeTarget")
+                getTarget = cls.getMethod("getDtsTranscodeTarget"),
+                setSurround = runCatching {
+                    cls.getMethod("setDtsTranscodeSurround", Boolean::class.javaPrimitiveType)
+                }.getOrNull()
             )
         }.getOrNull()
     }
 
     /** Whether the FFmpeg renderer in this build can write DTS-HD MA. */
     val writesHd: Boolean get() = api != null
+
+    /** Whether the FFmpeg renderer in this build writes 5.1 DTS-HD MA for 5.1 AAC and FLAC. */
+    val writesSurround: Boolean get() = api?.setSurround != null
 
     /**
      * Whether the FFmpeg renderer in this build transcodes FLAC to DTS. Asked of the renderer's
@@ -68,10 +75,16 @@ internal object FfmpegRendererDtsHd {
         else -> AacToDtsRouting.Target.NONE
     }
 
-    fun apply(renderer: FfmpegAudioRenderer, hdAllowed: Boolean, override: AacToDtsRouting.Target?) {
+    fun apply(
+        renderer: FfmpegAudioRenderer,
+        hdAllowed: Boolean,
+        surroundAllowed: Boolean,
+        override: AacToDtsRouting.Target?
+    ) {
         val api = api ?: return
         runCatching {
             api.setHd.invoke(renderer, hdAllowed)
+            api.setSurround?.invoke(renderer, surroundAllowed)
             api.setOverride.invoke(renderer, overrideValue(override))
         }.onFailure { Log.w(TAG, "DTS-HD settings not applied: $it") }
     }

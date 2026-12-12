@@ -241,6 +241,7 @@ internal suspend fun <T> audioServiceRead(
 internal data class AacToDtsRendererFlags(
     val transcode: Boolean,
     val hdAllowed: Boolean,
+    val surroundAllowed: Boolean,
     val override: AacToDtsRouting.Target?
 )
 
@@ -254,8 +255,11 @@ internal fun aacToDtsRendererFlags(
     sink: PlaybackSpeedAwareAudioSink?,
     live: () -> AacToDtsRendererFlags
 ): AacToDtsRendererFlags =
-    sink?.let { AacToDtsRendererFlags(it.transcodeAacToDts, it.transcodeAacToDtsHd, it.dtsTargetOverride) }
-        ?: live()
+    sink?.let {
+        AacToDtsRendererFlags(
+            it.transcodeAacToDts, it.transcodeAacToDtsHd, it.dtsTranscodeSurround, it.dtsTargetOverride
+        )
+    } ?: live()
 
 private fun PlayerRuntimeController.liveAacToDtsRendererFlags(settings: PlayerSettings): AacToDtsRendererFlags {
     val override = aacToDtsTargetOverride()
@@ -263,6 +267,7 @@ private fun PlayerRuntimeController.liveAacToDtsRendererFlags(settings: PlayerSe
         transcode = settings.transcodeAacToDts && settings.decoderPriority != 0 &&
             currentStreamUrl !in aacToDtsOffStreamUrls,
         hdAllowed = aacToDtsHdAllowed(currentStreamUrl, override),
+        surroundAllowed = dtsTranscodeSurroundAllowed(settings),
         override = override
     )
 }
@@ -288,6 +293,7 @@ private suspend fun PlayerRuntimeController.commitSurroundResolution(
         deniedTranscodeMimes = surround.deniedTranscodeMimes,
         transcodeAacToDts = dts.transcode,
         transcodeAacToDtsHd = dts.hdAllowed,
+        dtsTranscodeSurround = dts.surroundAllowed,
         aacToDtsTargetOverride = dts.override
     )
     val changed = surroundResolveNeedsReselect(lastAppliedSurroundResolve, surround) || policyChanged
