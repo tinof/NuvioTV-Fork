@@ -92,6 +92,7 @@ Newest first. One line per step. The full text is in [`docs/ROADMAP_LOG.md`](doc
 
 | Date | Step | Items | Where |
 |------|------|-------|-------|
+| 2026-12-13 | Q6.22 closed: the decoder module links FFmpeg 9.1 instead of n7.0.2; the DTS transcode stays bit-exact, the LFE of the 5.1 core is right, and no Dolby Vision code uses FFmpeg. | Q6 | [log](docs/ROADMAP_LOG.md), PR #127 |
 | 2026-12-12 | Q6.20 closed: 5.1 AAC and FLAC go out as 5.1 DTS-HD MA, bit-exact, or stay PCM; the writer is dcaxll `f3cc38a` with unchanged mono and stereo output; the first title played on the HT-A9, the rest of the device check is Q6.21. | Q6 | [log](docs/ROADMAP_LOG.md), PR #126 |
 | 2026-12-10 | DV8.8 closed: the player's badge row and the stats HUD's DV row show the CM version the TV gets for a Dolby Vision picture, and whether the box upgraded it to CM v4.0 with or without the manifest's look. | DV8 | [log](docs/ROADMAP_LOG.md), PR #125 |
 | 2026-12-09 | DV8.6 closed: a labelled Profile 8.1 or converted Profile 7 MKV fetches its playback manifest during the CM v4.0 upgrade, and each matched frame gets the look on top of its own L1 and trims; the C9 check is DV8.7. | DV8 | [log](docs/ROADMAP_LOG.md), PR #124 |
@@ -462,7 +463,7 @@ the mode restore on every new player and HDR10 as Dolby Vision from a manifest a
 ### Q6: Transcode AAC to DTS
 
 - **Status:** Partial. A per-profile setting, default off, sends mono, stereo and (since Q6.20, log) 5.1 AAC and
-  FLAC to the owner's HT-A9 and its Neural:X upmixer as DTS-HD MA; device checks and the FFmpeg upgrade are open.
+  FLAC to the owner's HT-A9 and its Neural:X upmixer as DTS-HD MA; the rest of the device checks is open.
 - **What it does:** DTS-HD Master Audio (DTS core + lossless XLL) when the output lists DTS-HD. Without it, mono and
   stereo take the DTS core (FFmpeg `dca`, 48 kHz, 1509 kbit/s), else PCM, and 5.1 stays PCM. Design, evidence,
   measurements, review findings and build steps: [`docs/aac-to-dts/DESIGN.md`](docs/aac-to-dts/DESIGN.md) and, for
@@ -535,11 +536,6 @@ the mode restore on every new player and HDR10 as Dolby Vision from a manifest a
   `dcaxll_51_chid_video.mkv` (every channel from its own speaker, LFE included), seeks, pause, the end of a title,
   and a switch between a 5.1 and a 2.0 track. Gate: the HT-A9 shows DTS-HD MA 5.1, no `audioSinkError`, no repeated
   underruns. One 48 kHz 5.1 title played flawlessly on 2026-12-12 (DESIGN.md §11).
-- [Q6.22][desk] Move the linked FFmpeg from n7.0.2 to the newest release that keeps the DTS transcode bit-exact and
-  encodes the 5.1 core's LFE right (owner, 2026-12-12): new static libraries, a new pinned asset, the host test
-  against the same version. First check what the Dolby Vision code takes from FFmpeg. Gate: the host test passes with
-  the LFE judged like the other channels, the cloud build links the new asset, then a device check of a DTS
-  transcode and a Dolby Vision title.
 - [Q6.19][desk] Turn on adaptive prediction (`max_adapt_order` 15 in `dtshd_stage.c`) once the HT-A9 has played
   `dcaxll_stereo_tones_lpc_video.mkv` from `dts-hdma/out/hw-test/with-video/` as DTS-HD MA with sound (owner). It
   roughly halves the XLL bit rate of decoded AAC; the audio stays lossless either way. Gate: host test

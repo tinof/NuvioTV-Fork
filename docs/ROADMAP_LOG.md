@@ -10,6 +10,26 @@ from the second. Line numbers are as of commit 8db45982c.
 From 2026-10-16, roadmap steps carry stable IDs (`<item>.<n>`, for example `R2.1`), and entries from then
 on name the step ID and the PR.
 
+## 2026-12-13: Q6.22 FFmpeg 9.1 in the decoder module (PR #127)
+
+- [Q6.22][desk] Move the linked FFmpeg from n7.0.2 to the newest release that keeps the DTS transcode bit-exact and
+  encodes the 5.1 core's LFE right (owner, 2026-12-12): new static libraries, a new pinned asset, the host test
+  against the same version. First check what the Dolby Vision code takes from FFmpeg. Gate: the host test passes with
+  the LFE judged like the other channels, the cloud build links the new asset, then a device check of a DTS
+  transcode and a Dolby Vision title.
+
+- **Why:** the owner asked for the newest FFmpeg that works with the DTS and Dolby Vision work.
+- **Change:** `scripts/build_ffmpeg_libs.sh` builds the libraries from the signed 9.1 release; the cloud build links
+  the new pinned asset `ffmpeg-n9.1-1`. `ffmpeg_jni.cc` is unchanged. FFmpeg 9.1 fixes the LFE of the 5.1 core itself,
+  so no patch is carried. No Dolby Vision code links FFmpeg.
+- **Evidence:** DESIGN.md §12. Host test 407 checks, the LFE now at 13.8 dB SNR (n7.0.2: 3 dB); decode comparison of both
+  versions; app unit tests and `scripts/tests`.
+- **Device, 2026-12-12/13:** the owner reports that a DTS transcode and a Dolby Vision title play perfectly. They ran on
+  the production build (`--release`, db4fe5588), which contains this branch. The app ran six hours in one process with
+  no crash. The log had rotated past the DTS title, so its `transcode:` line was not captured.
+- **Review:** CodeRabbit raised one finding: a relative output folder of the build script was deleted with a success
+  message (fixed, `test_relative_out_dir_is_the_callers`). The Neon extra pass was skipped.
+
 ## 2026-12-12: Q6.20 5.1 AAC and FLAC as 5.1 DTS-HD MA (PR #126)
 
 - [Q6.20][desk] AAC and FLAC with 5.1 channels go out as 5.1 DTS-HD MA when the output lists DTS-HD, else they stay
