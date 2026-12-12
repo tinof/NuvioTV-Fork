@@ -206,7 +206,10 @@ android {
         buildConfigField("String", "GITHUB_OWNER", "\"ysosrs123\"")
         buildConfigField("String", "GITHUB_REPO", "\"NuvioTV-Fork\"")
         buildConfigField("String", "GITHUB_REPO_NEW_NAME", "\"Nuvio-Arc\"")
-        buildConfigField("boolean", "UPDATE_CHECK_ENABLED", "true")
+        // Off for a build with an application id of its own (the Shield's .shield): upstream's releases
+        // carry another id and key, so an update would install a second app beside it.
+        val ownApplicationId = !providers.gradleProperty("nuvioAppIdSuffix").orNull.isNullOrBlank()
+        buildConfigField("boolean", "UPDATE_CHECK_ENABLED", (!ownApplicationId).toString())
     }
 
     flavorDimensions += "distribution"
