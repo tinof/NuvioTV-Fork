@@ -9,6 +9,9 @@ import androidx.media3.exoplayer.audio.AudioSink
 import com.nuvio.tv.core.player.AacToDtsRouting
 import com.nuvio.tv.core.player.AacToDtsRouting.Target
 import com.nuvio.tv.core.player.AudioPassthroughPolicy
+import com.nuvio.tv.data.local.AudioOutputChannels
+import com.nuvio.tv.data.local.PlayerSettings
+import com.nuvio.tv.data.local.SurroundChannelTarget
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -56,6 +59,45 @@ class AacToDtsRoutingTest {
     }
 
     @Test
+    fun fivePointOne_isEligibleOnlyWhenAllowed() {
+        assertTrue(AacToDtsRouting.isEligibleSource(aac(6), surroundAllowed = true))
+        assertTrue(AacToDtsRouting.isEligibleSource(flac(6), flacAllowed = true, surroundAllowed = true))
+        assertFalse(AacToDtsRouting.isEligibleSource(flac(6), flacAllowed = false, surroundAllowed = true))
+        assertFalse(AacToDtsRouting.isEligibleSource(aac(6, codecs = "mp4a.40.42"), surroundAllowed = true))
+        for (channels in listOf(Format.NO_VALUE, 0, 3, 4, 5, 7, 8)) {
+            assertFalse("$channels", AacToDtsRouting.isEligibleSource(aac(channels), surroundAllowed = true))
+        }
+    }
+
+    @Test
+    fun surroundAllowed_yieldsToForceAc3AndToFewerSpeakers() {
+        assertTrue(AacToDtsRouting.surroundAllowed(true, false, null, null))
+        assertTrue(AacToDtsRouting.surroundAllowed(true, false, 6, 8))
+        assertFalse(AacToDtsRouting.surroundAllowed(false, false, null, null))
+        assertFalse(AacToDtsRouting.surroundAllowed(true, true, null, null))
+        assertFalse(AacToDtsRouting.surroundAllowed(true, false, 2, null))
+        assertFalse(AacToDtsRouting.surroundAllowed(true, false, null, 2))
+    }
+
+    @Test
+    fun surroundAllowed_followsTheSettings() {
+        val settings = PlayerSettings()
+        assertTrue(dtsTranscodeSurroundAllowed(settings, true))
+        assertFalse(dtsTranscodeSurroundAllowed(settings, false))
+        assertFalse(dtsTranscodeSurroundAllowed(settings.copy(forceOpticalPassthrough = true), true))
+        assertFalse(dtsTranscodeSurroundAllowed(settings.copy(surroundChannelTarget = SurroundChannelTarget.CH_2_0), true))
+        assertTrue(dtsTranscodeSurroundAllowed(settings.copy(surroundChannelTarget = SurroundChannelTarget.CH_5_1), true))
+        val stereo = settings.copy(audioOutputChannels = AudioOutputChannels.CHANNELS_2_0)
+        assertTrue(dtsTranscodeSurroundAllowed(stereo, true))
+        assertFalse(dtsTranscodeSurroundAllowed(stereo.copy(downmixEnabled = true), true))
+        assertTrue(
+            dtsTranscodeSurroundAllowed(
+                settings.copy(downmixEnabled = true, audioOutputChannels = AudioOutputChannels.CHANNELS_5_1), true
+            )
+        )
+    }
+
+    @Test
     fun otherCodecs_areNotEligible() {
         for (mime in listOf(MimeTypes.AUDIO_AC3, MimeTypes.AUDIO_E_AC3, MimeTypes.AUDIO_OPUS, MimeTypes.AUDIO_DTS)) {
             val format = Format.Builder().setSampleMimeType(mime).setChannelCount(2).setSampleRate(48_000).build()
@@ -67,7 +109,8 @@ class AacToDtsRoutingTest {
     fun sinkPrefersDts_onlyWhenTheSettingIsOnAndDtsCanPlay() {
         assertTrue(sink().prefersDtsTranscode(aac(2)))
         assertFalse(sink(transcodeAacToDts = false).prefersDtsTranscode(aac(2)))
-        assertFalse(sink().prefersDtsTranscode(aac(6)))
+        // 5.1 needs the surround switch, which the AAR in app/libs never gets.
+        assertFalse(sink(hdAllowed = true, pinned = both).prefersDtsTranscode(aac(6)))
         assertFalse(sink(platformSupportsDts = false).prefersDtsTranscode(aac(2)))
     }
 
@@ -142,6 +185,12 @@ class AacToDtsRoutingTest {
                 .getMethod("setTranscodeAacToDtsHd", Boolean::class.javaPrimitiveType)
         }.isSuccess
         assertEquals(hasApi, FfmpegRendererDtsHd.writesHd)
+        // And so does 5.1, which needs the HD API too.
+        val hasSurround = runCatching {
+            androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer::class.java
+                .getMethod("setDtsTranscodeSurround", Boolean::class.javaPrimitiveType)
+        }.isSuccess
+        assertEquals(hasSurround, FfmpegRendererDtsHd.writesSurround)
     }
 
     @Test
@@ -151,6 +200,48 @@ class AacToDtsRoutingTest {
         assertFalse(AacToDtsRouting.isDtsHdTranscodeOutput(realDtsHd))
         assertFalse(AacToDtsRouting.isDtsHdTranscodeOutput(AacToDtsRouting.DTS_OUTPUT_FORMAT))
     }
+
+    @Test
+    fun fivePointOne_asksForAndWritesSixChannels() {
+        assertEquals(6, AacToDtsRouting.hdOutputFormat(6).channelCount)
+        assertEquals(AacToDtsRouting.DTS_HD_OUTPUT_FORMAT, AacToDtsRouting.hdOutputFormat(2))
+        assertEquals(AacToDtsRouting.DTS_HD_OUTPUT_FORMAT, AacToDtsRouting.hdOutputFormat(1))
+        assertTrue(AacToDtsRouting.isDtsHdTranscodeOutput(AacToDtsRouting.DTS_HD_SURROUND_OUTPUT_FORMAT))
+    }
+
+    @Test
+    fun sinkTarget_fivePointOneIsDtsHdOrPcm() {
+        val surround = sink(hdAllowed = true, pinned = both, surround = true)
+        assertEquals(Target.HD, surround.dtsTranscodeTarget(aac(6)))
+        assertEquals(AacToDtsRouting.DTS_HD_SURROUND_OUTPUT_FORMAT, surround.dtsTranscodeOutputFormat(aac(6)))
+        assertEquals(AacToDtsRouting.DTS_HD_OUTPUT_FORMAT, surround.dtsTranscodeOutputFormat(aac(2)))
+        // No DTS-HD on the output, a step-down or a forced core: stereo takes the core, 5.1 stays PCM.
+        val withoutHd = listOf(
+            sink(hdAllowed = true, pinned = setOf(C.ENCODING_DTS), surround = true),
+            sink(hdAllowed = false, pinned = both, surround = true),
+            sink(hdAllowed = true, pinned = both, forced = Target.CORE, surround = true)
+        )
+        for (sink in withoutHd) {
+            assertEquals(Target.CORE, sink.dtsTranscodeTarget(aac(2)))
+            assertEquals(Target.NONE, sink.dtsTranscodeTarget(aac(6)))
+            assertNull(sink.dtsTranscodeOutputFormat(aac(6)))
+        }
+        // The query carries the six channels: an output that takes DTS-HD in stereo only says no.
+        assertEquals(
+            Target.NONE,
+            sink(hdAllowed = true, pinned = both, surround = true, maxChannels = 2).dtsTranscodeTarget(aac(6))
+        )
+    }
+
+    @Test
+    fun sinkTarget_surroundAacOnTheDolbyDigitalPathStaysThere() {
+        val sink = sink(hdAllowed = true, pinned = both, surround = true)
+        sink.setAc3TranscodeMimes(setOf(MimeTypes.AUDIO_AAC))
+        assertEquals(Target.NONE, sink.dtsTranscodeTarget(aac(6)))
+        assertEquals(Target.HD, sink.dtsTranscodeTarget(aac(2)))
+    }
+
+    private val both = setOf(C.ENCODING_DTS, C.ENCODING_DTS_HD)
 
     // --- the sink's answer (Codex 1: Media3 opens the core for DTS-HD on a DTS-only output) ---
 
@@ -246,9 +337,11 @@ class AacToDtsRoutingTest {
     fun rendererFlags_followTheSinkNotTheLiveValues() {
         // A debug switch set mid-playback (or a latched step-down) must not split the renderer
         // from the sink: the in-place resolve gives the renderer the sink's build-time values.
-        val built = sink(hdAllowed = true, pinned = setOf(C.ENCODING_DTS, C.ENCODING_DTS_HD))
-        val live = AacToDtsRendererFlags(transcode = true, hdAllowed = false, override = Target.CORE)
-        assertEquals(AacToDtsRendererFlags(true, true, null), aacToDtsRendererFlags(built) { live })
+        val built = sink(hdAllowed = true, pinned = setOf(C.ENCODING_DTS, C.ENCODING_DTS_HD), surround = true)
+        val live = AacToDtsRendererFlags(
+            transcode = true, hdAllowed = false, surroundAllowed = false, override = Target.CORE
+        )
+        assertEquals(AacToDtsRendererFlags(true, true, true, null), aacToDtsRendererFlags(built) { live })
         assertEquals(live, aacToDtsRendererFlags(null) { live })
     }
 
@@ -265,13 +358,16 @@ class AacToDtsRoutingTest {
         policy: AudioPassthroughPolicy = AudioPassthroughPolicy.ALLOW_ALL,
         hdAllowed: Boolean = false,
         pinned: Set<Int>? = null,
-        forced: Target? = null
+        forced: Target? = null,
+        surround: Boolean = false,
+        maxChannels: Int = 8
     ) = PlaybackSpeedAwareAudioSink(
-        sink = DtsCapableSink(platformSupportsDts, platformSupportsDtsHd),
+        sink = DtsCapableSink(platformSupportsDts, platformSupportsDtsHd, maxChannels),
         forcePcmForBluetooth = bluetooth,
         passthroughPolicy = policy,
         transcodeAacToDts = transcodeAacToDts,
         transcodeAacToDtsHd = hdAllowed,
+        dtsTranscodeSurround = surround,
         dtsTargetOverride = forced,
         pinnedOutputEncodings = pinned
     )
@@ -294,12 +390,14 @@ class AacToDtsRoutingTest {
     // Media3-like: DTS-HD plays "directly" whenever DTS does (it would open the core).
     private class DtsCapableSink(
         private val supportsDts: Boolean,
-        private val supportsDtsHd: Boolean = true
+        private val supportsDtsHd: Boolean = true,
+        private val maxChannels: Int = 8
     ) : AudioSink {
         override fun setListener(listener: AudioSink.Listener) = Unit
         override fun supportsFormat(format: Format): Boolean =
             getFormatSupport(format) != AudioSink.SINK_FORMAT_UNSUPPORTED
         override fun getFormatSupport(format: Format): Int = when {
+            format.channelCount > maxChannels -> AudioSink.SINK_FORMAT_UNSUPPORTED
             format.sampleMimeType == MimeTypes.AUDIO_DTS && !supportsDts -> AudioSink.SINK_FORMAT_UNSUPPORTED
             format.sampleMimeType == MimeTypes.AUDIO_DTS_HD && !supportsDts && !supportsDtsHd ->
                 AudioSink.SINK_FORMAT_UNSUPPORTED
