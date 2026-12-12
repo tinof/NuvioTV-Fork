@@ -798,7 +798,7 @@ class ModalCiBuildTest(CiBuildCases, unittest.TestCase):
 
     HOST = "modal"
     HEAP, WORKERS = "12g", "8"
-    BENCHMARK_HEAP, BENCHMARK_WORKERS = "12g", "4"
+    BENCHMARK_HEAP, BENCHMARK_WORKERS = "16g", "4"
     WARNING = "ci_build: warning: "
     HOST_INPUTS = {"CLOUD_RUN_ID": "ta-1; rm -rf /"}
 

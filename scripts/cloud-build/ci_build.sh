@@ -281,7 +281,8 @@ case "$host/$variant" in
   github/Debug) heap=5500m workers=2 ;;
   github/Benchmark|github/Release) heap=6g workers=1 ;;
   modal/Debug) heap=12g workers=8 ;;
-  modal/Benchmark|modal/Release) heap=12g workers=4 ;;
+  # R8 kept 10592 MB after a GC in the first release build (2026-12-12).
+  modal/Benchmark|modal/Release) heap=16g workers=4 ;;
 esac
 gc_dir="$tmp_root/gradle-gc"
 rm -rf "$gc_dir" && mkdir -p "$gc_dir"

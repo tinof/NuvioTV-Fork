@@ -644,10 +644,11 @@ the mode restore on every new player and HDR10 as Dolby Vision from a manifest a
   A `-Pdebuggable=true` build allows `run-as … tar`; it is used for heap dumps and backups, never for
   timings. It installs beside the `.shield` build under its own suffix (`.shielddbg`), never over it: a
   `--local` build without the CI keystore has a different signing key, and a cloud build carries the CI key.
-- **Builds.** `scripts/shield_build_install.sh [--local | --github] [--suffix S] [--benchmark] [--debuggable] [--install]`
+- **Builds.** `scripts/shield_build_install.sh [--local | --github] [--suffix S] [--release | --benchmark] [--debuggable] [--install]`
   builds a clean, pushed HEAD on Modal (since 2026-12-05; about 20 min debug), or with `--github` in the private
   repo `tinof/NuvioTV-Builds` (about 31 min debug, 35 min benchmark), and downloads and checks it; `--local` builds on the Mac with JDK 17. Either way it logs HEAD, package, certificate and APK hash to `.local/shield-builds.tsv`, and with
-  `--install` runs `adb install -r` on `$ANDROID_SERIAL` and checks the installed hash. It builds `.shield` only
+  `--install` runs `adb install -r` on `$ANDROID_SERIAL` and checks the installed hash. The daily build is `--release`
+  ("Nuvio Arc (mdarcy ed.)", since 2026-12-12), which the Shield then compiles with its baseline profile. It builds `.shield` only
   with the CI debug keystore (`NUVIO_DEBUG_STORE_FILE`, or `~/.config/nuvio/nuvio-debug.keystore`), and it
   refuses to install when the installed app's certificate differs. Without that keystore, local builds use
   their own suffix (`.shieldlocal`) beside the CI build.

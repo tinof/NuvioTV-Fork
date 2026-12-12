@@ -1,6 +1,6 @@
 # Cloud builds of the Shield APK
 
-The Shield APK (`fullDebug` or `fullBenchmark`, arm64-v8a) builds in the cloud, so the Mac no longer runs
+The Shield APK (`fullRelease`, `fullDebug` or `fullBenchmark`, arm64-v8a) builds in the cloud, so the Mac no longer runs
 Gradle. By default it builds on Modal, in the owner's private workspace (profile `tinof`). With `--github`
 it builds on a GitHub-hosted runner of the private repo `tinof/NuvioTV-Builds`, the fallback when Modal
 fails. Neither host holds code: each fetches this public fork at one commit and runs that commit's
@@ -88,7 +88,7 @@ The rest is the local build's tail: protected-apk with the downloaded stamp, the
 the row in `.local/shield-builds.tsv` and, with `--install`, the install over adb. A cloud row has a
 sixth column `cloud:<run id>`; a Modal run id is the app id (`ap-…`). apksigner and keytool need a Java runtime of any version (`JAVA17_HOME`,
 `JAVA_HOME` or `/usr/libexec/java_home`). `--allow-empty-config` needs `--local`, and
-`--benchmark --debuggable` exits 2.
+`--debuggable` with `--release` or `--benchmark` exits 2.
 
 ## A build by hand
 
@@ -111,7 +111,7 @@ gh run watch <run-id> -R tinof/NuvioTV-Builds
 gh run download <run-id> -R tinof/NuvioTV-Builds -n "shield-apk-$id" -D ".local/cloud-builds/$id"
 ```
 
-Other inputs: `-f variant=Benchmark`; `-f debuggable=true -f suffix=.shielddbg` (Debug only);
+Other inputs: `-f variant=Release` or `Benchmark`; `-f debuggable=true -f suffix=.shielddbg` (Debug only);
 `-f version_code=… -f version_name=…`. The defaults are those of `scripts/shield_build_install.sh`.
 `build-info.json` names the commit, the request id, the inputs, the APK's sha256, package and
 certificate, the FFmpeg asset, the property key names (never values), the toolchain, the minutes and
@@ -120,10 +120,11 @@ the Gradle JVM's peak heap from its GC log (`gradle_heap`, also in the job summa
 ## Limits
 
 - Modal: one container with 8 CPUs and 24 GiB without swap, region `eu`, timeout 40 minutes, no retries.
-  Gradle gets a 12 GB G1 heap with 8 workers (4 for the benchmark build). A debug build took 17 to 20
-  minutes in the first two runs (2026-12-04), Gradle about 1000 to 1200 s of that.
+  Gradle gets a 12 GB G1 heap with 8 workers (16 GB and 4 workers for the release and benchmark builds). A
+  debug build took 17 to 20 minutes in the first two runs (2026-12-04), Gradle about 1000 to 1200 s of that;
+  the first release build took 16 (2026-12-12).
 - GitHub runner: 2 vCPU, 8 GB RAM, about 14 GB free disk. Gradle gets a 5500 MB G1 heap (6 GB and one worker for the
-  benchmark build) with the Kotlin compiler in process, exits on out-of-memory, and the runner 6 GB of extra
+  release and benchmark builds; the release build has not run there) with the Kotlin compiler in process, exits on out-of-memory, and the runner 6 GB of extra
   swap; the workflow frees disk when less than 20 GB is free. Timeout 45 minutes. Since the sync of 2026-12-02
   the app's Kotlin compile holds about 3.9 GB: watch `gradle_heap` after each upstream sync.
 - On GitHub, caches hold downloads only: Gradle dependencies (setup-java), Cargo crates keyed on `Cargo.lock`, and

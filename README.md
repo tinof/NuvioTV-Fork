@@ -249,21 +249,24 @@ This repository publishes no APK. The APK carries the DTS-HD writer (`dcaxll`), 
 reach the public repository. You build your own, with your own build host, keystore and
 `local.properties`.
 
-| | Release Nuvio Arc | This branch's debug build |
+| | Upstream's Nuvio Arc | This branch's build |
 |---|---|---|
 | Package | `com.nuvio.tv.test` | `com.nuvio.tv.test.shield` |
-| Launcher label | Nuvio Arc | Nuvio Arc Debug |
+| Launcher label | Nuvio Arc | Nuvio Arc (mdarcy ed.); debug builds: Nuvio Arc Debug |
 | Settings and logins | its own | its own |
 
-The debug build installs beside the release app and does not touch it.
+This build installs beside upstream's app and does not touch it. It does not check for updates: upstream's
+releases would install as a second app.
 
 ### Build with the script
 
-`scripts/shield_build_install.sh` builds the full debug APK and, with `--install`, installs it on the
-Shield over adb:
+`scripts/shield_build_install.sh` builds the APK and, with `--install`, installs it on the Shield over
+adb. `--release` gives the build for daily use: minified by R8, and compiled on the Shield with its
+baseline profile. Without it you get a debug build, which updates the same app.
 
 ```sh
-scripts/shield_build_install.sh --install            # build on Modal (the default), then install
+scripts/shield_build_install.sh --release --install  # the production build, on Modal (the default)
+scripts/shield_build_install.sh --install            # a debug build
 scripts/shield_build_install.sh --github --install   # build on a private build repository's GitHub runner
 scripts/shield_build_install.sh --local --install    # build this tree on the Mac with JDK 17
 ```
@@ -287,6 +290,7 @@ it fails, so the script refuses that up front. It never uninstalls and never cle
 | Flag | What it does |
 |---|---|
 | `--suffix` | applicationId suffix (default `.shield`) |
+| `--release` | Builds `:app:assembleFullRelease`, the production build, with the same signing key |
 | `--benchmark` | Builds `:app:assembleFullBenchmark` (release-like, for UI timings) |
 | `--debuggable` | Passes `-Pdebuggable=true`; debug builds only; use a separate suffix such as `.shielddbg` |
 | `--rebuild` | Cloud: starts a new build even when a verified download or finished run of HEAD exists |
