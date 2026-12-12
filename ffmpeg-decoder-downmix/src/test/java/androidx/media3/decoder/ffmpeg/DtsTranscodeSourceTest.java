@@ -20,8 +20,19 @@ public final class DtsTranscodeSourceTest {
   }
 
   @Test
-  public void multichannelEncryptedXheAacAndOtherCodecsAreNot() {
-    assertFalse(DtsTranscodeTargets.isSource(MimeTypes.AUDIO_FLAC, null, 6, false));
+  public void fivePointOneAacAndFlacAreSources() {
+    assertTrue(DtsTranscodeTargets.isSource(MimeTypes.AUDIO_AAC, "mp4a.40.2", 6, false));
+    assertTrue(DtsTranscodeTargets.isSource(MimeTypes.AUDIO_FLAC, null, 6, false));
+    assertFalse(DtsTranscodeTargets.isSource(MimeTypes.AUDIO_AAC, "mp4a.40.42", 6, false));
+    assertFalse(DtsTranscodeTargets.isSource(MimeTypes.AUDIO_AAC, "mp4a.40.2", 6, true));
+  }
+
+  @Test
+  public void otherLayoutsEncryptedXheAacAndOtherCodecsAreNot() {
+    for (int channels : new int[] {0, 3, 4, 5, 7, 8}) {
+      assertFalse(DtsTranscodeTargets.isSource(MimeTypes.AUDIO_AAC, null, channels, false));
+      assertFalse(DtsTranscodeTargets.isSource(MimeTypes.AUDIO_FLAC, null, channels, false));
+    }
     assertFalse(DtsTranscodeTargets.isSource(MimeTypes.AUDIO_FLAC, null, -1, false));
     assertFalse(DtsTranscodeTargets.isSource(MimeTypes.AUDIO_FLAC, null, 2, true));
     assertFalse(DtsTranscodeTargets.isSource(MimeTypes.AUDIO_AAC, "mp4a.40.42", 2, false));
