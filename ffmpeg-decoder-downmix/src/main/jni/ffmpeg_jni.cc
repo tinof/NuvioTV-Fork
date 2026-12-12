@@ -401,7 +401,7 @@ AUDIO_DECODER_FUNC(jint, ffmpegGetChannelCount, jlong context) {
     return -1;
   }
   DecoderContext* decoderContext = (DecoderContext*)context;
-  // A transcode reports the encoded channels (DTS-HD MA: always 2, also for mono).
+  // A transcode reports the encoded channels (DTS-HD MA: 6 for 5.1, else 2, also for mono).
   if (decoderContext->transcode_target != TRANSCODE_TARGET_NONE &&
       decoderContext->encoder_context) {
     return decoderContext->encoder_context->ch_layout.nb_channels;
@@ -522,7 +522,13 @@ DecoderContext* createContext(JNIEnv* env, const AVCodec* codec,
   }
   decoderContext->transcode_target = transcodeTarget;
   resetLimiter(&decoderContext->limiter);
-  if (transcodeTarget == TRANSCODE_TARGET_DTS_HD && dtshd_stage_init(&decoderContext->hd) < 0) {
+  // The renderer asks for 6 channels for a 5.1 source, the layout its sink format announces; every
+  // other DTS-HD MA transcode is stereo. Fixed here, so a layout change inside the stream is mixed
+  // into the open encoder's layout and never reopens it.
+  if (transcodeTarget == TRANSCODE_TARGET_DTS_HD &&
+      dtshd_stage_init(&decoderContext->hd, outputChannelCount == DTSHD_STAGE_SURROUND
+                                                ? DTSHD_STAGE_SURROUND
+                                                : DTSHD_STAGE_STEREO) < 0) {
     LOGE("Failed to create the DTS-HD MA writer.");
     free(decoderContext);
     return NULL;
@@ -584,6 +590,25 @@ static bool isDtsHdTarget(const DecoderContext* decoderContext) {
   return decoderContext->transcode_target == TRANSCODE_TARGET_DTS_HD;
 }
 
+// A 5.1 DTS-HD MA transcode (see createContext).
+static bool isDtsHdSurround(const DecoderContext* decoderContext) {
+  return isDtsHdTarget(decoderContext) && decoderContext->hd.channels == DTSHD_STAGE_SURROUND;
+}
+
+// 5.1 as dcaenc and the XLL writer take it: L, R, C, LFE and the side pair.
+static void setSurroundLayout(AVChannelLayout* layout) {
+  av_channel_layout_uninit(layout);
+  av_channel_layout_from_mask(layout, AV_CH_LAYOUT_5POINT1);
+}
+
+// Whether a layout is 5.1 but for the name of its surround pair: FFmpeg's AAC decoder calls it
+// back, dcaenc takes side. The channel order is the same. Six channels without a layout count too.
+static bool isSurroundByAnotherName(const AVChannelLayout* layout) {
+  static const AVChannelLayout kBack = AV_CHANNEL_LAYOUT_5POINT1_BACK;
+  return layout->nb_channels == DTSHD_STAGE_SURROUND &&
+         (layout->order == AV_CHANNEL_ORDER_UNSPEC || av_channel_layout_compare(layout, &kBack) == 0);
+}
+
 // DTS-HD MA encodes dual mono for a mono source: the resampler keeps the source's channel
 // count and this copies mono S32 to both channels of the stereo FIFO.
 static bool expandsMono(const DecoderContext* decoderContext) {
@@ -606,7 +631,7 @@ static int writeDtsHdUnit(DecoderContext* decoderContext, int64_t packetIndex,
                           uint8_t** outputBuffer, int* outSize, int* outputSize,
                           GrowOutputBufferCallback growBuffer) {
   AVPacket* packet = decoderContext->encoder_packet;
-  int bound = (int)DTSHD_STAGE_MAX_UNIT_BYTES(packet->size);
+  int bound = (int)DTSHD_STAGE_MAX_UNIT_BYTES(decoderContext->hd.channels, packet->size);
   if (*outSize + bound > *outputSize) {
     *outputSize = *outSize + bound;
     uint8_t* newBase = growBuffer(*outputSize);
@@ -1011,8 +1036,15 @@ int configureResampler(DecoderContext* decoderContext, AVFrame* frame,
   if (decoderContext->transcode_target == TRANSCODE_TARGET_AC3) {
     av_channel_layout_default(&outputLayout, 6);
     decoderContext->output_sample_format = AV_SAMPLE_FMT_FLTP;
+  } else if (isDtsHdSurround(decoderContext)) {
+    // Renamed, not remixed: the six channels reach the encoder as they were decoded.
+    if (isSurroundByAnotherName(&inputLayout)) {
+      setSurroundLayout(&inputLayout);
+    }
+    setSurroundLayout(&outputLayout);
+    decoderContext->output_sample_format = AV_SAMPLE_FMT_S32;
   } else if (isDtsHdTarget(decoderContext)) {
-    // The encoder is always stereo; a mono source stays mono up to the dual-mono copy.
+    // The encoder is stereo; a mono source stays mono up to the dual-mono copy.
     av_channel_layout_default(&outputLayout, inputLayout.nb_channels >= 2 ? 2 : 1);
     decoderContext->output_sample_format = AV_SAMPLE_FMT_S32;
   } else if (decoderContext->transcode_target == TRANSCODE_TARGET_DTS) {
@@ -1165,7 +1197,7 @@ int configureResampler(DecoderContext* decoderContext, AVFrame* frame,
     }
     enc_ctx->sample_fmt = decoderContext->output_sample_format;
     enc_ctx->sample_rate = outputSampleRate;
-    if (isDtsHdTarget(decoderContext)) {
+    if (isDtsHdTarget(decoderContext) && !isDtsHdSurround(decoderContext)) {
       av_channel_layout_default(&enc_ctx->ch_layout, 2);
     } else {
       av_channel_layout_copy(&enc_ctx->ch_layout, &outputLayout);
@@ -1226,10 +1258,14 @@ int configureResampler(DecoderContext* decoderContext, AVFrame* frame,
     }
     decoderContext->encoder_initialized = true;
     if (isDtsHdTarget(decoderContext)) {
-      LOGI("DTS-HD MA transcode: %d Hz %d ch -> %d Hz 2 ch (%s), core %lld bit/s, XLL 24-bit, "
+      LOGI("DTS-HD MA transcode: %d Hz %d ch -> %d Hz %d ch (%s), core %lld bit/s, XLL 24-bit, "
            "unit %d samples, lookahead 1 unit",
            inputSampleRate, inputLayout.nb_channels, enc_ctx->sample_rate,
-           outputLayout.nb_channels == 1 ? "dual mono" : "stereo", (long long)enc_ctx->bit_rate,
+           enc_ctx->ch_layout.nb_channels,
+           isDtsHdSurround(decoderContext)     ? "5.1"
+           : outputLayout.nb_channels == 1 ? "dual mono"
+                                           : "stereo",
+           (long long)enc_ctx->bit_rate,
            enc_ctx->frame_size);
     } else if (dts) {
       LOGI("DTS transcode: %d Hz %d ch -> %d Hz %d ch, %lld bit/s, frame %d samples, aligned",
