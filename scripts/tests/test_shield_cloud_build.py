@@ -742,7 +742,7 @@ class CloudBuildTest(CloudTree, unittest.TestCase):
         cases = [((), {"suffix": "shield"}), ((), {"suffix": ".Shield"}), ((), {"code": "15x0"}),
                  ((), {"name": "1.1 0"}), (("--debuggable",), {"variant": "Benchmark"}),
                  ((), {"NUVIO_CLOUD_WAIT_MIN": "soon"}), ((), {"NUVIO_CLOUD_POLL_SECONDS": "-1"}),
-                 ((), {"variant": "Release"})]
+                 ((), {"variant": "Profile"})]
         for extra, kwargs in cases:
             with self.subTest(kwargs=kwargs, extra=extra):
                 result = self.build(*extra, **kwargs)
