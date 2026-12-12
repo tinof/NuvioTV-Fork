@@ -53,6 +53,12 @@ With `setTranscodeAacToDtsHd(true)` (off by default) and a sink that plays the D
 instead: each 512-sample unit is the aligned DTS core plus an ExSS and a lossless 24-bit XLL, written by
 the vendored dcaxll library (`src/main/jni/dcaxll/`, see `PROVENANCE.md`). The PCM is rounded to 24
 bits before dcaenc, so the core and the XLL code the same samples; a mono source goes out as dual mono.
+
+With `setDtsTranscodeSurround(true)` (off by default) 5.1 AAC and FLAC take it too, as 5.1 DTS-HD MA.
+`dtsHdOutputFormat(6)` announces 6 channels, so the sink opens the 8-channel carrier: a 5.1 unit is up to
+11951 bytes and a 2-channel burst holds 8172. 5.1 never goes out as the core alone; without DTS-HD the
+renderer leaves it on PCM. The channel count is fixed when the decoder is created, so a source that
+changes layout is mixed into it.
 `DtsTranscodeTargets.choose` picks the target; `setDtsTranscodeTargetOverride` forces one for testing.
 
 All targets:
