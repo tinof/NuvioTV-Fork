@@ -10,7 +10,7 @@
 # Every input comes from the environment; the hosts pass their inputs only through env:
 #   CLOUD_COMMIT           full SHA, must be HEAD of this checkout
 #   CLOUD_REQUEST_ID       nonce of the request, ^[a-z0-9-]{8,40}$ (names the artifact)
-#   CLOUD_VARIANT          Debug or Benchmark
+#   CLOUD_VARIANT          Debug, Benchmark or Release
 #   CLOUD_SUFFIX           applicationId suffix, e.g. .shield
 #   CLOUD_DEBUGGABLE       true or false (Debug only)
 #   CLOUD_VERSION_CODE     whole number
@@ -86,10 +86,10 @@ re_repo='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
 re_run='^[A-Za-z0-9_-]{1,64}$'
 [[ $commit =~ $re_commit ]] || die 2 "CLOUD_COMMIT must be a full 40-hex SHA"
 [[ $request_id =~ $re_request ]] || die 2 "CLOUD_REQUEST_ID must match $re_request"
-case "$variant" in Debug|Benchmark) ;; *) die 2 "CLOUD_VARIANT must be Debug or Benchmark" ;; esac
+case "$variant" in Debug|Benchmark|Release) ;; *) die 2 "CLOUD_VARIANT must be Debug, Benchmark or Release" ;; esac
 [[ $suffix =~ $re_suffix ]] || die 2 "CLOUD_SUFFIX must match $re_suffix"
 case "$debuggable" in true|false) ;; *) die 2 "CLOUD_DEBUGGABLE must be true or false" ;; esac
-[ "$variant" = "Benchmark" ] && [ "$debuggable" = "true" ] && die 2 "a Benchmark build is never debuggable"
+[ "$variant" != "Debug" ] && [ "$debuggable" = "true" ] && die 2 "a $variant build is never debuggable"
 [[ $version_code =~ $re_code ]] || die 2 "CLOUD_VERSION_CODE must be a whole number"
 [[ $version_name =~ $re_name ]] || die 2 "CLOUD_VERSION_NAME must match $re_name"
 if [ "$host" = github ]; then
@@ -275,13 +275,13 @@ if [ "$host" = github ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && [ ! 
 fi
 gradle_home="${GRADLE_USER_HOME:-$HOME/.gradle}"
 mkdir -p "$gradle_home"
-# Benchmark: R8 and lintVitalAnalyze ran side by side on a 5 GB heap for 67 minutes without finishing
-# (2026-11-26), so that variant gets fewer workers.
+# Benchmark and Release: R8 and lintVitalAnalyze ran side by side on a 5 GB heap for 67 minutes without finishing
+# (2026-11-26), so those variants get fewer workers.
 case "$host/$variant" in
   github/Debug) heap=5500m workers=2 ;;
-  github/Benchmark) heap=6g workers=1 ;;
+  github/Benchmark|github/Release) heap=6g workers=1 ;;
   modal/Debug) heap=12g workers=8 ;;
-  modal/Benchmark) heap=12g workers=4 ;;
+  modal/Benchmark|modal/Release) heap=12g workers=4 ;;
 esac
 gc_dir="$tmp_root/gradle-gc"
 rm -rf "$gc_dir" && mkdir -p "$gc_dir"
@@ -296,6 +296,8 @@ EOF
 gradle_args=(":app:assembleFull${variant}" "-PnuvioAppIdSuffix=${suffix}"
   "-ParcVersionCode=${version_code}" "-ParcVersionName=${version_name}")
 [ "$debuggable" = "true" ] && gradle_args+=("-Pdebuggable=true")
+# The Shield's package is signed with the CI debug key, so a release build has to be too.
+[ "$variant" = "Release" ] && export CI_USE_DEBUG_SIGNING=true
 echo "== building ${gradle_args[*]} at ${head_sha:0:9}"
 gradle_started=$SECONDS
 # Every 5 minutes the last GC line, so a run that reaches the job's time limit still shows the heap. The

@@ -554,11 +554,14 @@ class CiBuildCases:
         self.assertIn(f"org.gradle.workers.max={self.WORKERS}\n", props)
 
     def test_the_benchmark_build_gets_the_hosts_heap_and_fewer_workers(self):
-        self.assert_ok(self.ci_build(CLOUD_VARIANT="Benchmark"))
-        props, jvmargs = self.jvmargs()
-        self.assertEqual([f"-Xmx{self.BENCHMARK_HEAP}"], [a for a in jvmargs if a.startswith("-Xmx")])
-        self.assertIn(f"org.gradle.workers.max={self.BENCHMARK_WORKERS}\n", props)
-        self.assertLess(int(self.BENCHMARK_WORKERS), int(self.WORKERS))
+        for variant in ("Benchmark", "Release"):
+            with self.subTest(variant):
+                shutil.rmtree(self.out, ignore_errors=True)
+                self.assert_ok(self.ci_build(CLOUD_VARIANT=variant))
+                props, jvmargs = self.jvmargs()
+                self.assertEqual([f"-Xmx{self.BENCHMARK_HEAP}"], [a for a in jvmargs if a.startswith("-Xmx")])
+                self.assertIn(f"org.gradle.workers.max={self.BENCHMARK_WORKERS}\n", props)
+                self.assertLess(int(self.BENCHMARK_WORKERS), int(self.WORKERS))
 
     def test_the_peak_heap_from_the_gc_log_goes_into_build_info_and_the_summary(self):
         summary = self.tmp / "step-summary.md"
@@ -656,13 +659,14 @@ class CiBuildCases:
     HOST_INPUTS = {}  # {variable: a bad value} of the host's own inputs
 
     def test_bad_inputs_stop_before_anything_runs(self):
-        cases = {"CLOUD_COMMIT": "0" * 40, "CLOUD_REQUEST_ID": "Req_1", "CLOUD_VARIANT": "Release",
+        cases = {"CLOUD_COMMIT": "0" * 40, "CLOUD_REQUEST_ID": "Req_1", "CLOUD_VARIANT": "Profile",
                  "CLOUD_SUFFIX": "shield", "CLOUD_DEBUGGABLE": "yes", "CLOUD_VERSION_CODE": "15x0",
                  "CLOUD_VERSION_NAME": "1.1 nt", **self.HOST_INPUTS}
         for key, value in cases.items():
             with self.subTest(key):
                 self.assert_no_build(self.ci_build(**{key: value}), 2, key)
-        self.assert_no_build(self.ci_build(CLOUD_VARIANT="Benchmark", CLOUD_DEBUGGABLE="true"), 2, "never debuggable")
+        for variant in ("Benchmark", "Release"):
+            self.assert_no_build(self.ci_build(CLOUD_VARIANT=variant, CLOUD_DEBUGGABLE="true"), 2, "never debuggable")
         self.assertEqual([], self.calls("gh"))
 
     def test_a_missing_scratch_directory_stops_before_anything_runs(self):
@@ -706,7 +710,7 @@ class CiBuildCases:
 
     def local_args(self, variant, suffix, debuggable, code, name):
         argv = ["scripts/shield_build_install.sh", "--local", "--suffix", suffix, "--allow-empty-config"]
-        argv += ["--benchmark"] if variant == "Benchmark" else []
+        argv += [f"--{variant.lower()}"] if variant != "Debug" else []
         argv += ["--debuggable"] if debuggable else []
         env = {k: v for k, v in self.env.items() if not k.startswith(("CLOUD_", "GITHUB_", "MODAL_", "RUNNER_"))}
         env.update(JAVA17_HOME=str(self.tmp / "jdk17"), NUVIO_DEBUG_STORE_FILE=str(self.keystore), FAKE_CARGO_NDK="",
@@ -717,6 +721,7 @@ class CiBuildCases:
     def test_the_gradle_arguments_are_the_local_scripts(self):
         cases = [("Debug", ".shield", False, "1580", "1.1.0-nt.10.shield"),
                  ("Benchmark", ".shield", False, "1580", "1.1.0-nt.10.shield"),
+                 ("Release", ".shield", False, "1580", "1.1.0-nt.10.shield"),
                  ("Debug", ".shielddbg", True, "1590", "1.1.0-nt.10.shield2")]
         for variant, suffix, debuggable, code, name in cases:
             with self.subTest(variant=variant, suffix=suffix):
