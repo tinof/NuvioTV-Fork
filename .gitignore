@@ -51,6 +51,7 @@ scripts/*
 !scripts/cloud-build/
 !scripts/stop_kotlin_lsp.sh
 !scripts/build_rpu_builder.sh
+!scripts/build_ffmpeg_libs.sh
 !scripts/ci_unit_tests.sh
 !scripts/generate-release-notes.sh
 !scripts/generate_release_notes.py
