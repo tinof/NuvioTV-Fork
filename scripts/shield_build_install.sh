@@ -281,9 +281,9 @@ else
   exit 1
 fi
 
-# Debug builds carry no profile. AndroidX's ProfileInstallReceiver writes the one in the APK,
+# Debug builds carry no profile, and the UI timings compile a benchmark build themselves. AndroidX's ProfileInstallReceiver writes the one in the APK,
 # and speed-profile compiles what it names: less code to map than speed, on a box short of memory.
-if [ "$variant" != "Debug" ]; then
+if [ "$variant" = "Release" ]; then
   echo "== compiling $pkg with its baseline profile"
   receiver="$pkg/androidx.profileinstaller.ProfileInstallReceiver"
   written="$(adb shell am broadcast -f 32 -a androidx.profileinstaller.action.INSTALL_PROFILE "$receiver" | tr -d '\r')"
