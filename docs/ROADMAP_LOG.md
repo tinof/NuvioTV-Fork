@@ -10,6 +10,33 @@ from the second. Line numbers are as of commit 8db45982c.
 From 2026-10-16, roadmap steps carry stable IDs (`<item>.<n>`, for example `R2.1`), and entries from then
 on name the step ID and the PR.
 
+## 2026-12-12: Q6.20 5.1 AAC and FLAC as 5.1 DTS-HD MA (PR #126)
+
+- [Q6.20][desk] AAC and FLAC with 5.1 channels go out as 5.1 DTS-HD MA when the output lists DTS-HD, else they stay
+  PCM and never take the lossy DTS core (owner, 2026-12-12). Force AC-3, the Dolby Digital path for stereo-only
+  soundbars and a downmix below 5.1 keep their tracks; mono and stereo output stays byte-identical; with the AAR in
+  `app/libs` nothing changes. Gate: unit tests (`AacToDtsRoutingTest`, `IecDtsHdTranscodeSplitTest`,
+  `DtsTranscodeTargetsTest`, `DtsTranscodeSourceTest`) and the host test with its 5.1 cases (XLL bit-exact).
+
+- **Why:** dts-hdma learned 5.1 (`f3cc38a`), but the app sent 5.1 tracks out as PCM and the JNI would have
+  downmixed them.
+- **Change:** DESIGN.md §11. The renderer passes 6 channels to the JNI, whose encoder, XLL stage and sink format
+  follow that count; the format's 6 channels open the 8-channel HDMI carrier. `AacToDtsRouting.surroundAllowed`
+  holds the settings that have priority, and the sink and the renderer get the same answer.
+- **Evidence:** host test 407 checks (FFmpeg n7.0.2, ASan and UBSan): 5.1 AAC at 48 and 44.1 kHz with reset and
+  seeks, 5.1 FLAC at 16 and 24 bits with side and back surrounds bit for bit at 48 kHz, largest unit 9300 B
+  (bound 11951). The 27 mono and stereo streams hash as before. `:app:testFullDebugUnitTest` 13,084 tests with
+  the local module; the `Checks` workflow ran on PR #126 with the AAR.
+- **Device, 2026-12-12** (APK of 166721ce1, Modal): the owner reports a 48 kHz 5.1 title plays flawlessly. Own IEC
+  engine, 192 kHz, 8 channels, 0 underruns; the decoder thread takes 32 to 34 % of one core. Snapshot:
+  `~/shield-snapshots/20261212-1512-q6-20-51-install/`.
+- **Found:** FFmpeg's dcaenc builds the 5.1 core's LFE from the right surround (n7.0.2 and master of 2026-12-07).
+  Only a receiver that plays the core hears it. The fix is in Q6.22 with the FFmpeg upgrade.
+- **Review:** CodeRabbit raised one finding, on a buffer figure in DESIGN.md that did not name its route (fixed).
+  The Neon extra pass said LGTM, with a note that on the own IEC route the sink does not ask the platform for a
+  channel count; a refused 8-channel track falls back in `configure`, as for a real DTS-HD track.
+- **Not covered:** 5.1 FLAC, the channel test file, seeks and the end of a title on the device (Q6.21).
+
 ## 2026-12-10: DV8.8 The player badges the Dolby Vision CM version (PR #125)
 
 - [DV8.8] The player shows the CM version the TV gets for a Dolby Vision picture (owner, 2026-12-09): a
