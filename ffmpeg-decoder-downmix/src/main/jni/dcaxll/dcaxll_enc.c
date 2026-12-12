@@ -31,6 +31,34 @@ _Static_assert(MAX_NSEG == DCAXLL_MAX_SEGMENTS, "dcaxll_unit_info holds every se
 
 enum { CODE_ZERO = 0, CODE_LINEAR = 1, CODE_RICE = 2, CODE_HYBRID = 3 };
 
+/* Everything that depends on the channel count (§2, §3.2, §4.2, §5). The
+ * caller passes the channels in WAV / FFmpeg order; the XLL codes them in
+ * ascending speaker-mask bit order, so coded slot k takes caller channel
+ * src[k]. */
+typedef struct chlayout {
+    int channels;
+    uint32_t amode;              /* core AMODE */
+    uint32_t lff;                /* core LFF (0 = no LFE) */
+    uint32_t ch_mask;            /* XLL nChMask: one bit per speaker */
+    uint32_t spkr_mask;          /* ExSS nuSpkrActivityMask: one bit per pair */
+    int src[DCAXLL_MAX_CHANNELS];
+} chlayout;
+
+static const chlayout layouts[] = {
+    { 1, 0, 0, 0x01, 0x01, { 0 } },                 /* C */
+    { 2, 2, 0, 0x06, 0x02, { 0, 1 } },              /* L, R */
+    /* C, L, R, Ls, Rs, LFE1 from L, R, C, LFE, Ls, Rs; pairs C, LR, LsRs, LFE1 */
+    { 6, 9, 2, 0x3F, 0x0F, { 2, 0, 1, 4, 5, 3 } },
+};
+
+static const chlayout *find_layout(int channels)
+{
+    for (size_t i = 0; i < sizeof(layouts) / sizeof(layouts[0]); i++)
+        if (layouts[i].channels == channels)
+            return &layouts[i];
+    return NULL;
+}
+
 typedef struct segcode {
     int type;
     int param;            /* part B: Rice k, or linear width (0 for CODE_ZERO) */
@@ -48,6 +76,7 @@ typedef struct segcode {
 
 struct dcaxll_enc {
     dcaxll_config cfg;
+    const chlayout *lay;
     int32_t x[DCAXLL_MAX_CHANNELS][DCAXLL_UNIT_SAMPLES];
     int32_t res[MAX_ORDER + 1][DCAXLL_UNIT_SAMPLES];
     int32_t lres[DCAXLL_UNIT_SAMPLES];              /* one adaptive candidate */
@@ -190,7 +219,7 @@ void dcaxll_config_default(dcaxll_config *cfg, int channels)
 
 dcaxll_enc *dcaxll_enc_create(const dcaxll_config *cfg)
 {
-    if (!cfg || cfg->channels < 1 || cfg->channels > DCAXLL_MAX_CHANNELS ||
+    if (!cfg || !find_layout(cfg->channels) ||
         cfg->sample_rate != 48000 || cfg->pcm_bits != 24 ||
         (cfg->exss_profile != DCAXLL_EXSS_OFFICIAL &&
          cfg->exss_profile != DCAXLL_EXSS_MINIMAL) ||
@@ -199,8 +228,10 @@ dcaxll_enc *dcaxll_enc_create(const dcaxll_config *cfg)
         cfg->max_unary < 0 || cfg->max_unary > 32 || cfg->min_size_bits < 1 || cfg->min_size_bits > 16)
         return NULL;
     dcaxll_enc *e = calloc(1, sizeof(*e));
-    if (e)
+    if (e) {
         e->cfg = *cfg;
+        e->lay = find_layout(cfg->channels);
+    }
     return e;
 }
 
@@ -736,7 +767,7 @@ static size_t write_subheader(const dcaxll_enc *e, uint8_t *dst, size_t cap)
     bw_put(&b, 1, 0);                           /* bDownmixCoeffCodeEmbedded */
     bw_put(&b, 1, 0);                           /* bHierChSet: 0 as in official single-set streams (1 also decodes) */
     bw_put(&b, 1, 1);                           /* bChMaskEnabled */
-    bw_put(&b, CHMASK_BITS, nch == 1 ? 0x01 : 0x06); /* C | L,R (per speaker, §5) */
+    bw_put(&b, CHMASK_BITS, e->lay->ch_mask);   /* per speaker, coded order (§5) */
     bw_put(&b, 1, 0);                           /* bPWChDecorEnabled */
     for (int c = 0; c < nch; c++)
         bw_put(&b, 4, (uint32_t)e->adapt[c]);   /* nAdaptPredOrder */
@@ -797,10 +828,10 @@ static size_t write_common(unsigned fbits, size_t frame_size, unsigned sbits, in
 }
 
 /* ExSS header with one asset descriptor (§3). Returns its size H. */
-static size_t write_exss(const dcaxll_config *cfg, size_t xll_size, uint8_t *dst, size_t cap)
+static size_t write_exss(const dcaxll_enc *e, size_t xll_size, uint8_t *dst, size_t cap)
 {
-    const int official = cfg->exss_profile == DCAXLL_EXSS_OFFICIAL;
-    const int nch = cfg->channels;
+    const int official = e->cfg.exss_profile == DCAXLL_EXSS_OFFICIAL;
+    const int nch = e->cfg.channels;
     bw b;
     bw_init(&b, dst, cap);
     bw_put(&b, 32, SYNC_EXSS);
@@ -831,9 +862,11 @@ static size_t write_exss(const dcaxll_config *cfg, size_t xll_size, uint8_t *dst
     bw_put(&b, 4, 12);                         /* max sample rate 48 kHz */
     bw_put(&b, 8, (uint32_t)(nch - 1));        /* nuTotalNumChs-1 */
     bw_put(&b, 1, 1);                          /* bOne2OneMapChannels2Speakers */
+    if (nch > 2)
+        bw_put(&b, 1, 0);                      /* bEmbeddedStereoFlag: no downmix */
     bw_put(&b, 1, 1);                          /* bSpkrMaskEnabled */
     bw_put(&b, 2, 1);                          /* 8-bit speaker mask */
-    bw_put(&b, 8, nch == 1 ? 0x01 : 0x02);     /* C | LR pair (pair-based, §5) */
+    bw_put(&b, 8, e->lay->spkr_mask);          /* pair-based (§5) */
     bw_put(&b, 3, 0);                          /* nuNumSpkrRemapSets */
     bw_put(&b, 1, 0);                          /* bDRCCoefPresent */
     bw_put(&b, 1, 0);                          /* bDialNormPresent */
@@ -907,16 +940,18 @@ long dcaxll_enc_encode_unit(dcaxll_enc *e, const int32_t *const pcm[],
         return fsize;
     uint32_t amode = read_bits(core, 60, 6), sfreq = read_bits(core, 66, 4);
     uint32_t nblks = read_bits(core, 39, 7), lff = read_bits(core, 85, 2);
-    /* 48 kHz, matching channel mode, 512 samples ((NBLKS + 1) * 32), no LFE */
-    if (sfreq != 13 || amode != (nch == 1 ? 0u : 2u) || nblks != 15 || lff != 0)
+    /* 48 kHz, 512 samples ((NBLKS + 1) * 32), channel mode and LFE flag of
+     * the configured layout */
+    if (sfreq != 13 || amode != e->lay->amode || nblks != 15 || lff != e->lay->lff)
         return DCAXLL_ERR_CORE_FMT;
     const size_t core_out = ((size_t)fsize + 3) & ~(size_t)3;
 
-    /* input, clamped to 24 bits (T15) */
+    /* input in coded order, clamped to 24 bits (T15) */
     int clipped = 0;
     for (int c = 0; c < nch; c++) {
+        const int32_t *in = pcm[e->lay->src[c]];
         for (int i = 0; i < DCAXLL_UNIT_SAMPLES; i++) {
-            int32_t v = pcm[c][i];
+            int32_t v = in[i];
             if (v > 8388607) { v = 8388607; clipped++; }
             else if (v < -8388608) { v = -8388608; clipped++; }
             e->x[c][i] = v;
@@ -943,7 +978,8 @@ long dcaxll_enc_encode_unit(dcaxll_enc *e, const int32_t *const pcm[],
     if (sbits < minbits)
         sbits = minbits;
 
-    uint8_t sub[64], navi[32], hdr[32];
+    /* sub-header: 45 + 125 * nch bits at most (order 15), plus the CRC */
+    uint8_t sub[8 + 16 * DCAXLL_MAX_CHANNELS], navi[32], hdr[32];
     size_t B = write_subheader(e, sub, sizeof(sub));
     size_t N = write_navi(e, sbits, navi, sizeof(navi));
     if (!B || !N)
@@ -968,7 +1004,7 @@ long dcaxll_enc_encode_unit(dcaxll_enc *e, const int32_t *const pcm[],
 
     /* assemble */
     uint8_t exss[64];
-    size_t H = write_exss(&e->cfg, L, exss, sizeof(exss));
+    size_t H = write_exss(e, L, exss, sizeof(exss));
     if (!H)
         return DCAXLL_ERR_INTERNAL;
     const size_t total = core_out + H + L;
@@ -1004,12 +1040,13 @@ long dcaxll_enc_encode_unit(dcaxll_enc *e, const int32_t *const pcm[],
         info->xll_bytes = L;
         info->clipped = clipped;
         info->nseg = nseg;
-        for (int c = 0; c < nch; c++) {
-            info->fixed_order[c] = e->order[c];
-            info->adapt_order[c] = e->adapt[c];
+        for (int c = 0; c < nch; c++) {       /* indexed by the caller's channel */
+            const int ch = e->lay->src[c];
+            info->fixed_order[ch] = e->order[c];
+            info->adapt_order[ch] = e->adapt[c];
             for (int s = 0; s < nseg; s++) {
-                info->code[s][c] = e->code[c][s].type;
-                info->param[s][c] = e->code[c][s].param;
+                info->code[s][ch] = e->code[c][s].type;
+                info->param[s][ch] = e->code[c][s].param;
             }
         }
     }
