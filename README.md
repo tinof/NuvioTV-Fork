@@ -255,6 +255,9 @@ reach the public repository. You build your own, with your own build host, keyst
 | Launcher label | Nuvio Arc | Nuvio Arc (mdarcy ed.); debug builds: Nuvio Arc Debug |
 | Settings and logins | its own | its own |
 
+Upstream sets the label "Nuvio Arc" itself for 37 languages, German and Greek among them. Those keep it;
+English, Finnish and the rest show this branch's label.
+
 This build installs beside upstream's app and does not touch it. It does not check for updates: upstream's
 releases would install as a second app.
 
@@ -280,7 +283,8 @@ scripts/shield_build_install.sh --local --install    # build this tree on the Ma
 - `NUVIO_CLOUD_WAIT_MIN` (default 100) bounds the wait. Exit 75 means the wait ended while the run was
   still going. Nothing is cancelled, so run the same command again to attach to it.
 - `--install` installs on `$ANDROID_SERIAL` (required) with `install -r`, then compares the on-device
-  SHA-256.
+  SHA-256. With `--release` the Shield then compiles it with its baseline profile; the script fails
+  if that does not work.
 
 **Signing.** The builds are signed with a fixed debug key, so each new build updates the previous one in
 place and keeps its data. The cloud signs with the CI debug key, which must be the same key as the local
