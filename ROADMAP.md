@@ -535,12 +535,11 @@ the mode restore on every new player and HDR10 as Dolby Vision from a manifest a
   `dcaxll_51_chid_video.mkv` (every channel from its own speaker, LFE included), seeks, pause, the end of a title,
   and a switch between a 5.1 and a 2.0 track. Gate: the HT-A9 shows DTS-HD MA 5.1, no `audioSinkError`, no repeated
   underruns. One 48 kHz 5.1 title played flawlessly on 2026-12-12 (DESIGN.md §11).
-- [Q6.22][desk] Move the linked FFmpeg from n7.0.2 to the newest release that keeps the DTS transcode bit-exact
-  (owner, 2026-12-12), with `channel_reorder_lfe` of dcaenc fixed for 5.1 (3 in place of the first -1 for
-  3/2 + LFE; DESIGN.md §11): new static libraries, a new pinned asset, the host test against the same version.
-  First check what the Dolby Vision code takes from FFmpeg. Gate: the host test passes with the LFE judged like
-  the other channels, the cloud build links the new asset, then a device check of a DTS transcode and a
-  Dolby Vision title.
+- [Q6.22][desk] Move the linked FFmpeg from n7.0.2 to the newest release that keeps the DTS transcode bit-exact and
+  encodes the 5.1 core's LFE right (owner, 2026-12-12): new static libraries, a new pinned asset, the host test
+  against the same version. First check what the Dolby Vision code takes from FFmpeg. Gate: the host test passes with
+  the LFE judged like the other channels, the cloud build links the new asset, then a device check of a DTS
+  transcode and a Dolby Vision title.
 - [Q6.19][desk] Turn on adaptive prediction (`max_adapt_order` 15 in `dtshd_stage.c`) once the HT-A9 has played
   `dcaxll_stereo_tones_lpc_video.mkv` from `dts-hdma/out/hw-test/with-video/` as DTS-HD MA with sound (owner). It
   roughly halves the XLL bit rate of decoded AAC; the audio stays lossless either way. Gate: host test
