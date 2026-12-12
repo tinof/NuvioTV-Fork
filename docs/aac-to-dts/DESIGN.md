@@ -383,5 +383,7 @@ Summary; the details, the Codex review and every deviation from the port design 
   the right surround of the sample before. A 50 Hz tone comes out about 9 dB low and distorted. With 3 in
   that place it is 2 dB low and clean. The XLL does not depend on the core, so only a receiver that plays
   the core hears it. The fix is roadmap step Q6.22.
-- **Not measured:** CPU on the Shield. The stereo transcode takes about 20 % of one core (§5), and dcaenc and
-  the XLL writer have three times the channels.
+- **Device, 2026-12-12:** a 48 kHz 5.1 title played on the HT-A9 and the owner reports it works flawlessly.
+  The log reads `DTS-HD MA transcode: 48000 Hz 6 ch -> 48000 Hz 6 ch (5.1)`; the own IEC engine runs at 192 kHz
+  with 8 channels, 0 underruns and 0 overflows in 90 s. The decoder thread takes 32 to 34 % of one core, against
+  about 20 % for stereo (§5). The log does not name the source codec.
