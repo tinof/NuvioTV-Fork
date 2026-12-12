@@ -408,3 +408,8 @@ n7.0.2 on the host:
 
 The Dolby Vision code links no FFmpeg. The AAR in `app/libs` stays on n7.0.2. The seek
 thumbnails and the media info reader use FFmpeg copies of their own, which this module does not build.
+
+**Optimisation level (2026-12-12).** Debug builds compiled `ffmpeg_jni.cc`, the stage and the writer at `-O0`.
+The module's CMake file now sets `-O2` for every build type; the output is the same bytes (80 host test files,
+`-O0` against `-O2`). Timed on the Shield with 60 s of synthetic 5.1 AAC, as a share of one core: decode 0.6 %,
+DTS core 12 %, writer with rounding 8.8 % at `-O0` and 1.3 % at `-O2`. The core now takes most of the time.
