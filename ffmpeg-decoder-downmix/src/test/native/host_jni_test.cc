@@ -3,7 +3,7 @@
  *
  * Host test driver for the transcode path of ffmpeg_jni.cc.
  *
- * The JNI source is compiled unchanged (it is #included below) against a host FFmpeg n7.0.2
+ * The JNI source is compiled unchanged (it is #included below) against a host FFmpeg n9.1
  * build, and its JNI entry points are called through a fake JNIEnv in the order
  * FfmpegAudioDecoder.decode() calls them: initialize, set start trim, get encoded samples,
  * decode (with the end-of-stream flag on the last packet), reset. Nothing of the transcode is

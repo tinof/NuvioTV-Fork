@@ -219,7 +219,7 @@ def case_eos(env, target, aac, rate, nch, packets, tag):
     frames = seg["encoder_frames"]
     check(run["failures"] == 0 and run["frame_mismatch"] == 0,
           "%s: encoded-sample count moves 512 per emitted unit" % tag)
-    check(seg["bad_core_size"] == 0 and seg["unparsed"] == 0, "%s: every core is 2012 bytes (n7.0.2 at 1509 kbit/s)" % tag)
+    check(seg["bad_core_size"] == 0 and seg["unparsed"] == 0, "%s: every core is 2012 bytes (dcaenc at 1509 kbit/s)" % tag)
     check(seg["units"] == frames - 1,
           "%s: units %d = frames sent %d - 1 (pre-roll dropped, zero frame flushes the last)" % (tag, seg["units"], frames))
     check(len(oracle) == frames * UNIT * nch_out(target, nch), "%s: oracle holds every sent frame" % tag)

@@ -13,7 +13,8 @@ The DTS-HD Master Audio target (2026-10-22) has its own design and implementatio
 [DTSHD_PORT.md](DTSHD_PORT.md); §10 below summarizes what it changed here.
 
 Work branch: `feat/Q6-aac-dts` (based on `perf/shield-pass`, not merged). Paths are relative to this
-repository. FFmpeg citations are to tag n7.0.2 and Media3 citations to tag 1.8.0, the versions the app links.
+repository. FFmpeg citations are to tag n7.0.2 and Media3 citations to tag 1.8.0, the versions the app linked
+then. The app links FFmpeg 9.1 since 2026-12-12 (§12).
 
 ## 1. Why, and the owner's decisions
 
@@ -278,11 +279,10 @@ owner's gitignored `local.properties` sets it, so `scripts/shield_build_install.
 it by default, and the cloud build links the same libraries from the pinned asset (`scripts/cloud-build/`). `gh` in this repo needs `-R tinof/NuvioTV-Fork` (plain `gh` resolves to the upstream repo).
 
 **Local module build.** Iterate on native code without CI:
-1. A configured n7.0.2 header tree. One is kept in `~/.local/share/nuvio-ffmpeg/ffmpeg-n7.0.2-headers`. To make a new one:
-   clone the n7.0.2 tag, then run `./configure --disable-everything --disable-programs --disable-doc
-   --disable-asm` and `sh ffbuild/version.sh . libavutil/ffversion.h`.
-2. Static FFmpeg libraries for the four ABIs, with `dca`. The `ffmpeg-build-static-libs` artifact of CI run
-   39594133508 is kept in `~/.local/share/nuvio-ffmpeg/static-libs`; `jni/build_ffmpeg.sh` builds new ones.
+1. `scripts/build_ffmpeg_libs.sh` builds the header tree and the static libraries for the four ABIs from the
+   FFmpeg 9.1 release into `~/.local/share/nuvio-ffmpeg/ffmpeg-9.1/` (about 2 minutes). The n7.0.2 ones stay
+   beside it in `ffmpeg-n7.0.2-headers` and `static-libs`.
+2. Put the two lines it prints into `local.properties`, or export them.
 3. Build:
 
 Gradle needs JDK 17 and the Android SDK: `JAVA_HOME=$(/usr/libexec/java_home -v 17)` and
@@ -382,12 +382,29 @@ Summary; the details, the Codex review and every deviation from the port design 
   (`PassthroughBufferCaps`) holds at least 219 ms of them, above the pacer's 200 ms. The own IEC engine is not
   under that cap: it writes padded bursts (32768 bytes per unit on 8 channels, 3.07 MB/s) and asks for a buffer
   of 1 s (`IEC_BUFFER_TARGET_MS`).
-- **The core's LFE is wrong, in FFmpeg.** For 3/2 + LFE, dcaenc's `channel_reorder_lfe` has -1 for the LFE
-  (`dcaenc.h:121`, n7.0.2 and master of 2026-12-07), so `shift_history` fills the LFE filter's history from
-  the right surround of the sample before. A 50 Hz tone comes out about 9 dB low and distorted. With 3 in
-  that place it is 2 dB low and clean. The XLL does not depend on the core, so only a receiver that plays
-  the core hears it. The fix is roadmap step Q6.22.
+- **The core's LFE was wrong in FFmpeg n7.0.2.** For 3/2 + LFE, dcaenc's `channel_reorder_lfe` has -1 for the
+  LFE (`dcaenc.h:121`), and `shift_history` used it, so the LFE filter's history came from the right surround of
+  the sample before. A 50 Hz tone came out about 9 dB low and distorted. FFmpeg 9.1 reads `lfe_index` there: the
+  tone is 2 dB low (the filter's own response) and clean. The XLL does not depend on the core, so only a
+  receiver that plays the core heard it.
 - **Device, 2026-12-12:** a 48 kHz 5.1 title played on the HT-A9 and the owner reports it works flawlessly.
   The log reads `DTS-HD MA transcode: 48000 Hz 6 ch -> 48000 Hz 6 ch (5.1)`; the own IEC engine runs at 192 kHz
   with 8 channels, 0 underruns and 0 overflows in 90 s. The decoder thread takes 32 to 34 % of one core, against
   about 20 % for stereo (§5). The log does not name the source codec.
+
+## 12. FFmpeg 9.1 (2026-12-12)
+
+The decoder module links FFmpeg 9.1 instead of n7.0.2 (owner). `ffmpeg_jni.cc` needed no change. Compared with
+n7.0.2 on the host:
+
+- **DTS transcode:** the host test passes in full. FLAC sources reach the encoder bit for bit as before, also
+  resampled from 44.1 and 96 kHz, so the resampler measurements in §5 hold.
+- **AAC:** the new decoder rounds differently. 98.5 to 99.4 % of the samples are equal and the rest differ by 1
+  step of 24 bits; on clipping square waves by at most 4.
+- **The 5.1 core's LFE** is right (§11).
+- **Decode to PCM**, native layout and stereo downmix: TrueHD and MP3 identical; AC-3, E-AC-3 and DTS within 1
+  step of 16 bits.
+- **Size:** the arm64 `libffmpegJNI.so` grows from 2.35 to 2.5 MB.
+
+The Dolby Vision code links no FFmpeg. The AAR in `app/libs` stays on n7.0.2. The seek
+thumbnails and the media info reader use FFmpeg copies of their own, which this module does not build.
