@@ -321,6 +321,7 @@ android {
             )
             buildConfigField("boolean", "IS_DEBUG_BUILD", "true")
             applicationIdSuffix = ".debug"
+            buildConfigField("boolean", "UPDATE_CHECK_ENABLED", "false") // the id above is not upstream's
             matchingFallbacks += "release"
         }
     }
