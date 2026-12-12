@@ -262,7 +262,7 @@ These apply on the Shield too, with no fork switch unless a row says so:
 Fork rules kept on top of these, on every box, with no switch:
 - The AAC-to-DTS core transcode stays on Android's own DTS output, off upstream's new plain-DTS IEC path
   (61bc391c0). Its buffers hold several core frames, which that path cannot pack as one burst.
-- The AAC-to-DTS-HD MA transcode keeps its 2-channel IEC carrier (period 2048), which the HT-A9 accepts
+- The stereo AAC-to-DTS-HD MA transcode keeps its 2-channel IEC carrier (period 2048), which the HT-A9 accepts
   (1282ea139). Upstream now moves lossless DTS-HD to 8 channels; real DTS-HD tracks still move.
 
 Measurements taken before 2026-11-11 predate these defaults.
@@ -340,8 +340,8 @@ was retired. These apply on the Shield too, with no fork switch unless a row say
   unplayed audio is replayed on resume (64f9908df). Every box but a small one gets it, the Shield included. It also
   runs during the stereo AAC-to-DTS-HD MA transcode. Pause and resume on the HT-A9 worked as expected (owner,
   2026-11-19).
-- 5.1 AAC goes to an ARC soundbar as Dolby Digital 5.1 through FFmpeg (64f9908df). The AAC-to-DTS transcode still
-  takes only mono and stereo AAC. On Nvidia the `audio_probe_union` row above feeds the AC-3 capability this reads.
+- 5.1 AAC goes to an ARC soundbar as Dolby Digital 5.1 through FFmpeg (64f9908df). The AAC-to-DTS transcode leaves
+  5.1 AAC on that path. On Nvidia the `audio_probe_union` row above feeds the AC-3 capability this reads.
 - Playback download threads on a 64-bit process stay alive for 180 s (90 s on 32-bit), up from the 15 s listed for
   2026-11-16 (64f9908df).
 - A new Amlogic FEL setting, "Dolby Vision output" (TV by default; "Box, as HDR10" is `dv_output_box_hdr10`,

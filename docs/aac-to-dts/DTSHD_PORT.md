@@ -3,7 +3,7 @@
 Roadmap item [Q6](../../ROADMAP.md#q6-transcode-aac-to-dts). Read [DESIGN.md](DESIGN.md) first: this file
 builds on its facts and does not repeat them. It is the implementation design for moving the encoder from
 `~/Documents/GitHub/dts-hdma` (our own C17 DTS-HD MA writer) into `ffmpeg-decoder-downmix`, so that mono and
-stereo AAC reach the HT-A9 as DTS-HD Master Audio.
+stereo AAC reach the HT-A9 as DTS-HD Master Audio. 5.1 sources came later (2026-12-12): DESIGN.md §11.
 
 Code citations are to branch `feat/Q6-aac-dts` at `6d0f0554b`, relative to this repository, unless they
 start with `dts-hdma/` (that repository at `567cde03200bef966a4d97f8336c8152a21747bd`). Media3 facts are

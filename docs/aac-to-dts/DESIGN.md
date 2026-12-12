@@ -53,8 +53,8 @@ All of these are from `libavcodec/dcaenc.c` and `dcaenc.h`:
 - **Sample rates:** 8, 11.025, 12, 16, 22.05, 24, 32, 44.1 and 48 kHz (`dcaenc.h:34-36`). 88.2 kHz and up
   are rejected.
 - **Layouts:** mono, stereo, 2_2, 5POINT0 and 5POINT1, the side variant (`dcaenc.c:1328-1335`).
-  `av_channel_layout_default(6)` returns 5.1(back), and the encoder rejects it. That only matters if 5.1 is
-  ever added.
+  `av_channel_layout_default(6)` returns 5.1(back), and the encoder rejects it. §11 says
+  how 5.1 sources get past that.
 - **Frame size:** 512 samples (`dcaenc.c:290`), against 1536 for AC-3. One AAC-LC frame of 1024 samples is
   2 DTS frames, and one HE-AAC frame is 4.
 - **Experimental flag:** the encoder carries `AV_CODEC_CAP_EXPERIMENTAL` (`dcaenc.c:1318`).
@@ -72,8 +72,8 @@ All of these are from `libavcodec/dcaenc.c` and `dcaenc.h`:
   - It has a psychoacoustic model.
   - All channels share one masking curve.
   - There is no transient handling and no joint or sum-difference coding.
-  - It possibly takes the LFE history from the wrong channel when encoding 5.1 (`dcaenc.c:970-975`, not
-    verified; irrelevant for mono and stereo).
+  - It takes the LFE history from the wrong channel when encoding 5.1 (`dcaenc.c:970-975`; confirmed, §11).
+    Mono and stereo are not affected.
 
 ## 3. Media3 1.8.0 facts that shaped the design
 
@@ -104,7 +104,8 @@ All of these are from `libavcodec/dcaenc.c` and `dcaenc.h`:
 - `core/player/AacToDtsRouting.kt` decides which tracks qualify:
   - AAC with 1–2 channels, not encrypted, not xHE-AAC (`mp4a.40.42`, which FFmpeg 7.0 cannot decode);
   - or FLAC with 1–2 channels, not encrypted, when the linked FFmpeg renderer transcodes FLAC (`flacAllowed`);
-  - and the sink can play DTS 48 kHz stereo directly.
+  - or 5.1 of either when `surroundAllowed` (§11);
+  - and the sink can play the target directly: DTS or DTS-HD at 48 kHz, for 5.1 only DTS-HD.
 - `PlaybackSpeedAwareAudioSink.prefersDtsTranscode` asks that through `getFormatSupport`.
 - `PlaybackSpeedAwareAudioRenderer.getDecoderInfos` returns no MediaCodec decoder for such a track, so track
   selection falls to the FFmpeg renderer. E-AC3, TrueHD and DTS keep their passthrough path.
@@ -342,8 +343,8 @@ Summary; the details, the Codex review and every deviation from the port design 
 [DTSHD_PORT.md](DTSHD_PORT.md) §11.
 
 - **Target per stream:** DTS-HD MA when the output's pinned capabilities list DTS-HD (on both routes: the
-  platform sink and the own IEC engine), else the DTS core, else PCM. A refused DTS-HD AudioTrack steps the
-  stream to the core, a refused core to PCM, never learned as a denial of real DTS (D5).
+  platform sink and the own IEC engine), else the DTS core, else PCM (5.1 skips the core, §11). A refused
+  DTS-HD AudioTrack steps the stream to the core, a refused core to PCM, never learned as a denial of real DTS (D5).
   `debug.nuvio.aac_dts_target=hd|core` forces the target (D6).
 - **JNI:** `TRANSCODE_TARGET_DTS_HD`; the vendored dcaxll writer pairs core packet p with the 24-bit PCM
   of frame p − 1; mono is dual mono at unity.

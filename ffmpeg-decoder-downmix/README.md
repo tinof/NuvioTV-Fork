@@ -44,12 +44,12 @@ These can be set in `local.properties` or environment variables. See `local.exam
 
 With Force AC-3 or denied-codec handling, the renderer encodes multichannel audio to AC-3 5.1
 (640 kbit/s). With Transcode AAC and FLAC to DTS (`setTranscodeAacToDts`), it encodes mono and stereo
-AAC or FLAC (`DtsTranscodeTargets.isSource`) to DTS core with FFmpeg's `dca` encoder: 48 kHz,
+AAC or FLAC (`DtsTranscodeTargets.isSource`, which also accepts 5.1, see below) to DTS core with FFmpeg's `dca` encoder: 48 kHz,
 1509 kbit/s (2012-byte frames, inside an IEC 61937 DTS type I burst), packed S32 input, opened with `strict_std_compliance` set to experimental. The DTS path resamples
 with `filter_size` 144, `cutoff` 0.875 (scaled down below 44.1 kHz input) and `kaiser_beta` 13.
 
 With `setTranscodeAacToDtsHd(true)` (off by default) and a sink that plays the DTS-HD transcode format
-(`dtsHdOutputFormat()`, marked with `DTS_HD_TRANSCODE_FORMAT_ID`) directly, it writes DTS-HD Master Audio
+(`dtsHdOutputFormat`, marked with `DTS_HD_TRANSCODE_FORMAT_ID`) directly, it writes DTS-HD Master Audio
 instead: each 512-sample unit is the aligned DTS core plus an ExSS and a lossless 24-bit XLL, written by
 the vendored dcaxll library (`src/main/jni/dcaxll/`, see `PROVENANCE.md`). The PCM is rounded to 24
 bits before dcaenc, so the core and the XLL code the same samples; a mono source goes out as dual mono.
