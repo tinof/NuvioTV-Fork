@@ -37,11 +37,13 @@ internal class PlaybackSpeedAwareAudioSink(
     // denied formats that are transcoded.
     private val forceAc3Support: Boolean = false,
     // "Transcode AAC to DTS": mono and stereo AAC go to the FFmpeg renderer while DTS can play.
-    // This and the next two are fixed for the player's life; the FFmpeg renderer is given the
+    // This and the next three are fixed for the player's life; the FFmpeg renderer is given the
     // same values, so both pick the same target (see commitSurroundResolution).
     val transcodeAacToDts: Boolean = false,
     // DTS-HD MA may be written for this stream (D5 step-down, debug switch, the renderer's AAR).
     val transcodeAacToDtsHd: Boolean = false,
+    // 5.1 AAC and FLAC may take the transcode too (AacToDtsRouting.surroundAllowed).
+    val dtsTranscodeSurround: Boolean = false,
     // debug.nuvio.aac_dts_target (D6), null for automatic.
     val dtsTargetOverride: AacToDtsRouting.Target? = null,
     // Test harness: refuses the first passthrough buffer of this MIME as a failed open.
@@ -400,19 +402,26 @@ internal class PlaybackSpeedAwareAudioSink(
      * The DTS target for [format]: DTS-HD MA, the DTS core or none (PCM). The checks go through
      * [getFormatSupport], so Bluetooth, speed != 1x, the session PCM latch and the passthrough
      * policy all turn it off, and DTS-HD counts only when the output lists it. The FFmpeg renderer
-     * asks the same sink the same questions, so both renderers agree.
+     * asks the same sink the same questions, so both renderers agree. 5.1 asks for 5.1 DTS-HD MA
+     * and never for the core; a codec that already goes out as Dolby Digital 5.1 stays there.
      */
     fun dtsTranscodeTarget(format: Format): AacToDtsRouting.Target = AacToDtsRouting.chooseTarget(
         enabled = transcodeAacToDts,
-        eligible = AacToDtsRouting.isEligibleSource(format, FfmpegRendererDtsHd.transcodesFlac),
+        eligible = AacToDtsRouting.isEligibleSource(
+            format,
+            flacAllowed = FfmpegRendererDtsHd.transcodesFlac,
+            surroundAllowed = dtsTranscodeSurround && format.sampleMimeType !in ac3TranscodeMimes
+        ),
         hdAllowed = transcodeAacToDtsHd,
         forced = dtsTargetOverride,
         hdDirect = {
-            getFormatSupport(AacToDtsRouting.DTS_HD_OUTPUT_FORMAT) == AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY
+            getFormatSupport(AacToDtsRouting.hdOutputFormat(format.channelCount)) ==
+                AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY
         },
         coreDirect = {
             getFormatSupport(AacToDtsRouting.DTS_OUTPUT_FORMAT) == AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY
-        }
+        },
+        coreAllowed = !AacToDtsRouting.isSurround(format.channelCount)
     )
 
     /** Whether [format] should be transcoded to DTS (core or DTS-HD MA) by the FFmpeg renderer. */
@@ -421,7 +430,7 @@ internal class PlaybackSpeedAwareAudioSink(
 
     /** The sink format the transcode of [format] would write, or null when it plays as PCM. */
     fun dtsTranscodeOutputFormat(format: Format): Format? =
-        AacToDtsRouting.outputFormatOf(dtsTranscodeTarget(format))
+        AacToDtsRouting.outputFormatOf(dtsTranscodeTarget(format), format.channelCount)
 
     private fun markPcmFallbackIfNeeded(format: Format?, speed: Float): Boolean {
         if (format == null || !isEncodedPassthroughCandidate(format)) {

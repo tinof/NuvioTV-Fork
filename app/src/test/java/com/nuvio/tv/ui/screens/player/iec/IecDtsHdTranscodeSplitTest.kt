@@ -63,6 +63,41 @@ class IecDtsHdTranscodeSplitTest {
     }
 
     @Test
+    fun fivePointOneUnits_goOutOnTheEightChannelCarrier() {
+        val surround = javaClass.getResourceAsStream("/dtshd/transcode_51_2units.dts")!!.use { it.readBytes() }
+        val sizes = intArrayOf(8384, 8468)
+        // Neither fits the burst of the 2-channel carrier.
+        assertTrue(sizes.all { it > Iec61937Packer.dtsHdPayloadCapacity(Iec61937Packer.dtsHdIecPeriod(2, 512)) })
+        val track = RecordingTrack()
+        val factory = Factory(track)
+        val sink = openSink(track, factory = factory, format = AacToDtsRouting.DTS_HD_SURROUND_OUTPUT_FORMAT)
+        assertTrue(sink.handleBuffer(ByteBuffer.wrap(surround), 0L, 2))
+        assertEquals(listOf(8), factory.openedChannels)
+        assertEquals(0L, sink.dtsHdOverflowCount)
+        val written = track.bytes()
+        val burstSize = 4 * BURST
+        assertEquals(2 * burstSize, written.size)
+        var offset = 0
+        for ((i, size) in sizes.withIndex()) {
+            val burst = written.copyOfRange(i * burstSize, (i + 1) * burstSize)
+            assertEquals("type DTS-HD", 0x11, burst[4].toInt() and 0xFF)
+            assertEquals("subtype 4 (period 8192)", 4, burst[5].toInt() and 0xFF)
+            val payload = unswap(burst.copyOfRange(8, 8 + 12 + size))
+            assertArrayEquals("unit $i", surround.copyOfRange(offset, offset + size), payload.copyOfRange(12, 12 + size))
+            offset += size
+        }
+    }
+
+    @Test
+    fun stereoTranscode_staysOnTheTwoChannelCarrier() {
+        val track = RecordingTrack()
+        val factory = Factory(track)
+        val sink = openSink(track, factory = factory)
+        assertTrue(sink.handleBuffer(ByteBuffer.wrap(units), 0L, 4))
+        assertEquals(listOf(2), factory.openedChannels)
+    }
+
+    @Test
     fun sourceStaysUncommittedUntilItsLastBurst() {
         // The track takes the first burst and then fails: the whole source is replayed once to the
         // platform sink, with the caller's unit count.
@@ -107,10 +142,15 @@ class IecDtsHdTranscodeSplitTest {
         assertBursts(track, 1)
     }
 
-    private fun openSink(track: IecAudioTrack, inner: RecordingSink = RecordingSink()): IecPassthroughAudioSink {
-        val sink = IecPassthroughAudioSink(sink = inner, trackFactory = Factory(track))
+    private fun openSink(
+        track: IecAudioTrack,
+        inner: RecordingSink = RecordingSink(),
+        factory: Factory = Factory(track),
+        format: Format = AacToDtsRouting.DTS_HD_OUTPUT_FORMAT
+    ): IecPassthroughAudioSink {
+        val sink = IecPassthroughAudioSink(sink = inner, trackFactory = factory)
         sink.configure(
-            AacToDtsRouting.DTS_HD_OUTPUT_FORMAT,
+            format,
             0,
             null
         )
@@ -163,6 +203,7 @@ class IecDtsHdTranscodeSplitTest {
     }
 
     private class Factory(private val track: IecAudioTrack) : IecAudioTrackFactory {
+        val openedChannels = mutableListOf<Int>()
         override fun open(sampleRate: Int, channelCount: Int, bufferSizeBytes: Int, sessionId: Int): IecAudioTrack = track
         override fun openHbr(
             sampleRate: Int,
@@ -170,7 +211,7 @@ class IecDtsHdTranscodeSplitTest {
             bufferSizeBytes: Int,
             sessionId: Int,
             trueHd: Boolean
-        ): IecAudioTrack = track
+        ): IecAudioTrack = track.also { openedChannels += channelCount }
         override fun canOpen(sampleRate: Int, channelCount: Int): Boolean = true
         override fun iec61937Ready(): Boolean = true
         override fun iec61937ReadyAt(sampleRate: Int): Boolean = sampleRate == 192_000

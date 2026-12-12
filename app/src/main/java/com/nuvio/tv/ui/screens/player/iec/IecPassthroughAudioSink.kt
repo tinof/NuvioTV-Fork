@@ -917,8 +917,9 @@ internal class IecPassthroughAudioSink(
 
     private fun moveDtsCarrierIfNeeded(buffer: ByteBuffer): Boolean {
         val format = configuredFormat ?: return false
-        // Fork: the AAC-to-DTS-HD MA transcode keeps the 2-channel carrier (period 2048) it was
-        // proven on (DTSHD_PORT.md 5.4); its XLL units would move it to 8 channels.
+        // Fork: the AAC-to-DTS-HD MA transcode keeps the carrier its format opened with. Stereo
+        // stays on the 2 channels (period 2048) it was proven on (DTSHD_PORT.md 5.4), where its
+        // XLL units would move it to 8; 5.1 says 6 channels, so it is on 8 already.
         if (AacToDtsRouting.isDtsHdTranscodeOutput(format)) return false
         if (dtsCarrierLossless || format.sampleMimeType?.startsWith("audio/vnd.dts.uhd") == true) return false
         val wanted = Iec61937Packer.dtsHdCarrierChannels(buffer) ?: return false
