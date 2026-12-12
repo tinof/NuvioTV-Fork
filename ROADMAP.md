@@ -461,7 +461,7 @@ the mode restore on every new player and HDR10 as Dolby Vision from a manifest a
 ### Q6: Transcode AAC to DTS
 
 - **Status:** Partial. Branch `feat/Q6-aac-dts`. Per-profile setting, default off, that sends mono and
-  stereo AAC, and since Q6.17 FLAC (log), to the AVR as DTS for the owner's Sony HT-A9 and its Neural:X upmixer: DTS-HD Master Audio
+  stereo AAC, and since Q6.17 FLAC and since Q6.20 5.1 of both (DTS-HD MA or PCM; log), to the AVR as DTS for the owner's Sony HT-A9 and its Neural:X upmixer: DTS-HD Master Audio
   (DTS core + lossless XLL) when the output lists DTS-HD, else the DTS core (FFmpeg `dca`, 48 kHz,
   1509 kbit/s), else PCM. Design, evidence, measurements, review findings and build steps:
   [`docs/aac-to-dts/DESIGN.md`](docs/aac-to-dts/DESIGN.md) and, for DTS-HD MA,
@@ -530,6 +530,16 @@ the mode restore on every new player and HDR10 as Dolby Vision from a manifest a
 - [Q6.18][device][owner][new-build] A FLAC 2.0 title (44.1 or 48 kHz) and a 96 kHz FLAC with the setting on:
   seeks, pause, the end of a title. Gate: the HT-A9 shows DTS-HD MA, the HUD names the DTS-HD MA transcode,
   no `audioSinkError` in the log. Needs: Q6.17.
+- [Q6.21][device][owner][new-build] A 5.1 AAC and a 5.1 FLAC title with the setting on: every channel from its
+  own speaker, LFE included, seeks, pause, the end of a title, a switch between a 5.1 and a 2.0 track, and the
+  CPU of the decoder thread (`top -H`). Gate: the log says `DTS-HD MA transcode: ... 6 ch (5.1)`, the HT-A9
+  shows DTS-HD MA 5.1, no `audioSinkError` and no repeated underruns. Needs: Q6.20.
+- [Q6.22][desk] Move the linked FFmpeg from n7.0.2 to the newest release that keeps the DTS transcode bit-exact
+  (owner, 2026-12-12), with `channel_reorder_lfe` of dcaenc fixed for 5.1 (3 in place of the first -1 for
+  3/2 + LFE; DESIGN.md §11): new static libraries, a new pinned asset, the host test against the same version.
+  First check what the Dolby Vision code takes from FFmpeg. Gate: the host test passes with the LFE judged like
+  the other channels, the cloud build links the new asset, then a device check of a DTS transcode and a
+  Dolby Vision title.
 - [Q6.19][desk] Turn on adaptive prediction (`max_adapt_order` 15 in `dtshd_stage.c`) once the HT-A9 has played
   `dcaxll_stereo_tones_lpc_video.mkv` from `dts-hdma/out/hw-test/with-video/` as DTS-HD MA with sound (owner). It
   roughly halves the XLL bit rate of decoded AAC; the audio stays lossless either way. Gate: host test

@@ -35,6 +35,8 @@ repository. FFmpeg citations are to tag n7.0.2 and Media3 citations to tag 1.8.0
     offers FLAC only when the linked FFmpeg renderer's `isDtsTranscodeSource` accepts it
     (`FfmpegRendererDtsHd.transcodesFlac`): the AAR in `app/libs` takes AAC only, and with it the app would
     skip MediaCodec for a FLAC track that then plays as PCM.
+  - **Scope widened (owner, 2026-12-12):** AAC and FLAC with 6 channels go out as 5.1 DTS-HD MA, or stay on
+    PCM. They never take the lossy DTS core. §11 has the design.
   - **Resampler:** keep swresample and tune it. No libsoxr dependency.
   - **Setting:** a toggle in Audio settings, per profile and device-local, off by default, on every device.
     It is active only when the output accepts DTS.
@@ -355,3 +357,31 @@ Summary; the details, the Codex review and every deviation from the port design 
   processing format `AUDIO_FORMAT_DTS_HD`, 2 channels (front left and right), 48 kHz; underruns only while
   the track starts and after a pause; the decoder thread uses about 20 % of one core.
 
+
+## 11. 5.1 sources (2026-12-12)
+
+- **Target:** DTS-HD MA when the output lists DTS-HD and takes 6 channels of it, else PCM. A refused
+  DTS-HD AudioTrack sends a 5.1 stream to PCM. The owner chose PCM over the core: PCM carries the six
+  channels without a lossy step, and the core's LFE is wrong (below).
+- **What has priority over it:** Force AC-3, the Dolby Digital path for soundbars that take stereo PCM only
+  (AAC in the transcode list of `DeniedTranscodePlanner`), a downmix below 5.1 and the channel target 2.0.
+  `AacToDtsRouting.surroundAllowed` decides the settings part once per player. The sink and the renderer get
+  the same value, so both agree on who takes the track.
+- **Old AAR:** `FfmpegRendererDtsHd.writesSurround` looks for `setDtsTranscodeSurround`. The AAR in
+  `app/libs` lacks it, so with that AAR 5.1 stays with MediaCodec.
+- **Channel count:** the renderer passes 6 as the native output channel count and the native side keeps it
+  for the decoder's life. A source that changes to stereo plays on L and R of the open 5.1 stream.
+- **Layout:** FFmpeg's AAC decoder returns 5.1(back) and dcaenc takes only 5.1(side). The order of the
+  channels is the same, so the JNI renames the layout; nothing is remixed.
+- **Carrier:** the sink format says 6 channels, as a real 5.1 DTS-HD MA track does. The own IEC engine opens
+  8 channels (period 8192) for it and the platform route gets the 8-channel layout (`passthroughLayout`).
+  Stereo keeps its 2-channel carrier.
+- **Buffers:** a 5.1 unit is at most 11951 bytes, so the stream is at most 8.97 Mbit/s. The 245760-byte
+  AudioTrack cap on Nvidia holds at least 219 ms of that, above the pacer's 200 ms.
+- **The core's LFE is wrong, in FFmpeg.** For 3/2 + LFE, dcaenc's `channel_reorder_lfe` has -1 for the LFE
+  (`dcaenc.h:121`, n7.0.2 and master of 2026-12-07), so `shift_history` fills the LFE filter's history from
+  the right surround of the sample before. A 50 Hz tone comes out about 9 dB low and distorted. With 3 in
+  that place it is 2 dB low and clean. The XLL does not depend on the core, so only a receiver that plays
+  the core hears it. The fix is roadmap step Q6.22.
+- **Not measured:** CPU on the Shield. The stereo transcode takes about 20 % of one core (§5), and dcaenc and
+  the XLL writer have three times the channels.

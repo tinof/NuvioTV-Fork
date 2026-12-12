@@ -79,3 +79,15 @@ grows), and 16-bit 48 kHz mono:
 - DTS-HD MA: every unit is core + ExSS within the bound, probes as `DTS-HD MA` 2 ch, and the XLL
   decodes bit-exactly to the PCM sent to the core encoder;
 - at 48 kHz that PCM is the FLAC's own PCM bit for bit (the mono source on both channels).
+
+5.1 sources (`run_surround`), DTS-HD MA target with `--output-channels 6`, one tone per channel: AAC at 48
+and 44.1 kHz (with the reset and seek cases), FLAC 24-bit 5.1(side), 16-bit 5.1 with 32768-sample blocks
+and 24-bit 96 kHz 5.1:
+
+- every unit is core + ExSS, at most `DCAXLL_MAX_UNIT_BYTES_24(6, 2012)` = 11951 bytes, with no writer
+  errors, and probes as `DTS-HD MA`, 6 channels, 5.1(side);
+- the XLL decodes bit-exactly to the PCM sent to the core encoder, and each channel plays its own tone;
+- at 48 kHz that PCM is the FLAC's own PCM bit for bit, with side and with back surrounds;
+- a source announced as 5.1 that decodes to mono or stereo plays on C, or on L and R, only.
+
+The 5.1 core's LFE is judged for its lag only: n7.0.2's dcaenc encodes it wrong (DESIGN.md §11).
