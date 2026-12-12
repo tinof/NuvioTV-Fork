@@ -17,12 +17,12 @@ from outside:
 
 ## Build and run
 
-Needs a host FFmpeg n7.0.2 tree (the version the app links):
+Needs a host FFmpeg n9.1 tree (the version the app links):
 
 ```sh
-git clone --depth 1 --branch n7.0.2 https://git.ffmpeg.org/ffmpeg.git ffmpeg-n7.0.2-host
-cd ffmpeg-n7.0.2-host
-./configure --disable-everything --disable-programs --disable-doc \
+git clone --depth 1 --branch n9.1 https://git.ffmpeg.org/ffmpeg.git ffmpeg-n9.1-host
+cd ffmpeg-n9.1-host
+./configure --disable-everything --disable-programs --disable-doc --disable-vulkan \
   --enable-encoder=dca --enable-decoder=dca,aac,flac --enable-swresample
 make libavcodec/libavcodec.a libavutil/libavutil.a libswresample/libswresample.a
 ```
@@ -40,7 +40,7 @@ the JNI's own flags (`-std=c17 -Wall -Wextra -Wpedantic -Werror`).
 
 DTS core target (`TRANSCODE_TARGET_DTS`), 48 kHz stereo and mono, 44.1 kHz stereo:
 
-- every core frame is 2012 bytes (n7.0.2 dcaenc at 1509 kbit/s);
+- every core frame is 2012 bytes (dcaenc at 1509 kbit/s);
 - the encoded-sample count moves by 512 per emitted unit, and only then;
 - dcaenc's pre-roll packet is dropped and one zero frame at the end of stream brings out the last
   real frame: units = frames sent - 1;
@@ -90,4 +90,5 @@ and 24-bit 96 kHz 5.1:
 - at 48 kHz that PCM is the FLAC's own PCM bit for bit, with side and with back surrounds;
 - a source announced as 5.1 that decodes to mono or stereo plays on C, or on L and R, only.
 
-The 5.1 core's LFE is judged for its lag only: n7.0.2's dcaenc encodes it wrong (DESIGN.md §11).
+The 5.1 core's LFE has no impulse, so it is judged by its SNR (about 14 dB: the LFE filter takes 2 dB off the
+50 Hz tone). It fails with FFmpeg before 9.1, whose dcaenc encodes it wrong (DESIGN.md §11).

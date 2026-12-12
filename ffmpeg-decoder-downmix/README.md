@@ -31,7 +31,7 @@ When local development mode is enabled, you must also provide:
 - `FFMPEG_SOURCE_DIR`
 - `FFMPEG_BUILD_DIR`
 
-These can be set in `local.properties` or environment variables. See `local.example.properties`.
+`scripts/build_ffmpeg_libs.sh` builds both from the FFmpeg 9.1 release and prints the two lines. They can be set in `local.properties` or environment variables. See `local.example.properties`.
 
 ## Typical workflow
 
@@ -81,5 +81,5 @@ At the end of stream with the last-sample flag nothing is lost (the last unit is
 Without the flag, up to 511 (FIFO) + about 108 (resampler) + 512 (the frame dcaenc holds) samples,
 23.6 ms at 48 kHz, are not played.
 
-`src/test/native` is a host test of the JNI transcode path against FFmpeg n7.0.2 (`README.md` there);
+`src/test/native` is a host test of the JNI transcode path against FFmpeg n9.1 (`README.md` there);
 `src/test/java` holds the module's JVM unit tests (`./gradlew :ffmpeg-decoder-downmix:testDebugUnitTest`).
