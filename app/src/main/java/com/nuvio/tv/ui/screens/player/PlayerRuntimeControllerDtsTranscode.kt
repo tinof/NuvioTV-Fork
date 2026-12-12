@@ -10,6 +10,8 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import com.nuvio.tv.core.player.AacToDtsRouting
 import com.nuvio.tv.core.util.DebugSwitches
+import com.nuvio.tv.data.local.PlayerSettings
+import com.nuvio.tv.data.local.SurroundChannelTarget
 
 /** debug.nuvio.aac_dts_target (D6): a forced target, or null for automatic. */
 internal fun aacToDtsTargetOverride(): AacToDtsRouting.Target? =
@@ -23,9 +25,24 @@ internal fun PlayerRuntimeController.aacToDtsHdAllowed(url: String, override: Aa
         rendererWritesHd = FfmpegRendererDtsHd.writesHd
     )
 
+/**
+ * Whether 5.1 AAC and FLAC may go out as DTS-HD MA with these settings. Read from the settings, not
+ * from what is active now: Force AC-3 and the downmix come back when Bluetooth leaves, on the same
+ * player.
+ */
+internal fun dtsTranscodeSurroundAllowed(
+    settings: PlayerSettings,
+    rendererWritesSurround: Boolean = FfmpegRendererDtsHd.writesSurround
+): Boolean = AacToDtsRouting.surroundAllowed(
+    rendererWritesSurround,
+    settings.forceOpticalPassthrough,
+    settings.audioOutputChannels.channelCount.takeIf { settings.effectiveDownmixEnabled },
+    2.takeIf { settings.surroundChannelTarget == SurroundChannelTarget.CH_2_0 }
+)
+
 /** One step down the AAC-to-DTS fallback chain (D5): DTS-HD MA, then the DTS core, then PCM. */
 internal enum class AacToDtsStepDown {
-    /** DTS-HD MA refused: the stream transcodes to the DTS core. */
+    /** DTS-HD MA refused: the stream transcodes to the DTS core, or plays 5.1 as PCM. */
     HD_OFF,
     /** DTS core refused: the stream plays the AAC as PCM. */
     ALL_OFF

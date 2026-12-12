@@ -239,6 +239,7 @@ internal data class ExoConstructionFingerprint(
     val transcodeAacToDtsActive: Boolean = false,
     // The stream's DTS-HD MA step-down and the debug.nuvio.aac_dts_target switch.
     val aacToDtsHdAllowed: Boolean = true,
+    val dtsTranscodeSurround: Boolean = false,
     val aacToDtsTargetOverride: String? = null,
     val useSystemPassthrough: Boolean,
     val dtsHdTvPassthrough: Boolean = false,
@@ -1627,10 +1628,11 @@ internal fun PlayerRuntimeController.initializePlayer(
             // FFmpeg renderer that writes it.
             val dtsTargetOverride = aacToDtsTargetOverride()
             val dtsHdAllowed = aacToDtsHdAllowed(url, dtsTargetOverride)
+            val dtsSurroundAllowed = dtsTranscodeSurroundAllowed(playerSettings)
             if (isTranscodeAacToDtsActive) {
                 Log.i(
                     PlayerRuntimeController.TAG,
-                    "AAC_TO_DTS: hdAllowed=$dtsHdAllowed hdSteppedDown=${url in aacToDtsHdOffStreamUrls} " +
+                    "AAC_TO_DTS: hdAllowed=$dtsHdAllowed surround=$dtsSurroundAllowed hdSteppedDown=${url in aacToDtsHdOffStreamUrls} " +
                         "override=$dtsTargetOverride rendererWritesHd=${FfmpegRendererDtsHd.writesHd}"
                 )
             }
@@ -1807,6 +1809,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                 forceOpticalPassthrough = isForcePassthroughActive,
                 transcodeAacToDts = isTranscodeAacToDtsActive,
                 transcodeAacToDtsHd = dtsHdAllowed,
+                dtsTranscodeSurround = dtsSurroundAllowed,
                 aacToDtsTargetOverride = dtsTargetOverride,
                 useSystemPassthrough = playerSettings.useSystemPassthrough,
                 dtsHdTvPassthrough = dtsHdTvPassthroughActive,
@@ -1875,6 +1878,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                         deniedTranscodeMimes = deniedTranscodeMimes,
                         transcodeAacToDts = isTranscodeAacToDtsActive,
                         transcodeAacToDtsHd = dtsHdAllowed,
+                        dtsTranscodeSurround = dtsSurroundAllowed,
                         aacToDtsTargetOverride = dtsTargetOverride
                     )
                     applyCenterMixLevel(_uiState.value.centerMixLevelDb)
@@ -2025,6 +2029,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                 forceOpticalPassthroughActive = isForcePassthroughActive,
                 transcodeAacToDtsActive = isTranscodeAacToDtsActive,
                 aacToDtsHdAllowed = dtsHdAllowed,
+                dtsTranscodeSurround = dtsSurroundAllowed,
                 aacToDtsTargetOverride = dtsTargetOverride?.name,
                 useSystemPassthrough = playerSettings.useSystemPassthrough,
                 dtsHdTvPassthrough = dtsHdTvPassthroughActive,
@@ -4331,6 +4336,7 @@ private class SubtitleOffsetRenderersFactory(
     private val forceOpticalPassthrough: Boolean,
     private val transcodeAacToDts: Boolean = false,
     private val transcodeAacToDtsHd: Boolean = false,
+    private val dtsTranscodeSurround: Boolean = false,
     private val aacToDtsTargetOverride: com.nuvio.tv.core.player.AacToDtsRouting.Target? = null,
     private val useSystemPassthrough: Boolean,
     private val dtsHdTvPassthrough: Boolean = false,
@@ -4618,6 +4624,7 @@ private class SubtitleOffsetRenderersFactory(
             forceAc3Support = forceOpticalPassthrough || deniedTranscodeMimes.isNotEmpty(),
             transcodeAacToDts = transcodeAacToDts,
             transcodeAacToDtsHd = transcodeAacToDtsHd,
+            dtsTranscodeSurround = dtsTranscodeSurround,
             dtsTargetOverride = aacToDtsTargetOverride,
             faultInjectRejectMime = faultInjectRejectMime,
             reducedStartThresholdFrames = reducedStartThresholdFrames,
@@ -4734,6 +4741,7 @@ private class SubtitleOffsetRenderersFactory(
                 deniedTranscodeMimes = deniedTranscodeMimes,
                 transcodeAacToDts = transcodeAacToDts,
                 transcodeAacToDtsHd = transcodeAacToDtsHd,
+                dtsTranscodeSurround = dtsTranscodeSurround,
                 aacToDtsTargetOverride = aacToDtsTargetOverride
             )
         }
@@ -4748,12 +4756,13 @@ internal fun FfmpegAudioRenderer.applyDownmixSettings(
     deniedTranscodeMimes: Set<String>,
     transcodeAacToDts: Boolean,
     transcodeAacToDtsHd: Boolean,
+    dtsTranscodeSurround: Boolean,
     aacToDtsTargetOverride: com.nuvio.tv.core.player.AacToDtsRouting.Target?
 ) {
     setForceOpticalPassthrough(forceOpticalPassthrough)
     setDeniedTranscodeMimes(deniedTranscodeMimes)
     setTranscodeAacToDts(transcodeAacToDts)
-    FfmpegRendererDtsHd.apply(this, transcodeAacToDtsHd, aacToDtsTargetOverride)
+    FfmpegRendererDtsHd.apply(this, transcodeAacToDtsHd, dtsTranscodeSurround, aacToDtsTargetOverride)
     if (downmixEnabled) {
         setAudioOutputChannels(
             audioOutputChannels.ffmpegLayoutName,
@@ -4963,7 +4972,7 @@ internal fun PlayerRuntimeController.noteAudioTrackRejection(error: PlaybackExce
     val sourceMime = lastAudioInputMime?.takeIf { it.first === _exoPlayer }?.second
     if (isDtsTranscode(sourceMime, mime)) {
         val next = when (aacToDtsStepDown(sourceMime, mime, retryScheduled)) {
-            AacToDtsStepDown.HD_OFF -> "DTS core next"
+            AacToDtsStepDown.HD_OFF -> "DTS core next (5.1: PCM)"
             AacToDtsStepDown.ALL_OFF -> "PCM next"
             null -> "same-configuration retry first"
         }
