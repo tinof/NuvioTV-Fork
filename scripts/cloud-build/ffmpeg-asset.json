@@ -1,13 +1,13 @@
 {
   "asset": "nuvio-ffmpeg.tar",
-  "ffmpeg": "n7.0.2",
+  "ffmpeg": "n9.1",
   "libs": {
-    "arm64-v8a/libavcodec.a": "2c8ebf1367caf849ff44b741a79d6b4a99fb78a58e4c04a3e36b78ef337dfe7a",
-    "arm64-v8a/libavutil.a": "e79f92043172c9244470009376b16115945212be0ede42d090b04a93bee20fbf",
-    "arm64-v8a/libswresample.a": "e850992baba43415d42c6d0845820b6d4fa7bfb9d8ee11b0cb01d58769fa4916"
+    "arm64-v8a/libavcodec.a": "00054077372e53193fcc74d9226eaea5569e622d6a798e838c2cde016f77f106",
+    "arm64-v8a/libavutil.a": "50e971a67e4ebef4decf5fb9b76d0030af623a3f420e0271d9d97485cd155acf",
+    "arm64-v8a/libswresample.a": "9f55b43ca002a05bb67bbc8d7a2fa59507a3ad0e73d9b47989cab49d5a61bc5f"
   },
-  "members": 886,
-  "sha256": "22d701cb76dcc9802e1264f2721dee9ee156f7c3641a07878ffe52e74d9271d0",
-  "size": 81694720,
-  "tag": "ffmpeg-n7.0.2-1"
+  "members": 953,
+  "sha256": "9b0ba5a10ccf5dff5be45667406d10e59df0d454ed25bc3fd0b198e8ebb676dc",
+  "size": 89722880,
+  "tag": "ffmpeg-n9.1-1"
 }
