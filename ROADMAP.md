@@ -702,8 +702,8 @@ the mode restore on every new player and HDR10 as Dolby Vision from a manifest a
 ### U1: upstream pull requests
 
 - **Status:** Open. Upstream pull requests are deferred (owner, 2026-11-14); the sync and its cost steps stay.
-  The U1.5 sync of 2026-12-02 put the branch onto 1.2.0-arc.4 (`5a207a796`). At its publish on
-  2026-12-03 the branch was level with `upstream/main`. On 2026-12-04 the fork's stack was folded into 36 feature commits (U1.18, see the log); U1.19 and U1.20 build on it. The "Upstream drift" issue (label `upstream-drift`)
+  The U1.5 sync of 2026-12-17 put the branch onto 1.2.0-arc.6.1 (see the log) and has not run on the Shield yet.
+  U1.19 and U1.20 build on the folded stack (U1.18). The "Upstream drift" issue (label `upstream-drift`)
   shows how far behind it is; a daily workflow on the default branch keeps it current.
   Since U1.8 a small sync with nothing to judge takes the light path and skips the classify agents.
 - Deferred (owner, 2026-11-14): upstream pull requests, U1.2 to U1.4. Upstream has merged one outside pull
