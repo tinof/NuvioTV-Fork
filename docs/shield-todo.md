@@ -387,6 +387,27 @@ fork switch unless a row says so:
 
 Measurements taken before 2026-12-02 predate these defaults.
 
+### Upstream defaults taken with the sync of 2026-12-17
+
+`perf/shield-pass` was rebased onto ysosrs123's 1.2.0-arc.6.1 (`0a1a57708`), which merges official NuvioTV
+1.2.0-beta.6. Upstream touched two values of this pass. Interlaced sources now get the field rate upstream
+(0fc5bf9ba); Nvidia keeps the exact rate for them, as the `afr_exact_first` row says. The switch-back after Stop now
+waits for upstream's held player release (`afr_restore_delay_ms` row). These apply on the Shield too, with no fork
+switch:
+- The default look is Liquid Glass instead of Frosted Glass (4d74c6e3c). The Shield has no live blur, so its panels
+  show without blur; the fork's pre-blurred glass covers Frosted Glass only. A saved Frosted Glass choice stays.
+- The aspect button shows during tunnelled playback and switches between Fit and Fill. The fork used to hide it.
+- "Use another resolution if needed" is a new frame-rate setting, off by default (`afr_allow_other_sizes`,
+  0068eb719). When on, it can change the output size, which skips the Shield's AI upscaling.
+- TrueHD on the own IEC route is written without the keep-alive on outputs where the keep-alive failed before
+  (`iec_plain_writer_routes`, 80f4cd912).
+- A 3 GB box that this install once ran as 32-bit keeps the smaller 32-bit limits, for thumbnails too
+  (`ProcessLimits`, 0fc5bf9ba). An install that was always 64-bit keeps the full limits.
+- A box with under 128 MB of swap in total is judged by free memory alone for thumbnails (f97e3396d).
+- Optimized installs by the updater are opt-in (396099591). The Shield build has its update check off.
+
+Measurements taken before 2026-12-17 predate these defaults.
+
 ## History
 
 Round 3 (2026-10-14) followed the first device report: the swap rule came back on `mdarcy`, stabilize detection

@@ -92,6 +92,7 @@ Newest first. One line per step. The full text is in [`docs/ROADMAP_LOG.md`](doc
 
 | Date | Step | Items | Where |
 |------|------|-------|-------|
+| 2026-12-17 | U1.5: rebased onto upstream 1.2.0-arc.6.1 (official 1.2.0-beta.6), 429 commits behind, with no drop; the DTS-HD MA transcode kept every line, and the owner approved 20 changed lines of HLG to Dolby Vision; the fork's 64-bit update rule retired; a new commit keeps the loaded Trakt and Simkl history at start-up. Not yet checked on the Shield. | U1 | [log](docs/ROADMAP_LOG.md), PR #129 |
 | 2026-12-13 | Q6.22 closed: the decoder module links FFmpeg 9.1 instead of n7.0.2; the DTS transcode stays bit-exact, the LFE of the 5.1 core is right, and no Dolby Vision code uses FFmpeg. | Q6 | [log](docs/ROADMAP_LOG.md), PR #127 |
 | 2026-12-12 | Q6.20 closed: 5.1 AAC and FLAC go out as 5.1 DTS-HD MA, bit-exact, or stay PCM; the writer is dcaxll `f3cc38a` with unchanged mono and stereo output; the first title played on the HT-A9, the rest of the device check is Q6.21. | Q6 | [log](docs/ROADMAP_LOG.md), PR #126 |
 | 2026-12-10 | DV8.8 closed: the player's badge row and the stats HUD's DV row show the CM version the TV gets for a Dolby Vision picture, and whether the box upgraded it to CM v4.0 with or without the manifest's look. | DV8 | [log](docs/ROADMAP_LOG.md), PR #125 |

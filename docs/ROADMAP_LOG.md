@@ -10,6 +10,66 @@ from the second. Line numbers are as of commit 8db45982c.
 From 2026-10-16, roadmap steps carry stable IDs (`<item>.<n>`, for example `R2.1`), and entries from then
 on name the step ID and the PR.
 
+## 2026-12-17: U1.5 sync onto upstream 1.2.0-arc.6.1 (PR #129)
+
+- [U1.5][desk] Rebased `perf/shield-pass` from `7be4ad9f6` onto `0a1a57708` (tag 1.2.0-arc.6.1, which merges
+  official NuvioTV 1.2.0-beta.6): 429 upstream commits behind (35 first-parent), 105 fork commits. All 105 were
+  replayed, none dropped, and one fix for an upstream bug was added (`e881f2b3b`, the new tip). Tags:
+  `sync/2026-12-17/old-{perf,main,base}`. Published on 2026-12-17 with one atomic leased push: `main` `5a207a796` →
+  `0a1a57708`, `perf/shield-pass` `7be4ad9f6` → `e881f2b3b`. Upstream had not moved, and drift issue #115 closed.
+
+**Classify (tier `fanout`, 9 analysts and a critic):** 73 files conflicted in the trial merge, 41 of them
+`strings.xml`. 37 fork commits touched files upstream changed. Verdicts: 0 drops, 0 protected asks, 19 keep-resolve,
+1 adapt (`7d8d3fb20`), 1 partial (`4b131cc52`), 16 keep-clean. The evidence of the adapt and the partial was checked by
+hand. Two analyst notes were wrong and are not in `shield-todo.md`: the mpv decoding default did not change at
+upstream's tip, and interlaced sources do not get the field rate on Nvidia (decision 4).
+
+**Dry-run (U1.12):** 21 predicted stops, 20 real; `a9b71dce3` was predicted and applied clean. The rebase ran in one
+subagent, interrupted once at commit 7 by a usage limit and resumed there.
+
+**Owner's decisions (2026-12-17):**
+
+1. Aspect button: upstream's Fit/Fill button shows during tunnelled ExoPlayer playback. The fork used to hide it.
+2. Liquid Glass: the pre-blurred glass stays for Frosted Glass only.
+3. `AbiSelector`: the fork's 64-bit update rule for Nvidia retired. Upstream moves every box over 2,560 MB to the
+   64-bit APK; a 2 GB Shield is no longer covered.
+4. Publish with the 20 changed HLG to Dolby Vision lines and the extra fix below.
+
+- **Decided 2026-12-17 (agent, by the owner rule):** interlaced 25 and 29.97 sources keep the exact rate under
+  `afr_exact_first`, because its row in `shield-todo.md` already accepts the lost field rate (not taken: upstream's
+  field rate).
+- **Decided 2026-12-17 (agent, recommended; owner may override):** upstream's new profile-wall warmer reads the
+  heap-only `lowHeap` instead of the RAM tier.
+- **Decided 2026-12-17 (agent, recommended; owner may override):** the manifest folder dialog uses upstream's shared
+  button and field styles, as its twin dialog now does. Upstream's new `ArcLookCoverageTest` refuses colours
+  painted by hand.
+
+**Upstream bug fixed (`e881f2b3b`):** `SimklSyncRepository` and `TraktSyncRepository` load the profile's history twice
+at start-up, and a load that ended in the middle of the collector's reset was wiped while its profile still counted as
+loaded. A 5 ms pause in that window reproduces the CI failure for Simkl, and the fixed code passes with the same
+pause. Trakt has the same code; it was not seen failing.
+
+**Evidence**
+
+- `verify`: 79 commits identical, 26 changed, 0 dropped, 1 new. DTS-HD MA lost 0 of 6,976 protected lines. HLG to Dolby
+  Vision shows 20 of 21,607 as lost, so `verify` ends with exit 1, and the owner approved them: 4 signatures and calls
+  in `DolbyVisionExtractorsFactory.kt` carry upstream's `cuesOutOfReach`, 2 lines of `zeroRpuLevel5Nal` run under
+  upstream's lock, and 14 are the dialog styling. A path waiver also hides a path's protected lines, so these counts
+  come from runs without a waiver on the files concerned.
+- `judgement`: all 90 differing paths declared.
+- Independent review (Opus, medium): no blocker, one finding, fixed. Upstream's new letterbox check ignored the
+  fork's HDR Fit lock, so the controls could cover the picture of a letterboxed HDR film.
+- `Checks`: run 50109644163 on `e881f2b3b` is green, with no new failure against upstream. Three earlier candidates
+  failed: run 50094155967 on two new upstream inventory tests that did not know fork code, and on a race in
+  `TraktLibraryServiceDiskCacheTest`; run 50099101598 on a race in `PlayerSettingsDiagnosticsIsolationTest`; run
+  50104963180 on the Simkl bug above. Both test races are fixed in the fork's commit for upstream's racing tests.
+- A local debug APK of `e881f2b3b` builds, and `protected-apk --stamp` passes. It was not installed on the Shield.
+
+**Open, for the owner:** a look on the Shield with the next build: HLG to Dolby Vision, the DTS-HD MA transcode, and
+Stop and Back (the 750 ms before the switch-back now start after upstream's held player release).
+
+**Resolution:** U1.5 stays open, as it repeats at every sync.
+
 ## 2026-12-13: Q6.22 FFmpeg 9.1 in the decoder module (PR #127)
 
 - [Q6.22][desk] Move the linked FFmpeg from n7.0.2 to the newest release that keeps the DTS transcode bit-exact and
