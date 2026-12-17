@@ -61,13 +61,17 @@ class SimklSyncRepository @Inject constructor(
             combine(profileManager.activeProfileId, authStorage.state) { profileId, _ ->
                 profileId to isSignedOut(profileId)
             }.distinctUntilChanged().collect { (profileId, _) ->
-                if (loadedProfileId != profileId) {
-                    profileGeneration += 1L
-                    loadedProfileId = null
-                    _state.value = SimklSyncState()
-                    _projection.value = SimklSnapshotProjection.Empty
-                    loadProfile(profileId)
+                // Under the load lock: a load that ends in the middle of this reset would be wiped, and its
+                // profile would still count as loaded.
+                loadMutex.withLock {
+                    if (loadedProfileId != profileId) {
+                        profileGeneration += 1L
+                        loadedProfileId = null
+                        _state.value = SimklSyncState()
+                        _projection.value = SimklSnapshotProjection.Empty
+                    }
                 }
+                loadProfile(profileId)
             }
         }
     }

@@ -51,13 +51,17 @@ class TraktSyncRepository @Inject constructor(
     init {
         scope.launch {
             profileManager.activeProfileId.collect { profileId ->
-                if (loadedProfileId != profileId) {
-                    generations.incrementAndGet()
-                    loadedProfileId = null
-                    _state.value = TraktSyncState()
-                    _projection.value = TraktSnapshotProjection.Empty
-                    loadProfile(profileId)
+                // Under the load lock: a load that ends in the middle of this reset would be wiped, and its
+                // profile would still count as loaded.
+                loadMutex.withLock {
+                    if (loadedProfileId != profileId) {
+                        generations.incrementAndGet()
+                        loadedProfileId = null
+                        _state.value = TraktSyncState()
+                        _projection.value = TraktSnapshotProjection.Empty
+                    }
                 }
+                loadProfile(profileId)
             }
         }
     }
