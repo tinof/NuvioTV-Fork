@@ -164,20 +164,86 @@ class PlaybackManifestSessionTest {
     }
 
     @Test
-    fun `the look description names the manifest's look and whether it is written`() {
+    fun `the look description names the manifest's look and caches the native read once per session`() {
+        val noneNative = FakePlaybackManifestNative()
+        val none = open(noneNative)
+        assertEquals("no look, L1 only", none.lookDescription())
+        noneNative.look = "auto"
+        assertEquals("no look, L1 only", none.lookDescription())
+        assertEquals(Outcome.Ok(null), none.lookName())
+        assertEquals(1, noneNative.calls.count { it.startsWith("lookName") })
+        none.close()
+
+        val selectedNative = FakePlaybackManifestNative().apply { look = "auto" }
+        val selected = open(selectedNative)
+        assertEquals("look auto selected", selected.lookDescription())
+        assertEquals(PlaybackManifestSession.ShotOutput.GRADED, selected.shotOutput())
+        assertEquals(1, selectedNative.calls.count { it.startsWith("lookName") })
+        selected.close()
+
+        val disabledNative = FakePlaybackManifestNative().apply { look = "auto" }
+        val disabled = open(disabledNative, applyLook = false)
+        assertEquals(
+            "look auto not selected, L1 only (debug.nuvio.dv_manifest_look off)",
+            disabled.lookDescription(),
+        )
+        assertEquals(PlaybackManifestSession.ShotOutput.MEASURED_L1, disabled.shotOutput())
+        assertEquals(1, disabledNative.calls.count { it.startsWith("lookName") })
+        disabled.close()
+
+        val failedNative = FakePlaybackManifestNative().apply { lookResult = Code.UNAVAILABLE }
+        val failed = open(failedNative)
+        assertEquals("look unknown (UNAVAILABLE), selected if the manifest has one", failed.lookDescription())
+        assertEquals(PlaybackManifestSession.ShotOutput.LOOK_UNKNOWN, failed.shotOutput())
+        assertEquals(1, failedNative.calls.count { it.startsWith("lookName") })
+        failed.close()
+        val asked = failedNative.calls.size
+        assertEquals(Outcome.Failed(Code.UNKNOWN_HANDLE), failed.lookName())
+        assertEquals("look unknown (UNKNOWN_HANDLE), selected if the manifest has one", failed.lookDescription())
+        assertEquals("no native call after close", asked, failedNative.calls.size)
+    }
+
+    @Test
+    fun `digest exposes the first 12 lower-case hex characters of the manifest json sha256`() {
         val native = FakePlaybackManifestNative()
-        val session = open(native)
-        assertEquals("no look, L1 only", session.lookDescription())
-        native.look = "auto"
-        assertEquals("look auto applied", session.lookDescription())
-        assertEquals("look auto not applied, L1 only (debug.nuvio.dv_manifest_look off)", open(native, applyLook = false).lookDescription())
-        native.lookResult = Code.UNAVAILABLE
-        assertEquals("look unknown (UNAVAILABLE), written if the manifest has one", session.lookDescription())
-        assertEquals(listOf("lookName 1", "lookName 1", "lookName 3", "lookName 1"), native.calls.filter { it.startsWith("lookName") })
+        val emptyJson = "{}".toByteArray()
+        assertEquals("44136fa355b3", PlaybackManifestSession.digestOf(emptyJson))
+        val session = (PlaybackManifestSession.open(emptyJson, native) as Outcome.Ok).value
+        assertEquals("44136fa355b3", session.digest)
         session.close()
-        val asked = native.calls.size
-        assertEquals("look unknown (UNKNOWN_HANDLE), written if the manifest has one", session.lookDescription())
-        assertEquals("no native call after close", asked, native.calls.size)
+
+        val otherJson = """{"look":"auto"}""".toByteArray()
+        val expected = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(otherJson)
+            .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+            .take(12)
+        assertEquals(expected, PlaybackManifestSession.digestOf(otherJson))
+        assertTrue(expected.matches(Regex("^[0-9a-f]{12}$")))
+        val other = (PlaybackManifestSession.open(otherJson, native) as Outcome.Ok).value
+        assertEquals(expected, other.digest)
+        other.close()
+    }
+
+    @Test
+    fun `shotOutput reflects applyLook and the manifest look name`() {
+        val cases = listOf(
+            Triple(true, "auto" as String?, null as Code?) to PlaybackManifestSession.ShotOutput.GRADED,
+            Triple(true, null, null) to PlaybackManifestSession.ShotOutput.MEASURED_L1,
+            Triple(true, "auto", Code.UNAVAILABLE) to PlaybackManifestSession.ShotOutput.LOOK_UNKNOWN,
+            Triple(false, "auto", null) to PlaybackManifestSession.ShotOutput.MEASURED_L1,
+            Triple(false, null, null) to PlaybackManifestSession.ShotOutput.MEASURED_L1,
+            Triple(false, null, Code.UNAVAILABLE) to PlaybackManifestSession.ShotOutput.MEASURED_L1,
+        )
+        for ((setup, expected) in cases) {
+            val (applyLook, look, error) = setup
+            val native = FakePlaybackManifestNative().apply {
+                this.look = look
+                this.lookResult = error
+            }
+            val session = open(native, applyLook = applyLook)
+            assertEquals("applyLook=$applyLook look=$look error=$error", expected, session.shotOutput())
+            session.close()
+        }
     }
 
     @Test

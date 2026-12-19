@@ -138,14 +138,34 @@ internal class PlaybackManifestSession private constructor(
     private val native: PlaybackManifestNative,
     manifest: ManifestHandle,
     matcher: MatcherHandle,
-    private val applyLook: Boolean,
+    /** First 12 lower-case hex characters of the SHA-256 of the manifest JSON bytes as fetched. */
+    val digest: String,
+    /** Whether this session selects the manifest's look ([DvManifestLook.SWITCH]). */
+    val applyLook: Boolean,
 ) : AutoCloseable {
+    /** What a rendered shot from this session carries. */
+    enum class ShotOutput {
+        /** [applyLook] is true and the manifest has a known, non-null look name. */
+        GRADED,
+        /** [applyLook] is false, or the manifest has no look (`Ok(null)`). */
+        MEASURED_L1,
+        /** [applyLook] is true and the look name could not be read (`Outcome.Failed`). */
+        LOOK_UNKNOWN,
+    }
+
     private var manifest: ManifestHandle? = manifest
     private var matcher: MatcherHandle? = matcher
     private var builder: Handle? = null
     private var failure: Code? = null
+    private var cachedLookName: Outcome<String?>? = null
 
     companion object {
+        private const val DIGEST_HEX_LENGTH = 12
+
+        /** First 12 lower-case hex characters of the SHA-256 of the manifest JSON bytes as fetched. */
+        fun digestOf(json: ByteArray): String =
+            ManifestSourceIdentity.sha256(json).toHex().take(DIGEST_HEX_LENGTH)
+
         /**
          * Parses [json] and creates its matcher; nothing stays in the native table on a failure. [applyLook]
          * false writes L1 only from a manifest with a look ([DvManifestLook.applies]).
@@ -166,7 +186,7 @@ internal class PlaybackManifestSession private constructor(
                     return created
                 }
             }
-            return Outcome.Ok(PlaybackManifestSession(native, manifest, matcher, applyLook))
+            return Outcome.Ok(PlaybackManifestSession(native, manifest, matcher, digestOf(json), applyLook))
         }
     }
 
@@ -241,18 +261,26 @@ internal class PlaybackManifestSession private constructor(
         }
     }
 
-    /** The name of the manifest's look ([DoviRpuBuilder.manifestLookName]), `Ok(null)` without one (DV8.6). */
+    /** The name of the manifest's look ([DoviRpuBuilder.manifestLookName]), `Ok(null)` without one (DV8.6). Read once and cached. */
     @Synchronized
     fun lookName(): Outcome<String?> {
         val manifest = manifest ?: return Outcome.Failed(Code.UNKNOWN_HANDLE)
-        return native.lookName(manifest)
+        cachedLookName?.let { return it }
+        return native.lookName(manifest).also { cachedLookName = it }
     }
 
-    /** The log's words for the manifest's look and whether this session writes it ([DvManifestLook.describe]). */
+    /** The log's words for the manifest's selected look ([DvManifestLook.describe]). */
     @Synchronized
-    fun lookDescription(): String {
-        val manifest = manifest ?: return DvManifestLook.describe(Outcome.Failed(Code.UNKNOWN_HANDLE), applyLook)
-        return DvManifestLook.describe(native.lookName(manifest), applyLook)
+    fun lookDescription(): String = DvManifestLook.describe(lookName(), applyLook)
+
+    /** What a rendered shot from this session carries. */
+    @Synchronized
+    fun shotOutput(): ShotOutput {
+        if (!applyLook) return ShotOutput.MEASURED_L1
+        return when (val name = lookName()) {
+            is Outcome.Ok -> if (name.value != null) ShotOutput.GRADED else ShotOutput.MEASURED_L1
+            is Outcome.Failed -> ShotOutput.LOOK_UNKNOWN
+        }
     }
 
     /** See [DoviRpuBuilder.matchAu]; a refused argument ([Code.BAD_ARGUMENT]) is not sticky. */
@@ -282,5 +310,6 @@ internal class PlaybackManifestSession private constructor(
         matcher = null
         builder = null
         manifest = null
+        cachedLookName = null
     }
 }
