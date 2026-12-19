@@ -93,6 +93,7 @@ Newest first. One line per step. The full text is in [`docs/ROADMAP_LOG.md`](doc
 
 | Date | Step | Items | Where |
 |------|------|-------|-------|
+| 2026-12-19 | DV4.16 closed: the player log no longer reports a manifest's grade as applied at acceptance; it names the selected look, then the first output of each kind and the final counts with every fallback reason. | DV4 | [log](docs/ROADMAP_LOG.md), PR #132 |
 | 2026-12-19 | DV4.15 closed: host tests prove that an HLG manifest's grade reaches each shot's Dolby Vision 8.4 RPU with both composers; the `hdr-analyze` pin stays, and every shot needs a value, black included. | DV4 | [log](docs/ROADMAP_LOG.md), PR #131 |
 | 2026-12-17 | U1.5: rebased onto upstream 1.2.0-arc.6.1 (official 1.2.0-beta.6), 429 commits behind, with no drop; the DTS-HD MA transcode kept every line, and the owner approved 20 changed lines of HLG to Dolby Vision; the fork's 64-bit update rule retired; a new commit keeps the loaded Trakt and Simkl history at start-up. Not yet checked on the Shield. | U1 | [log](docs/ROADMAP_LOG.md), PR #129 |
 | 2026-12-13 | Q6.22 closed: the decoder module links FFmpeg 9.1 instead of n7.0.2; the DTS transcode stays bit-exact, the LFE of the 5.1 core is right, and no Dolby Vision code uses FFmpeg. | Q6 | [log](docs/ROADMAP_LOG.md), PR #127 |
@@ -241,7 +242,7 @@ hdr-analyze.
    HT-A9 unchanged through seeks, pauses and input switches, and stereo AAC arrives as DTS-HD MA in sync.
    Gate: AVR readings recorded for TrueHD, DTS-HD MA and E-AC3; the `hbr_iec` default decided; the open Q6
    checks closed.
-5. **Dolby Vision from a manifest** (DV4.16, DV4.17, DV4.18, DV4.19, DV4.11).
+5. **Dolby Vision from a manifest** (DV4.17, DV4.18, DV4.19, DV4.11).
    Outcome: on Shield Pro the owner can verify a prepared HLG grade and compare it with measured
    playback on the C9. Gate: DV4.19 for HLG, or DV4.17 if the owner accepts measured L1 after a negative
    trial. Finish the separate HDR10 RPU comparison in DV4.11.
@@ -1043,19 +1044,12 @@ stays off. Every device session follows [M2](#m2-device-safety-protocol).
 
 #### DV4: T1, prepared playback manifests
 
-- **Status:** HLG and HDR10 use measured L1. DV4.14 proved graded HDR10, DV4.15 graded
-  HLG in host tests. Open: the HLG look steps below, DV4.11's HDR10 dump, DV4.12 and DV4.2–DV4.3.
-  Earlier work is in [the log](docs/ROADMAP_LOG.md). P15.4 stays deferred.
+- **Status:** HLG and HDR10 use measured L1; graded HDR10 and, in host tests, graded HLG work, and the log
+  reports what reached the injector ([log](docs/ROADMAP_LOG.md)). Open: the HLG look steps below, DV4.11's
+  HDR10 dump, DV4.12 and DV4.2–DV4.3. P15.4 stays deferred.
 - hdr-analyze owns analysis, calibration and look selection. The add-on owns delivery and rollback.
   Nuvio reads the validated shot data. Reuse DV4.14, including `debug.nuvio.dv_manifest_look`.
   DV4.12's 8.1 reshaping and DV8's source-RPU upgrade are independent of these version 1 trials.
-- [DV4.16][desk] In `DvManifestLook.kt`, `PlaybackManifestSession.kt` and
-  `ShotListDvRpuSource.kt`, distinguish lookup, acceptance, selected look and actual RPU
-  output. Reuse the release counters. Include a short manifest digest, profile, composer,
-  look name, switch state and fallback reason without URLs or per-frame logging.
-  Gate: JVM tests for graded, disabled, absent, rejected, render failure and seek/reset paths.
-  Acceptance alone never reports a written grade. Verify the first output and final counts.
-  Preserve measured L1 with the switch off and existing static fallback on invalid HLG input.
 - [DV4.17][device][owner][new-build][reassess] Run the player half of hdr-analyze WS4.11 with
   its pulse assets as soon as available. Compare pre-injected and manifest versions on the
   same Shield Pro → Nuvio → C9 chain. Record APK, native pin, output mode and TV settings.

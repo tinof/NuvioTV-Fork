@@ -10,6 +10,30 @@ from the second. Line numbers are as of commit 8db45982c.
 From 2026-10-16, roadmap steps carry stable IDs (`<item>.<n>`, for example `R2.1`), and entries from then
 on name the step ID and the PR.
 
+## 2026-12-19: DV4.16 What a manifest wrote, in the player log (PR #132)
+
+- [DV4.16][desk] In `DvManifestLook.kt`, `PlaybackManifestSession.kt` and
+  `ShotListDvRpuSource.kt`, distinguish lookup, acceptance, selected look and actual RPU
+  output. Reuse the release counters. Include a short manifest digest, profile, composer,
+  look name, switch state and fallback reason without URLs or per-frame logging.
+  Gate: JVM tests for graded, disabled, absent, rejected, render failure and seek/reset paths.
+  Acceptance alone never reports a written grade. Verify the first output and final counts.
+  Preserve measured L1 with the switch off and existing static fallback on invalid HLG input.
+
+- **Result:** the `DV_MANIFEST:` lines (tag `DvShotList`) keep four facts apart. A missing manifest says so, with
+  the profile and what the track keeps. The accepted line names the *selected* look, a 12-character SHA-256 digest
+  of the manifest, the profile, the composer and the switch state. One `first output:` line per kind (graded,
+  measured L1, look unknown, fallback) follows when that RPU goes to the injector. The release line keeps
+  `<n> AUs from the manifest, <m> from the fallback` and adds the split of both, with the drop's reason.
+- **For DV4.17:** the first-output lines appear once per track, not again after a seek; the counts run over seeks.
+  Compare the digest with `shasum -a 256` of the served file. "Graded" means that the manifest's render call gave
+  the shot with a known look, so a neutral look counts as graded too; the RPU dump stays the proof of the bytes.
+- **Evidence:** new cases in `ShotListDvRpuSourceTest`, `PlaybackManifestSessionTest` and `DvManifestLookTest` for
+  graded, switch off, no look, no manifest, refused, rejected mid-stream, render failure, unreadable look name, seek
+  and Profile 8.1. The existing assertions on RPU bytes pass unchanged. `:app:testFullDebugUnitTest`: 15,502 tests,
+  0 failures. Not run on the Shield.
+- **Review:** CodeRabbit: LGTM.
+
 ## 2026-12-19: DV4.15 Graded HLG manifests in host tests (PR #131)
 
 - [DV4.15][desk] Exercise the pinned reader and renderer in
