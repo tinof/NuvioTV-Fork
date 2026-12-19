@@ -10,6 +10,41 @@ from the second. Line numbers are as of commit 8db45982c.
 From 2026-10-16, roadmap steps carry stable IDs (`<item>.<n>`, for example `R2.1`), and entries from then
 on name the step ID and the PR.
 
+## 2026-12-19: Q2.7 What the pre-start AFR settle hold delays
+
+- [Q2.7][desk] The preflight "AFR settle complete" line logs 0.6–1.2 s after `PLAYBACK_STARTED`, so the hold may
+  not hold the start. Read `startPlaybackThroughAfrGates` and say what the hold delays. Gate: the answer in the
+  log, with a unit test if the hold is not applied. Answer for the code since the sync of 2026-11-14.
+- **Answer:** the hold is applied. It delays `play()`, not the opening of the stream or the decoder. It runs
+  while the player prepares, so it costs time only when the first frame arrives before the hold ends.
+- **Code:**
+  - `beginAfrSettleHold` sets `afrSettleHolding` before `prepare()` when the preflight changed the display mode.
+    For ExoPlayer that needs a frame rate cached from an earlier play; a first play switches on the track-AFR
+    path, which has its own gate.
+  - All four READY starts go through `startPlaybackThroughAfrGates`, which returns while the flag is set. The
+    start in the first-frame callback checks the same flag.
+  - When the hold ends, it starts playback itself if the first frame (tunnelled: READY) is already there.
+    Otherwise the first frame starts it.
+  - On Nvidia the 600 ms count from the stabilized switch (`afrSettleAnchorElapsed`), then until the HDMI audio
+    link is up, at most 3 s more.
+  - Not gated: a play by the user or a watch party, the resume after a scrub, the 12 s first-frame watchdog, and
+    the retry 1.5 s after a load error. The last two can meet a running hold only when the saved "Delay after
+    refresh rate change" is long or the HDMI audio link stays down.
+- **Evidence:** three starts with a switch to 25 Hz in the Shield logs of 2026-12-02 and 2026-12-03, all debug
+  builds. Times count from the stabilized switch:
+
+  | Start | Hold ends | First frame | Playing |
+  |---|---|---|---|
+  | 2026-12-02 14:29 | 642 ms | 1080 ms | 1659 ms |
+  | 2026-12-02 14:31 | 647 ms | 4349 ms | 6108 ms |
+  | 2026-12-03 12:31 | 644 ms | 4139 ms | 5544 ms |
+
+  The hold added nothing to these starts: it ended 0.4 to 3.7 s before the first frame. No start in the table
+  had its first frame inside the hold, so that case rests on the code alone.
+- **The old symptom:** on 2026-11-03 the line came 0.6–1.2 s after `PLAYBACK_STARTED`. In the three
+  starts above it comes before the first frame.
+- **Not changed:** no code and no test, because the hold is applied.
+
 ## 2026-12-19: DV4.16 What a manifest wrote, in the player log (PR #132)
 
 - [DV4.16][desk] In `DvManifestLook.kt`, `PlaybackManifestSession.kt` and
