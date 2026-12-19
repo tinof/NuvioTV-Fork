@@ -10,6 +10,31 @@ from the second. Line numbers are as of commit 8db45982c.
 From 2026-10-16, roadmap steps carry stable IDs (`<item>.<n>`, for example `R2.1`), and entries from then
 on name the step ID and the PR.
 
+## 2026-12-19: DV4.15 Graded HLG manifests in host tests (PR #131)
+
+- [DV4.15][desk] Exercise the pinned reader and renderer in
+  `native/rpu_builder/src/manifest_fixture_tests.rs` with synthetic v1 CM v4.0 Profile 8.4
+  manifests for `PRESET` and `BT2100`. Cover absent look, L3 only and L8 with compatibility L2.
+  Gate: host `cargo test` in `native/rpu_builder` compares decoded per-shot blocks and scene
+  refresh against explicit expectations, including black, a cut and a reordered picture.
+  Confirm the measured baseline and existing HDR10 fixtures. Record any reader restriction
+  and coordinate a compatible fixture with hdr-analyze before changing the pin.
+
+- **Result:** the pinned reader (`cacc0af`) and the renderer need no change. A look on an 8.4 manifest parses and
+  renders with both composers, so the pin stays.
+- **Reader restriction, for hdr-analyze's 8.4 looks (WS4.11, WS4.13):** every shot carries the same blocks. A shot
+  without a grade, such as black, needs neutral values; a null or a missing entry is refused with code 8. An L3 that
+  is neutral writes the measured RPU byte for byte, because every CM v4.0 RPU already carries a neutral L3. A
+  neutral L8 does change the RPU, because the measured one has none.
+- **Evidence:** four `hlg_*` tests in `manifest_fixture_tests.rs` on an 8-AU clip of three shots: black first, a
+  cut, and a shot whose first decoded picture is not its first shown one. They compare L1, L2, L3, L8, the scene
+  refresh and the composer's curves with values written by hand. With the look off, every RPU equals the static
+  8.4 builder's for the shot's L1. The HDR10 fixtures pass unchanged. Native `cargo test` 65, with the JNI tests
+  81; `:app:testFullDebugUnitTest` passed.
+- **Not covered:** hdr-analyze writes no 8.4 look yet, so these manifests are synthetic; the comparison with its own
+  output is DV4.18, the TV check DV4.17.
+- **Review:** CodeRabbit: LGTM.
+
 ## 2026-12-17: U1.5 sync onto upstream 1.2.0-arc.6.1 (PR #129)
 
 - [U1.5][desk] Rebased `perf/shield-pass` from `7be4ad9f6` onto `0a1a57708` (tag 1.2.0-arc.6.1, which merges
