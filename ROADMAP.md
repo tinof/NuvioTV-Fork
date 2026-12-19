@@ -39,6 +39,7 @@ takes 1 + the highest number ever used for that item in `ROADMAP.md`, `docs/ROAD
 | `device` | Needs the Shield over adb (see [M2](#m2-device-safety-protocol)) |
 | `owner` | Needs the owner: a decision, a reading from the TV or AVR, or a power cycle at hand |
 | `new-build` | Needs a debug APK of the current HEAD installed on the Shield |
+| `reassess` | Use the recorded result to revise dependent steps before closing this one |
 | `batch` | Routed to an unattended `/ship:roadmap-batch` run; set by `/ship:roadmap-init` or `/ship:roadmap-assess` with the owner's yes |
 
 **How to update.** Change the item's status and open steps in place. Add one row to the progress log
@@ -241,7 +242,8 @@ hdr-analyze.
    checks closed.
 5. **Dolby Vision from a manifest** (DV4.15, DV4.16, DV4.17, DV4.18, DV4.19, DV4.11).
    Outcome: on Shield Pro the owner can verify a prepared HLG grade and compare it with measured
-   playback on the C9. Gate: DV4.19 for HLG. Finish the separate HDR10 RPU comparison in DV4.11.
+   playback on the C9. Gate: DV4.19 for HLG, or DV4.17 if the owner accepts measured L1 after a negative
+   trial. Finish the separate HDR10 RPU comparison in DV4.11.
 6. **Start and Stop latency** (S1, S3). Outcome: a title starts sooner after the click, and Stop returns
    to the UI without a freeze. Gate: click → playing and the Stop stall beat the M1 baseline.
 7. **Seek and thumbnails** (S2). Outcome: seek thumbnails cost no dropped frames and no noticeable CPU or
@@ -1048,7 +1050,7 @@ stays off. Every device session follows [M2](#m2-device-safety-protocol).
   DV4.12's 8.1 reshaping and DV8's source-RPU upgrade are independent of these version 1 trials.
 - [DV4.15][desk] Exercise the pinned reader and renderer in
   `native/rpu_builder/src/manifest_fixture_tests.rs` with synthetic v1 CM v4.0 Profile 8.4
-  manifests for both composers. Cover absent look, L3 only and L8 with compatibility L2.
+  manifests for `PRESET` and `BT2100`. Cover absent look, L3 only and L8 with compatibility L2.
   Gate: host `cargo test` in `native/rpu_builder` compares decoded per-shot blocks and scene
   refresh against explicit expectations, including black, a cut and a reordered picture.
   Confirm the measured baseline and existing HDR10 fixtures. Record any reader restriction
@@ -1066,7 +1068,9 @@ stays off. Every device session follows [M2](#m2-device-safety-protocol).
   Gate: dump and match RPUs by presentation time across a seek, including the neutral and
   L1/8.1 controls. Record the owner's response to isolated L3, L8 power and saturation pulses.
   Return results to WS4.11. If output differs, diagnose transport first. If only one control
-  works, test just that control next. If neither works, stop at measured HLG. Needs: DV4.15, DV4.16.
+  works, test just that control next. If neither works despite verified injection, record
+  the owner’s verdict and move DV4.18 and DV4.19 to the log as deferred before closing DV4.17.
+  Keep measured HLG and update priority 5 and record the result for WS4.11 and H1.37. Needs: DV4.15, DV4.16.
 - [DV4.18][desk] Once hdr-analyze produces graded 8.4 fixtures (WS4.20 and WS4.13, as
   applicable), compare actual manifests against the matching offline RPUs. Follow
   `native/rpu_builder/README.md` for pin and fixture updates only where required.
