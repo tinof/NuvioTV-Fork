@@ -10,7 +10,7 @@ from the second. Line numbers are as of commit 8db45982c.
 From 2026-10-16, roadmap steps carry stable IDs (`<item>.<n>`, for example `R2.1`), and entries from then
 on name the step ID and the PR.
 
-## 2026-12-19: Q2.7 What the pre-start AFR settle hold delays
+## 2026-12-19: Q2.7 What the pre-start AFR settle hold delays (PR #133)
 
 - [Q2.7][desk] The preflight "AFR settle complete" line logs 0.6–1.2 s after `PLAYBACK_STARTED`, so the hold may
   not hold the start. Read `startPlaybackThroughAfrGates` and say what the hold delays. Gate: the answer in the
@@ -44,6 +44,7 @@ on name the step ID and the PR.
 - **The old symptom:** on 2026-11-03 the line came 0.6–1.2 s after `PLAYBACK_STARTED`. In the three
   starts above it comes before the first frame.
 - **Not changed:** no code and no test, because the hold is applied.
+- **Resolution:** closed on the reading above; CI and the review are in PR #133.
 
 ## 2026-12-19: DV4.16 What a manifest wrote, in the player log (PR #132)
 
