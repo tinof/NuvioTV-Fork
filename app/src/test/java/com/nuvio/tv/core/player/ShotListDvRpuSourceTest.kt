@@ -517,4 +517,354 @@ class ShotListDvRpuSourceTest {
         val config = DolbyVisionConversionConfig(active = false, convertNonDolbyVision = true, stats = DolbyVisionStatsSession())
         assertFalse(DolbyVisionMatroskaTransformer(config, hdr10PlusEnabled = false, seiStaticEnabled = true).readsSeiStatic())
     }
+
+    // DV4.16: lookup, acceptance, look selection, first output and release summary logs.
+
+    private val key = fileIdentity.lookupKeyHex.take(12)
+    private val jsonDigest = PlaybackManifestSession.digestOf(manifest.json)
+
+    private fun loggedSource(
+        native: FakePlaybackManifestNative,
+        lines: MutableList<String>,
+        fetch: ShotListManifests.Pending = pending(),
+        composer: HlgComposer = HlgComposer.BT2100,
+        applyLook: Boolean = true,
+    ) = ShotListDvRpuSource(fallback, composer, fetch, native, applyLook = applyLook, log = { lines += it })
+
+    private fun loggedSource81(
+        native: FakePlaybackManifestNative,
+        lines: MutableList<String>,
+        fetch: ShotListManifests.Pending = pending(),
+        applyLook: Boolean = true,
+    ) = ShotListDvRpuSource(hdr10PlusFallback, HlgComposer.BT2100, fetch, native, Static81DvRpuSource(staticNative), applyLook = applyLook, log = { lines += it })
+
+    @Test
+    fun `acceptance never claims a written grade before the first AU`() {
+        val lines = mutableListOf<String>()
+        val native = FakePlaybackManifestNative().apply { look = "auto" }
+        val prepared = loggedSource(native, lines).prepare(p84, facts) as DvRpuSource.Prepared.Ready
+        assertEquals(
+            listOf(
+                "DV_MANIFEST: manifest $key accepted for the track, 3840x2160, " +
+                    "digest $jsonDigest, profile 8.4, composer BT2100, look auto selected, look switch on"
+            ),
+            lines,
+        )
+        assertTrue(lines.none { "graded" in it || "applied" in it || "written" in it })
+        prepared.rpus.release()
+    }
+
+    @Test
+    fun `graded playback logs first graded output once and summarizes counts with cached lookName`() {
+        val lines = mutableListOf<String>()
+        val native = FakePlaybackManifestNative().apply { look = "auto" }
+        val rpus = (loggedSource(native, lines).prepare(p84, facts) as DvRpuSource.Prepared.Ready).rpus
+        native.verdicts += listOf(inject(10, refresh = true), inject(20, refresh = true, shot = 2))
+        next(rpus, au(0, index = 0))
+        next(rpus, au(40, index = 1))
+        rpus.release()
+
+        assertEquals(1, native.calls.count { it.startsWith("lookName") })
+        assertEquals(
+            "DV_MANIFEST: manifest $key first output: graded, shot 1, look auto, decode index 0, ticks 0",
+            lines[1],
+        )
+        assertEquals(
+            "DV_MANIFEST: manifest $key: 2 AUs from the manifest, 0 from the fallback " +
+                "(manifest: 2 graded (auto); digest $jsonDigest, profile 8.4, composer BT2100, look switch on)",
+            lines[2],
+        )
+        assertEquals(3, lines.size)
+    }
+
+    @Test
+    fun `switch off with a look present logs measured L1 and never says graded`() {
+        val lines = mutableListOf<String>()
+        val native = FakePlaybackManifestNative().apply { look = "auto" }
+        val rpus = (loggedSource(native, lines, applyLook = false).prepare(p84, facts) as DvRpuSource.Prepared.Ready).rpus
+        native.verdicts += listOf(inject(10, refresh = true), inject(20, refresh = true))
+        assertArrayEquals(rpuOf(L1(10, 11, 12)).bytes(true), next(rpus, au(0, index = 0)).shot.bytes(true))
+        assertArrayEquals(rpuOf(L1(20, 21, 22)).bytes(true), next(rpus, au(40, index = 1)).shot.bytes(true))
+        rpus.release()
+
+        assertEquals(
+            "DV_MANIFEST: manifest $key accepted for the track, 3840x2160, " +
+                "digest $jsonDigest, profile 8.4, composer BT2100, " +
+                "look auto not selected, L1 only (debug.nuvio.dv_manifest_look off), look switch off",
+            lines[0],
+        )
+        assertEquals(
+            "DV_MANIFEST: manifest $key first output: measured L1, shot 1, look auto (not selected), decode index 0, ticks 0",
+            lines[1],
+        )
+        assertEquals(
+            "DV_MANIFEST: manifest $key: 2 AUs from the manifest, 0 from the fallback " +
+                "(manifest: 2 measured L1; digest $jsonDigest, profile 8.4, composer BT2100, look switch off)",
+            lines[2],
+        )
+        assertTrue(lines.toString(), lines.none { "graded" in it || "applied" in it })
+    }
+
+    @Test
+    fun `absent look logs measured L1 with no look and never says graded`() {
+        val lines = mutableListOf<String>()
+        val native = FakePlaybackManifestNative().apply { look = null }
+        val rpus = (loggedSource(native, lines).prepare(p84, facts) as DvRpuSource.Prepared.Ready).rpus
+        native.verdicts += listOf(inject(10, refresh = true), inject(20, refresh = true))
+        next(rpus, au(0, index = 0))
+        next(rpus, au(40, index = 1))
+        rpus.release()
+
+        assertEquals(
+            "DV_MANIFEST: manifest $key accepted for the track, 3840x2160, " +
+                "digest $jsonDigest, profile 8.4, composer BT2100, no look, L1 only, look switch on",
+            lines[0],
+        )
+        assertEquals(
+            "DV_MANIFEST: manifest $key first output: measured L1, shot 1, look none, decode index 0, ticks 0",
+            lines[1],
+        )
+        assertEquals(
+            "DV_MANIFEST: manifest $key: 2 AUs from the manifest, 0 from the fallback " +
+                "(manifest: 2 measured L1; digest $jsonDigest, profile 8.4, composer BT2100, look switch on)",
+            lines[2],
+        )
+        assertTrue(lines.toString(), lines.none { "graded" in it })
+    }
+
+    @Test
+    fun `absent and earlier-dropped manifests log profile, reason and what the track keeps`() {
+        val lines84Missing = mutableListOf<String>()
+        assertSame(fallbackRpus, (loggedSource(FakePlaybackManifestNative(), lines84Missing, fetch = pending(null)).prepare(p84, facts) as DvRpuSource.Prepared.Ready).rpus)
+        assertEquals(listOf("DV_MANIFEST: no manifest used: no manifest from the lookup, profile 8.4, keeps static 8.4"), lines84Missing)
+
+        val dropped84 = pending().apply { markDropped() }
+        val lines84Dropped = mutableListOf<String>()
+        assertSame(fallbackRpus, (loggedSource(FakePlaybackManifestNative(), lines84Dropped, fetch = dropped84).prepare(p84, facts) as DvRpuSource.Prepared.Ready).rpus)
+        assertEquals(listOf("DV_MANIFEST: no manifest used: dropped earlier in this playback, profile 8.4, keeps static 8.4"), lines84Dropped)
+
+        val lines81Missing = mutableListOf<String>()
+        assertSame(noHdr10Plus, loggedSource81(FakePlaybackManifestNative(), lines81Missing, fetch = pending(null)).prepare(p81, facts))
+        assertEquals(listOf("DV_MANIFEST: no manifest used: no manifest from the lookup, profile 8.1, track stays native"), lines81Missing)
+
+        val dropped81 = pending().apply { markDropped() }
+        val lines81Dropped = mutableListOf<String>()
+        assertSame(noHdr10Plus, loggedSource81(FakePlaybackManifestNative(), lines81Dropped, fetch = dropped81).prepare(p81, facts))
+        assertEquals(listOf("DV_MANIFEST: no manifest used: dropped earlier in this playback, profile 8.1, track stays native"), lines81Dropped)
+    }
+
+    @Test
+    fun `refusals by parser, checks and mid-stream matcher log digest, profile, kept fallback and counts`() {
+        val parserLines = mutableListOf<String>()
+        val parserNative = FakePlaybackManifestNative().apply { parseResult = Code.MANIFEST }
+        assertSame(fallbackRpus, (loggedSource(parserNative, parserLines).prepare(p84, facts) as DvRpuSource.Prepared.Ready).rpus)
+        assertEquals(
+            listOf("DV_MANIFEST: manifest $key refused by the parser: MANIFEST, digest $jsonDigest, profile 8.4, keeps static 8.4"),
+            parserLines,
+        )
+
+        val composerLines = mutableListOf<String>()
+        val composerNative = FakePlaybackManifestNative().apply { composerResult = Code.MANIFEST }
+        assertSame(fallbackRpus, (loggedSource(composerNative, composerLines, composer = HlgComposer.CANARY).prepare(p84, facts) as DvRpuSource.Prepared.Ready).rpus)
+        assertEquals(
+            listOf("DV_MANIFEST: manifest $key not used: composer check MANIFEST for CANARY, digest $jsonDigest, profile 8.4, keeps static 8.4"),
+            composerLines,
+        )
+
+        val p81Lines = mutableListOf<String>()
+        val p81Native = FakePlaybackManifestNative().apply { profile81Result = Code.MANIFEST }
+        assertSame(noHdr10Plus, loggedSource81(p81Native, p81Lines).prepare(p81, facts))
+        assertEquals(
+            listOf("DV_MANIFEST: manifest $key not used: profile check MANIFEST: not an 8.1 manifest, digest $jsonDigest, profile 8.1, track stays native"),
+            p81Lines,
+        )
+
+        val streamLines = mutableListOf<String>()
+        val streamNative = FakePlaybackManifestNative().apply { look = "auto" }
+        val rpus = (loggedSource(streamNative, streamLines).prepare(p84, facts) as DvRpuSource.Prepared.Ready).rpus
+        streamNative.verdicts += listOf(inject(10), Outcome.Ok(AuVerdict.Rejected(RejectReason.SIZE, 1)))
+        next(rpus, au(0, index = 0))
+        assertSame(staticRpu, next(rpus, au(40, index = 1)).shot)
+        assertSame(staticRpu, next(rpus, au(80, index = 2)).shot)
+        rpus.release()
+
+        val dropReason = "rejected (SIZE) at decode index 1, AU 1 of the generation"
+        assertEquals("DV_MANIFEST: manifest $key first output: graded, shot 1, look auto, decode index 0, ticks 0", streamLines[1])
+        assertEquals("DV_MANIFEST: manifest $key dropped: $dropReason; the fallback for the rest of the playback", streamLines[2])
+        assertEquals("DV_MANIFEST: manifest $key first output: fallback (after drop: $dropReason), decode index 1, ticks 40", streamLines[3])
+        assertEquals(
+            "DV_MANIFEST: manifest $key: 1 AUs from the manifest, 2 from the fallback " +
+                "(manifest: 1 graded (auto); fallback: 2 after drop ($dropReason); " +
+                "digest $jsonDigest, profile 8.4, composer BT2100, look switch on)",
+            streamLines[4],
+        )
+    }
+
+    @Test
+    fun `render failure on the first shot counts as fallback and never logs graded`() {
+        val lines = mutableListOf<String>()
+        val native = FakePlaybackManifestNative().apply {
+            look = "auto"
+            renderResult = Code.UNKNOWN
+        }
+        val rpus = (loggedSource(native, lines).prepare(p84, facts) as DvRpuSource.Prepared.Ready).rpus
+        native.verdicts += listOf(inject(10), inject(10))
+        assertSame(staticRpu, next(rpus, au(0, index = 0)).shot)
+        assertSame(staticRpu, next(rpus, au(40, index = 1)).shot)
+        rpus.release()
+
+        val dropReason = "shot 1 could not be rendered: UNKNOWN"
+        assertTrue(lines.toString(), lines.none { "graded" in it })
+        assertEquals("DV_MANIFEST: manifest $key dropped: $dropReason; the fallback for the rest of the playback", lines[1])
+        assertEquals("DV_MANIFEST: manifest $key first output: fallback (after drop: $dropReason), decode index 0, ticks 0", lines[2])
+        assertEquals(
+            "DV_MANIFEST: manifest $key: 0 AUs from the manifest, 2 from the fallback " +
+                "(fallback: 2 after drop ($dropReason); digest $jsonDigest, profile 8.4, composer BT2100, look switch on)",
+            lines[3],
+        )
+    }
+
+    @Test
+    fun `unreadable look name logs look unknown and never says graded`() {
+        val lines = mutableListOf<String>()
+        val native = FakePlaybackManifestNative().apply { lookResult = Code.UNAVAILABLE }
+        val rpus = (loggedSource(native, lines).prepare(p84, facts) as DvRpuSource.Prepared.Ready).rpus
+        native.verdicts += listOf(inject(10), inject(20))
+        next(rpus, au(0, index = 0))
+        next(rpus, au(40, index = 1))
+        rpus.release()
+
+        assertEquals(
+            "DV_MANIFEST: manifest $key accepted for the track, 3840x2160, " +
+                "digest $jsonDigest, profile 8.4, composer BT2100, look unknown (UNAVAILABLE), selected if the manifest has one, look switch on",
+            lines[0],
+        )
+        assertEquals(
+            "DV_MANIFEST: manifest $key first output: look unknown, shot 1, look unknown (UNAVAILABLE), decode index 0, ticks 0",
+            lines[1],
+        )
+        assertEquals(
+            "DV_MANIFEST: manifest $key: 2 AUs from the manifest, 0 from the fallback " +
+                "(manifest: 2 look unknown; digest $jsonDigest, profile 8.4, composer BT2100, look switch on)",
+            lines[2],
+        )
+        assertTrue(lines.toString(), lines.none { "graded" in it })
+    }
+
+    @Test
+    fun `seek keeps running counts and emits each first-output line only once`() {
+        val lines = mutableListOf<String>()
+        val native = FakePlaybackManifestNative().apply { look = "auto" }
+        val rpus = (loggedSource(native, lines).prepare(p84, facts) as DvRpuSource.Prepared.Ready).rpus
+        native.verdicts += listOf(
+            Outcome.Ok(AuVerdict.Fallback),
+            inject(10),
+            Outcome.Ok(AuVerdict.Fallback),
+            inject(20),
+            inject(30),
+        )
+        next(rpus, au(0, index = 0))
+        next(rpus, au(40, index = 1))
+        rpus.onReset()
+        next(rpus, au(400, index = 0))
+        next(rpus, au(440, index = 1))
+        next(rpus, au(480, index = 2))
+        rpus.release()
+
+        assertEquals(1, lines.count { "first output: fallback" in it })
+        assertEquals(1, lines.count { "first output: graded" in it })
+        assertEquals(
+            "DV_MANIFEST: manifest $key: 3 AUs from the manifest, 2 from the fallback " +
+                "(manifest: 3 graded (auto); fallback: 2 no shot from the matcher; " +
+                "digest $jsonDigest, profile 8.4, composer BT2100, look switch on)",
+            lines.last(),
+        )
+    }
+
+    @Test
+    fun `release counter splits add up to manifest and fallback totals`() {
+        val lines = mutableListOf<String>()
+        val native = FakePlaybackManifestNative().apply { look = "auto" }
+        val rpus = (loggedSource(native, lines).prepare(p84, facts) as DvRpuSource.Prepared.Ready).rpus
+        native.verdicts += listOf(
+            Outcome.Ok(AuVerdict.Fallback),
+            inject(10),
+            inject(20),
+            Outcome.Failed(Code.BAD_ARGUMENT),
+            Outcome.Ok(AuVerdict.Rejected(RejectReason.CRC, 4)),
+        )
+        next(rpus, au(0, index = 0))
+        next(rpus, au(40, index = 1))
+        next(rpus, au(80, index = 2))
+        next(rpus, au(120, index = 3))
+        next(rpus, au(160, index = 4))
+        next(rpus, au(200, index = 5))
+        rpus.release()
+
+        val release = lines.last()
+        val totals = Regex("""manifest \w+: (\d+) AUs from the manifest, (\d+) from the fallback""").find(release)!!.groupValues
+        val manifestTotal = totals[1].toLong()
+        val fallbackTotal = totals[2].toLong()
+        val manifestPart = Regex("""manifest: ([^;]+)""").find(release)!!.groupValues[1]
+        val fallbackPart = Regex("""fallback: ([^;]+)""").find(release)!!.groupValues[1]
+        val manifestSum = Regex("""(\d+) (?:graded|measured L1|look unknown)""").findAll(manifestPart).sumOf { it.groupValues[1].toLong() }
+        val fallbackSum = Regex("""(\d+) (?:no shot from the matcher|refused argument|after drop)""").findAll(fallbackPart).sumOf { it.groupValues[1].toLong() }
+        assertEquals(2L, manifestTotal)
+        assertEquals(4L, fallbackTotal)
+        assertEquals(manifestTotal, manifestSum)
+        assertEquals(fallbackTotal, fallbackSum)
+        assertTrue(release, "1 no shot from the matcher, 1 refused argument, 2 after drop (rejected (CRC) at decode index 4, AU 4 of the generation)" in release)
+    }
+
+    @Test
+    fun `profile 8_1 acceptance, first outputs and release report profile 8_1 and composer n_a`() {
+        val lines = mutableListOf<String>()
+        val native = FakePlaybackManifestNative().apply { look = "auto" }
+        val rpus = (loggedSource81(native, lines).prepare(p81, facts) as DvRpuSource.Prepared.Ready).rpus
+        native.verdicts += listOf(Outcome.Ok(AuVerdict.Fallback), inject(10, refresh = true, shot = 3))
+        next(rpus, au(0, index = 0))
+        next(rpus, au(40, index = 1))
+        rpus.release()
+
+        assertEquals(
+            "DV_MANIFEST: manifest $key accepted for the track, 3840x2160, " +
+                "digest $jsonDigest, profile 8.1, composer n/a, look auto selected, look switch on",
+            lines[0],
+        )
+        assertEquals("DV_MANIFEST: manifest $key first output: fallback (no shot from the matcher), decode index 0, ticks 0", lines[1])
+        assertEquals("DV_MANIFEST: manifest $key first output: graded, shot 3, look auto, decode index 1, ticks 40", lines[2])
+        assertEquals(
+            "DV_MANIFEST: manifest $key: 1 AUs from the manifest, 1 from the fallback " +
+                "(manifest: 1 graded (auto); fallback: 1 no shot from the matcher; " +
+                "digest $jsonDigest, profile 8.1, composer n/a, look switch on)",
+            lines[3],
+        )
+    }
+
+    @Test
+    fun `no manifest log line contains a URL`() {
+        val urlManifest = FetchedManifest(fileIdentity, """{"url":"https://manifests.example.com/abc.dvmanifest.json"}""".toByteArray())
+        val lines = mutableListOf<String>()
+
+        loggedSource(FakePlaybackManifestNative(), lines, fetch = pending(null)).prepare(p84, facts)
+        loggedSource(FakePlaybackManifestNative().apply { parseResult = Code.MANIFEST }, lines, fetch = pending(urlManifest)).prepare(p84, facts)
+        loggedSource(FakePlaybackManifestNative().apply { checkResult = Code.MANIFEST }, lines, fetch = pending(urlManifest)).prepare(p84, facts)
+
+        val native = FakePlaybackManifestNative().apply { look = "auto" }
+        val rpus = (loggedSource(native, lines, fetch = pending(urlManifest)).prepare(p84, facts) as DvRpuSource.Prepared.Ready).rpus
+        native.verdicts += listOf(Outcome.Ok(AuVerdict.Fallback), inject(10), Outcome.Ok(AuVerdict.Rejected(RejectReason.SIZE, 2)))
+        next(rpus, au(0, index = 0))
+        next(rpus, au(40, index = 1))
+        next(rpus, au(80, index = 2))
+        rpus.release()
+
+        assertTrue(lines.isNotEmpty())
+        for (line in lines) {
+            assertTrue(line, line.startsWith("DV_MANIFEST: "))
+            assertFalse(line, "://" in line)
+            assertFalse(line, "http" in line.lowercase())
+            assertFalse(line, "example.com" in line)
+            assertFalse(line, ".dvmanifest.json" in line)
+        }
+    }
 }
