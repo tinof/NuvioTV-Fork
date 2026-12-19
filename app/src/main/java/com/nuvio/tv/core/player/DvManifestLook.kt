@@ -23,13 +23,16 @@ internal object DvManifestLook {
     /** [applies] for the [SWITCH] the box has set now. */
     fun fromSwitch(): Boolean = applies(DebugSwitches.property(SWITCH))
 
-    /** The log's words for the look [name] the library reported, when the player [applied] looks. */
+    /** The log's words for the look [name] the library reported, when looks are selected ([applied]). */
     fun describe(name: Outcome<String?>, applied: Boolean): String = when (name) {
-        is Outcome.Failed -> "look unknown (${name.code}), " + if (applied) "written if the manifest has one" else "L1 only ($SWITCH off)"
+        is Outcome.Failed -> "look unknown (${name.code}), " + if (applied) "selected if the manifest has one" else "L1 only ($SWITCH off)"
         is Outcome.Ok -> when {
             name.value == null -> "no look, L1 only"
-            applied -> "look ${name.value} applied"
-            else -> "look ${name.value} not applied, L1 only ($SWITCH off)"
+            applied -> "look ${name.value} selected"
+            else -> "look ${name.value} not selected, L1 only ($SWITCH off)"
         }
     }
+
+    /** The switch state label for manifest logs (`on` or `off`). */
+    fun switchState(applied: Boolean): String = if (applied) "on" else "off"
 }

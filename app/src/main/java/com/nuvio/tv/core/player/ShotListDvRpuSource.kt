@@ -39,6 +39,7 @@ internal class ShotListDvRpuSource(
     private val native: PlaybackManifestNative = PlaybackManifestNative.Library,
     private val static81: DvRpuSource? = null,
     private val applyLook: Boolean = DvManifestLook.fromSwitch(),
+    private val log: (String) -> Unit = { android.util.Log.i(TAG, it) },
 ) : DvRpuSource {
 
     // The 8.1 tracks this source gave the manifest ([trackKey]); one source per extractor.
@@ -60,11 +61,22 @@ internal class ShotListDvRpuSource(
         manifest: ShotListManifests.Pending,
     ): DvRpuSource.Prepared {
         if (prepared !is DvRpuSource.Prepared.Ready) return prepared
+        val target = DvSignallingDecision.Target.PROFILE_8_4
         val identity = facts.identity
-            ?: return prepared.also { log("the track's identity is not known at track init; no manifest") }
-        val opened = open(manifest, identity, DvSignallingDecision.Target.PROFILE_8_4) ?: return prepared
+            ?: return prepared.also {
+                say("the track's identity is not known at track init; no manifest, profile ${target.label}, ${kept(prepared)}")
+            }
+        val opened = open(manifest, identity, target, kept(prepared)) ?: return prepared
         return DvRpuSource.Prepared.Ready(
-            ShotListTrackRpus(opened.session, prepared.rpus, opened.key, onDrop = manifest::markDropped),
+            ShotListTrackRpus(
+                opened.session,
+                prepared.rpus,
+                opened.key,
+                onDrop = manifest::markDropped,
+                profile = target.label,
+                composer = composer.name,
+                log = log,
+            ),
             "shot list ${opened.key}, fallback ${prepared.label}",
         )
     }
@@ -78,27 +90,43 @@ internal class ShotListDvRpuSource(
         if (prepared is DvRpuSource.Prepared.Ready) return prepared
         val target = DvSignallingDecision.Target.PROFILE_8_1
         val identity = facts.identity
-            ?: return prepared.also { log("the track's identity is not known at track init; no manifest") }
+            ?: return prepared.also {
+                say("the track's identity is not known at track init; no manifest, profile ${target.label}, ${kept(prepared)}")
+            }
         val track = trackKey(identity)
         if (manifest.dropped) {
             if (track !in accepted81) {
-                return prepared.also { log("the manifest was dropped in this playback; the PQ track stays native") }
+                return prepared.also {
+                    say("no manifest used: dropped earlier in this playback, profile ${target.label}, ${kept(prepared)}")
+                }
             }
-            log("the manifest was dropped in this playback; the track keeps the static 8.1 RPU")
-            return static81.prepare(target, facts)
+            val fallbackPrepared = static81.prepare(target, facts)
+            say("no manifest used: dropped earlier in this playback, profile ${target.label}, ${kept(fallbackPrepared)}")
+            return fallbackPrepared
         }
-        val opened = open(manifest, identity, target) ?: return prepared
+        val opened = open(manifest, identity, target, kept(prepared)) ?: return prepared
         val static = when (val made = static81.prepare(target, facts)) {
             is DvRpuSource.Prepared.Ready -> made
             is DvRpuSource.Prepared.Unavailable -> {
                 opened.session.close()
-                log("manifest ${opened.key} not used: no static 8.1 fallback (${made.reason})")
+                say(
+                    "manifest ${opened.key} not used: no static 8.1 fallback (${made.reason}), " +
+                        "digest ${opened.session.digest}, profile ${target.label}, ${kept(made)}"
+                )
                 return made
             }
         }
         accepted81 += track
         return DvRpuSource.Prepared.Ready(
-            ShotListTrackRpus(opened.session, static.rpus, opened.key, onDrop = manifest::markDropped),
+            ShotListTrackRpus(
+                opened.session,
+                static.rpus,
+                opened.key,
+                onDrop = manifest::markDropped,
+                profile = target.label,
+                composer = COMPOSER_NA,
+                log = log,
+            ),
             "shot list ${opened.key}, fallback ${static.label}",
         )
     }
@@ -110,20 +138,33 @@ internal class ShotListDvRpuSource(
         manifest: ShotListManifests.Pending,
         identity: DvTrackIdentity,
         target: DvSignallingDecision.Target,
+        kept: String,
     ): Opened? {
-        val fetched = manifest.await() ?: return null
+        val fetched = manifest.await()
+        if (fetched == null) {
+            val reason = if (manifest.dropped) "dropped earlier in this playback" else "no manifest from the lookup"
+            say("no manifest used: $reason, profile ${target.label}, $kept")
+            return null
+        }
         val key = fetched.identity.lookupKeyHex.take(12)
+        val digest = PlaybackManifestSession.digestOf(fetched.json)
         val session = when (val opened = PlaybackManifestSession.open(fetched.json, native, applyLook)) {
             is Outcome.Ok -> opened.value
-            is Outcome.Failed -> return null.also { log("manifest $key refused by the parser: ${opened.code}") }
+            is Outcome.Failed -> return null.also {
+                say("manifest $key refused by the parser: ${opened.code}, digest $digest, profile ${target.label}, $kept")
+            }
         }
         val refusal = refusal(session, fetched.identity, identity, target)
         if (refusal != null) {
             session.close()
-            log("manifest $key not used: $refusal")
+            say("manifest $key not used: $refusal, digest ${session.digest}, profile ${target.label}, $kept")
             return null
         }
-        log("manifest $key accepted for the track, ${identity.width}x${identity.height}, ${session.lookDescription()}")
+        say(
+            "manifest $key accepted for the track, ${identity.width}x${identity.height}, " +
+                "digest ${session.digest}, profile ${target.label}, composer ${composerLabel(target)}, " +
+                "${session.lookDescription()}, look switch ${DvManifestLook.switchState(applyLook)}"
+        )
         return Opened(session, key)
     }
 
@@ -161,11 +202,22 @@ internal class ShotListDvRpuSource(
         return null
     }
 
-    private fun log(message: String) = android.util.Log.i(TAG, "DV_MANIFEST: $message")
+    private fun composerLabel(target: DvSignallingDecision.Target): String = when (target) {
+        DvSignallingDecision.Target.PROFILE_8_4 -> composer.name
+        DvSignallingDecision.Target.PROFILE_8_1 -> COMPOSER_NA
+    }
+
+    private fun kept(prepared: DvRpuSource.Prepared): String = when (prepared) {
+        is DvRpuSource.Prepared.Ready -> "keeps ${prepared.label}"
+        is DvRpuSource.Prepared.Unavailable -> "track stays native"
+    }
+
+    private fun say(message: String) = log("DV_MANIFEST: $message")
 
     companion object {
         private const val TAG = "DvShotList"
         private const val NS_PER_SECOND = 1_000_000_000L
+        private const val COMPOSER_NA = "n/a"
 
         /**
          * `adb shell setprop debug.nuvio.dv_manifest_hdr10 1` (DV4.10): PQ tracks take a playback manifest
@@ -212,6 +264,9 @@ internal class ShotListTrackRpus(
     private val fallback: TrackRpus,
     private val name: String,
     private val onDrop: () -> Unit = {},
+    private val profile: String = "unknown",
+    private val composer: String = "n/a",
+    private val log: (String) -> Unit = { android.util.Log.i(TAG, it) },
 ) : TrackRpus {
 
     override val first: ShotRpu get() = fallback.first
@@ -220,33 +275,58 @@ internal class ShotListTrackRpus(
     override val minNalLengthFieldLength: Int get() = maxOf(2, fallback.minNalLengthFieldLength)
 
     private var dropped = false
+    private var dropReason: String? = null
     // Whether the previous AU of this generation had the manifest's RPU; null at its start.
     private var previousFromManifest: Boolean? = null
     private var injected = 0L
     private var fellBack = 0L
+    private var graded = 0L
+    private var measuredL1 = 0L
+    private var lookUnknown = 0L
+    private var gradedLookName: String? = null
+    private var fellBackNoShot = 0L
+    private var fellBackRefusedArg = 0L
+    private var fellBackAfterDrop = 0L
+    private var loggedGraded = false
+    private var loggedMeasuredL1 = false
+    private var loggedLookUnknown = false
+    private var loggedFallback = false
     private var released = false
+
+    private enum class FallbackReason { NO_SHOT, REFUSED_ARGUMENT, AFTER_DROP }
 
     private val shots = object : LinkedHashMap<Int, ShotRpu>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, ShotRpu>?) = size > SHOT_CACHE
     }
 
     override fun next(sample: ByteArray, length: Int, nalUnitLengthFieldLength: Int, au: AuInput): AuRpu {
+        val fallbackReason: FallbackReason
         if (!dropped) {
             when (val outcome = session.next(au.ticks, sample, 0, length, au.laced)) {
                 is Outcome.Ok -> when (val verdict = outcome.value) {
                     is AuVerdict.Inject -> {
                         val shot = shot(verdict)
-                        if (shot != null) return fromManifest(shot, verdict.sceneRefresh)
+                        if (shot != null) return fromManifest(shot, verdict, au)
+                        fallbackReason = FallbackReason.AFTER_DROP
                     }
-                    AuVerdict.Fallback -> Unit
-                    is AuVerdict.Rejected ->
+                    AuVerdict.Fallback -> fallbackReason = FallbackReason.NO_SHOT
+                    is AuVerdict.Rejected -> {
                         drop("rejected (${verdict.reason}) at decode index ${verdict.decodeIndex ?: "?"}, AU ${au.decodeIndex} of the generation")
+                        fallbackReason = FallbackReason.AFTER_DROP
+                    }
                 }
                 // A refused argument leaves the matcher as it was: this AU only keeps the fallback.
-                is Outcome.Failed -> if (outcome.code != Code.BAD_ARGUMENT) drop("the matcher failed: ${outcome.code}")
+                is Outcome.Failed -> if (outcome.code == Code.BAD_ARGUMENT) {
+                    fallbackReason = FallbackReason.REFUSED_ARGUMENT
+                } else {
+                    drop("the matcher failed: ${outcome.code}")
+                    fallbackReason = FallbackReason.AFTER_DROP
+                }
             }
+        } else {
+            fallbackReason = FallbackReason.AFTER_DROP
         }
-        return fromFallback(sample, length, nalUnitLengthFieldLength, au)
+        return fromFallback(sample, length, nalUnitLengthFieldLength, au, fallbackReason)
     }
 
     private fun shot(verdict: AuVerdict.Inject): ShotRpu? {
@@ -257,25 +337,82 @@ internal class ShotListTrackRpus(
         }
     }
 
-    private fun fromManifest(shot: ShotRpu, sceneRefresh: Boolean): AuRpu {
+    private fun fromManifest(shot: ShotRpu, verdict: AuVerdict.Inject, au: AuInput): AuRpu {
         val switched = previousFromManifest == false
         previousFromManifest = true
         injected++
-        return AuRpu(shot, sceneRefresh, providerSwitch = switched)
+        when (val output = session.shotOutput()) {
+            PlaybackManifestSession.ShotOutput.GRADED -> {
+                graded++
+                if (!loggedGraded) {
+                    loggedGraded = true
+                    val look = session.lookName()
+                    gradedLookName = (look as? Outcome.Ok)?.value
+                    say("manifest $name first output: graded, shot ${verdict.shot}, look ${lookLabel(look, output)}, decode index ${au.decodeIndex}, ticks ${au.ticks}")
+                }
+            }
+            PlaybackManifestSession.ShotOutput.MEASURED_L1 -> {
+                measuredL1++
+                if (!loggedMeasuredL1) {
+                    loggedMeasuredL1 = true
+                    say("manifest $name first output: measured L1, shot ${verdict.shot}, look ${lookLabel(session.lookName(), output)}, decode index ${au.decodeIndex}, ticks ${au.ticks}")
+                }
+            }
+            PlaybackManifestSession.ShotOutput.LOOK_UNKNOWN -> {
+                lookUnknown++
+                if (!loggedLookUnknown) {
+                    loggedLookUnknown = true
+                    say("manifest $name first output: look unknown, shot ${verdict.shot}, look ${lookLabel(session.lookName(), output)}, decode index ${au.decodeIndex}, ticks ${au.ticks}")
+                }
+            }
+        }
+        return AuRpu(shot, verdict.sceneRefresh, providerSwitch = switched)
     }
 
-    private fun fromFallback(sample: ByteArray, length: Int, nalUnitLengthFieldLength: Int, au: AuInput): AuRpu {
+    private fun fromFallback(
+        sample: ByteArray,
+        length: Int,
+        nalUnitLengthFieldLength: Int,
+        au: AuInput,
+        reason: FallbackReason,
+    ): AuRpu {
         val rpu = fallback.next(sample, length, nalUnitLengthFieldLength, au)
         val switched = previousFromManifest == true
         previousFromManifest = false
         fellBack++
+        when (reason) {
+            FallbackReason.NO_SHOT -> fellBackNoShot++
+            FallbackReason.REFUSED_ARGUMENT -> fellBackRefusedArg++
+            FallbackReason.AFTER_DROP -> fellBackAfterDrop++
+        }
+        if (!loggedFallback) {
+            loggedFallback = true
+            say("manifest $name first output: fallback (${fallbackReasonLabel(reason)}), decode index ${au.decodeIndex}, ticks ${au.ticks}")
+        }
         return if (switched) AuRpu(rpu.shot, rpu.sceneRefresh, providerSwitch = true) else rpu
     }
 
+    private fun lookLabel(look: Outcome<String?>, output: PlaybackManifestSession.ShotOutput): String = when (look) {
+        is Outcome.Failed -> "unknown (${look.code})"
+        is Outcome.Ok -> when {
+            look.value == null -> "none"
+            output == PlaybackManifestSession.ShotOutput.GRADED -> look.value
+            else -> "${look.value} (not selected)"
+        }
+    }
+
+    private fun fallbackReasonLabel(reason: FallbackReason): String = when (reason) {
+        FallbackReason.NO_SHOT -> "no shot from the matcher"
+        FallbackReason.REFUSED_ARGUMENT -> "refused argument"
+        FallbackReason.AFTER_DROP -> dropReason?.let { "after drop: $it" } ?: "after drop"
+    }
+
     private fun drop(reason: String) {
+        if (dropped) return
         dropped = true
+        dropReason = reason
         onDrop()
-        log("manifest $name dropped: $reason; the fallback for the rest of the playback")
+        say("manifest $name dropped: $reason; the fallback for the rest of the playback")
     }
 
     override fun onReset() {
@@ -290,12 +427,34 @@ internal class ShotListTrackRpus(
     override fun release() {
         if (released) return
         released = true
-        log("manifest $name: $injected AUs from the manifest, $fellBack from the fallback")
+        say(releaseSummary())
         session.close()
         fallback.release()
     }
 
-    private fun log(message: String) = android.util.Log.i(TAG, "DV_MANIFEST: $message")
+    private fun releaseSummary(): String {
+        val manifestSplit = buildList {
+            if (graded > 0L) add("$graded graded (${gradedLookName ?: "unknown"})")
+            if (measuredL1 > 0L) add("$measuredL1 measured L1")
+            if (lookUnknown > 0L) add("$lookUnknown look unknown")
+        }
+        val fallbackSplit = buildList {
+            if (fellBackNoShot > 0L) add("$fellBackNoShot no shot from the matcher")
+            if (fellBackRefusedArg > 0L) add("$fellBackRefusedArg refused argument")
+            if (fellBackAfterDrop > 0L) {
+                val reason = dropReason?.let { " ($it)" } ?: ""
+                add("$fellBackAfterDrop after drop$reason")
+            }
+        }
+        val details = buildList {
+            if (manifestSplit.isNotEmpty()) add("manifest: ${manifestSplit.joinToString(", ")}")
+            if (fallbackSplit.isNotEmpty()) add("fallback: ${fallbackSplit.joinToString(", ")}")
+            add("digest ${session.digest}, profile $profile, composer $composer, look switch ${DvManifestLook.switchState(session.applyLook)}")
+        }
+        return "manifest $name: $injected AUs from the manifest, $fellBack from the fallback (${details.joinToString("; ")})"
+    }
+
+    private fun say(message: String) = log("DV_MANIFEST: $message")
 
     private companion object {
         const val TAG = "DvShotList"

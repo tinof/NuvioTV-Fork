@@ -24,15 +24,15 @@ class DvManifestLookTest {
 
     @Test
     fun `the log names the look and whether it is written`() {
-        assertEquals("look auto applied", DvManifestLook.describe(Outcome.Ok("auto"), applied = true))
+        assertEquals("look auto selected", DvManifestLook.describe(Outcome.Ok("auto"), applied = true))
         assertEquals(
-            "look file:0123456789ab not applied, L1 only (debug.nuvio.dv_manifest_look off)",
+            "look file:0123456789ab not selected, L1 only (debug.nuvio.dv_manifest_look off)",
             DvManifestLook.describe(Outcome.Ok("file:0123456789ab"), applied = false),
         )
         assertEquals("no look, L1 only", DvManifestLook.describe(Outcome.Ok(null), applied = true))
         assertEquals("no look, L1 only", DvManifestLook.describe(Outcome.Ok(null), applied = false))
         assertEquals(
-            "look unknown (UNAVAILABLE), written if the manifest has one",
+            "look unknown (UNAVAILABLE), selected if the manifest has one",
             DvManifestLook.describe(Outcome.Failed(Code.UNAVAILABLE), applied = true),
         )
         assertEquals(
