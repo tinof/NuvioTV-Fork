@@ -224,9 +224,7 @@ today that is analysis on the Shield during playback (T3: DV1.3, DV1.7, DV2.6, D
 DV5.7, DV5.9, DV5.10, DV5.12), which waits for Q5, and the FEL provider DV7.8, which waits for
 hdr-analyze.
 
-**Focus (set 2026-11-17):** Q5.8, Q5.2, D1.5, R2.5, DV4.10; the Dolby Vision remux that fills the app's
-memory until it is killed comes first, then the stutter baseline on the fixed build, with the flaky test,
-the mode restore on every new player and HDR10 as Dolby Vision from a manifest as the desk work beside them.
+**Focus (set 2026-12-19):** DV4.15, DV4.16, Q5.2; prove the Profile 8.4 manifest path and report what reaches the injector before the C9 trial. Keep the memory baseline for the next Shield session.
 
 1. **Playback stutter under memory pressure** (Q5). The owner sees it in every 4K title, and the same
    limit blocks DV5. Outcome: a 4K title plays without the frame skips that memory pressure causes today,
@@ -241,10 +239,9 @@ the mode restore on every new player and HDR10 as Dolby Vision from a manifest a
    HT-A9 unchanged through seeks, pauses and input switches, and stereo AAC arrives as DTS-HD MA in sync.
    Gate: AVR readings recorded for TrueHD, DTS-HD MA and E-AC3; the `hbr_iec` default decided; the open Q6
    checks closed.
-5. **Dolby Vision for HDR10 from a manifest** (DV4.11). HDR10 is the most common 4K
-   HDR format. Outcome: an HDR10 title with a prepared manifest plays as Dolby Vision with per-shot
-   metadata, on by default only if it looks better on the C9 than native HDR10. Gate:
-   the owner's G-E A/B on the C9 against native HDR10 decides the default.
+5. **Dolby Vision from a manifest** (DV4.15, DV4.16, DV4.17, DV4.18, DV4.19, DV4.11).
+   Outcome: on Shield Pro the owner can verify a prepared HLG grade and compare it with measured
+   playback on the C9. Gate: DV4.19 for HLG. Finish the separate HDR10 RPU comparison in DV4.11.
 6. **Start and Stop latency** (S1, S3). Outcome: a title starts sooner after the click, and Stop returns
    to the UI without a freeze. Gate: click → playing and the Stop stall beat the M1 baseline.
 7. **Seek and thumbnails** (S2). Outcome: seek thumbnails cost no dropped frames and no noticeable CPU or
@@ -1041,11 +1038,48 @@ stays off. Every device session follows [M2](#m2-device-safety-protocol).
   the manifest path's fallback (log), and this step adds the opt-in for a track without a manifest. Gate: G-E A/B recorded; the default stays off
   unless the owner prefers it. Needs: DV2.7, DV4.10 (code).
 
-#### DV4: T1, shot lists made on a PC
+#### DV4: T1, prepared playback manifests
 
-- **Status:** Open. DV4.1, DV4.4 to DV4.10, DV4.13 and DV4.14 are done (log): HLG and HDR10 tracks take per-shot L1
-  from the subtitles add-on's manifests, and HDR10 also their graded look. Open: DV4.11 (HDR10 on the TV), DV4.12, the DV4.2 server mode and
-  DV4.3; P15.4 (`RPU.bin` import) is deferred (owner, 2026-11-05).
+- **Status:** HLG and HDR10 use measured L1. DV4.14 proved graded HDR10. Open: HLG look
+  verification below, DV4.11's HDR10 dump, DV4.12 reshaping and DV4.2–DV4.3 server mode.
+  Earlier work is in [the log](docs/ROADMAP_LOG.md). P15.4 stays deferred.
+- hdr-analyze owns analysis, calibration and look selection. The add-on owns delivery and rollback.
+  Nuvio reads the validated shot data. Reuse DV4.14, including `debug.nuvio.dv_manifest_look`.
+  DV4.12's 8.1 reshaping and DV8's source-RPU upgrade are independent of these version 1 trials.
+- [DV4.15][desk] Exercise the pinned reader and renderer in
+  `native/rpu_builder/src/manifest_fixture_tests.rs` with synthetic v1 CM v4.0 Profile 8.4
+  manifests for both composers. Cover absent look, L3 only and L8 with compatibility L2.
+  Gate: host `cargo test` in `native/rpu_builder` compares decoded per-shot blocks and scene
+  refresh against explicit expectations, including black, a cut and a reordered picture.
+  Confirm the measured baseline and existing HDR10 fixtures. Record any reader restriction
+  and coordinate a compatible fixture with hdr-analyze before changing the pin.
+- [DV4.16][desk] In `DvManifestLook.kt`, `PlaybackManifestSession.kt` and
+  `ShotListDvRpuSource.kt`, distinguish lookup, acceptance, selected look and actual RPU
+  output. Reuse the release counters. Include a short manifest digest, profile, composer,
+  look name, switch state and fallback reason without URLs or per-frame logging.
+  Gate: JVM tests for graded, disabled, absent, rejected, render failure and seek/reset paths.
+  Acceptance alone never reports a written grade. Verify the first output and final counts.
+  Preserve measured L1 with the switch off and existing static fallback on invalid HLG input.
+- [DV4.17][device][owner][new-build][reassess] Run the player half of hdr-analyze WS4.11 with
+  its pulse assets as soon as available. Compare pre-injected and manifest versions on the
+  same Shield Pro → Nuvio → C9 chain. Record APK, native pin, output mode and TV settings.
+  Gate: dump and match RPUs by presentation time across a seek, including the neutral and
+  L1/8.1 controls. Record the owner's response to isolated L3, L8 power and saturation pulses.
+  Return results to WS4.11. If output differs, diagnose transport first. If only one control
+  works, test just that control next. If neither works, stop at measured HLG. Needs: DV4.15, DV4.16.
+- [DV4.18][desk] Once hdr-analyze produces graded 8.4 fixtures (WS4.20 and WS4.13, as
+  applicable), compare actual manifests against the matching offline RPUs. Follow
+  `native/rpu_builder/README.md` for pin and fixture updates only where required.
+  Gate: native and JNI tests match every picture across shot boundaries, leading pictures,
+  seeks and switch-off playback. Reject mismatched source, track or composer. Preserve static
+  8.4, measured HLG, 8.1 looks, HDR10+ and CM v2.9 upgrade fixtures. Needs: DV4.17.
+- [DV4.19][device][owner][new-build][reassess] Run the player checks for the add-on's H1.37
+  with staged candidates after hdr-analyze WS4.22 and add-on H1.36. Gate: on Sweetpea S02E02
+  RAWR then playWEB, verify distinct source keys, served digest, expected shot RPUs across
+  seek and resume, full coverage and no added frame drops. Repeat on brighter HLG material.
+  Compare measured, supported deterministic and advised looks blind with fixed TV settings.
+  Reopen after rollback and verify the prior digest and measured playback. Record the verdict
+  for H1.37 before the owner decides rollout. Needs: DV4.18.
 - [DV4.2][desk] In hdr-analyze, a server mode: analyse a URL from a random-access point before a given
   time, with a warm-up for scene context and crop, and stream finished shots; the first shot after a
   start inside a long shot is marked incomplete. Gate: its shots equal an offline run with the same
@@ -1055,8 +1089,7 @@ stays off. Every device session follows [M2](#m2-device-safety-protocol).
   reaches the injector before that shot's commitment deadline; other fixtures, including a seek inside
   a long uncut shot, keep the fallback until an eligible shot is ready, and the time to the first usable
   finished shot is recorded; no added dropped frames. Needs: DV4.1, DV4.2, DV4.5, DV5.1.
-- [DV4.11][device][owner][new-build] A full-length HDR10 title through the PC → add-on → Shield path, once
-  the add-on's job accepts an HDR10 release. Gate: the release line shows every AU from the manifest and
+- [DV4.11][device][owner][new-build] Finish the full-length HDR10 dump check through the add-on → Shield path. Gate: the release line shows every AU from the manifest and
   0 from the fallback; the dumped RPUs equal `mkvdovi`'s for the same source; no added dropped frames;
   and the owner's G-E A/B on the C9 against the same title as native HDR10, with the TV set as in daily
   use, is in the log. The default follows that verdict. The add-on accepts HDR10 releases from its H1.24 on.
