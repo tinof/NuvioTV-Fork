@@ -93,6 +93,7 @@ Newest first. One line per step. The full text is in [`docs/ROADMAP_LOG.md`](doc
 
 | Date | Step | Items | Where |
 |------|------|-------|-------|
+| 2026-12-19 | Q2.7 closed: the settle hold before a start is applied; it runs while the stream opens, so it delays only a first frame that arrives before it ends, which none of three Shield starts had. | Q2 | [log](docs/ROADMAP_LOG.md), PR #133 |
 | 2026-12-19 | DV4.16 closed: the player log no longer reports a manifest's grade as applied at acceptance; it names the selected look, then the first output of each kind and the final counts with every fallback reason. | DV4 | [log](docs/ROADMAP_LOG.md), PR #132 |
 | 2026-12-19 | DV4.15 closed: host tests prove that an HLG manifest's grade reaches each shot's Dolby Vision 8.4 RPU with both composers; the `hdr-analyze` pin stays, and every shot needs a value, black included. | DV4 | [log](docs/ROADMAP_LOG.md), PR #131 |
 | 2026-12-17 | U1.5: rebased onto upstream 1.2.0-arc.6.1 (official 1.2.0-beta.6), 429 commits behind, with no drop; the DTS-HD MA transcode kept every line, and the owner approved 20 changed lines of HLG to Dolby Vision; the fork's 64-bit update rule retired; a new commit keeps the loaded Trakt and Simkl history at start-up. Not yet checked on the Shield. | U1 | [log](docs/ROADMAP_LOG.md), PR #129 |
@@ -343,20 +344,15 @@ hdr-analyze.
 
 ### Q2: AFR plan and settle correctness
 
-- **Status:** Partial. Q2.5, Q2.2, Q2.8, Q2.3 and Q2.1 are done: settle floor, kept flags, exact rates first,
-  deadline margin, and a start waits for an in-flight switch-back ([log](docs/ROADMAP_LOG.md)). Open: Q2.4,
-  Q2.6, Q2.7. Findings B4, D1, D5.
+- **Status:** Partial. Q2.5, Q2.2, Q2.8, Q2.3, Q2.1 and Q2.7 are done: settle floor, kept flags, exact rates
+  first, deadline margin, a start waits for an in-flight switch-back, and what the pre-start hold delays
+  ([log](docs/ROADMAP_LOG.md)). Open: Q2.4, Q2.6. Findings B4, D1, D5.
 - [Q2.4][device][new-build] Re-entry: Stop a title whose rate differs from the UI mode, then start another of
   the same rate while the restore to the UI mode is issued but not yet reached. Gate: the new title plays at
   its own rate. Needs: Q2.1.
 - [Q2.6][device][new-build] A 24.000 fps title stays at 23.976 Hz: on 2026-11-03 AFR picked 24.000002 Hz,
   then logged "stabilized at 23.976025Hz (modeId=21)" and played there. Find whether the Shield refused the
   mode or the plan lost it. Gate: the cause in the log; a fix step added if the app is at fault.
-- [Q2.7][desk] The preflight "AFR settle complete" line logs 0.6–1.2 s after `PLAYBACK_STARTED`, so the hold may
-  not hold the start. Read `startPlaybackThroughAfrGates` and say what the hold delays. Gate: the answer in the
-  log, with a unit test if the hold is not applied. The sync of 2026-11-14 replaced that code: the hold is
-  upstream's `afrSettleHolding` gate and counts from the stabilized switch on Nvidia (owner, 2026-11-14).
-  Answer for the new code.
 
 ### Q3: frame pacing and display-listener leak
 
