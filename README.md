@@ -116,7 +116,8 @@ best. [hdr-analyze](https://github.com/tinof/hdr-analyze) writes it as `mkvdovi 
   their RPUs, each AU matched to a manifest shot gets that shot's look on top of its own L1 and trims.
   This needs a manifest of the title's HDR10 base layer. RPUs carried in BlockAdditional elements, and
   every other track, keep the plain upgrade.
-- The log line of an accepted manifest names the look, for example `look auto applied`.
+- The log line of an accepted manifest names the look it selected, for example `look auto selected`.
+  A `first output: graded` line follows when the player first supplies an RPU that carries it.
 
 On 2026-12-08 the first HDR10 episode with the look played as Dolby Vision on the Shield. The owner judged
 it "very good" and skipped the A/B with `debug.nuvio.dv_manifest_look off`.
@@ -390,7 +391,7 @@ Log tags and lines worth filtering:
 | `NuvioNet` | `NET_CONN` lines, only for slow headers or time to first byte (1 s or more) and errors (HTTP 400 or higher, failed, canceled). `adb shell setprop log.tag.NuvioNet D` shows every line. |
 | `ThumbWorker` | Per-thumbnail lines, only for decodes of 500 ms or more. `adb shell setprop log.tag.ThumbWorker D` shows every line. |
 | `NuvioRender` | `RENDER_TRACE: pts= releaseInMs=` every 240th video frame, with `debug.nuvio.render_trace 1` |
-| `DvShotList` | `DV_MANIFEST:` lines: the manifest lookup, its acceptance and the look (`look auto applied`) |
+| `DvShotList` | `DV_MANIFEST:` lines: the manifest lookup, its acceptance and selected look (`look auto selected`), the first output of each kind and the final counts |
 | `DvCmV40Look` | `DV_MANIFEST: manifest <key> accepted for the Profile 8.1 track, …`, and refusals and drops for Dolby Vision tracks |
 | `DvCmV40Upgrade` | `DV_CM40:` lines; `closed:` adds RPUs with the look and those whose L1 average plus lift passes the L1 maximum |
 

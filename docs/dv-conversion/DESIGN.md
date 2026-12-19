@@ -701,8 +701,15 @@ stayed the same byte for byte.
 - `adb shell setprop debug.nuvio.dv_manifest_look off` (also 0, false or no) writes L1 only from every
   manifest through `nativeRenderShot`, for an A/B on the TV. It is read once per extractor (`DvManifestLook`);
   any other value, or none, writes the look.
-- The log line of an accepted manifest names the look (`nativeManifestLookName`): `look auto applied`,
-  `look auto not applied, L1 only (debug.nuvio.dv_manifest_look off)`, or `no look, L1 only`.
+- The log line of an accepted manifest names the look (`nativeManifestLookName`): `look auto selected`,
+  `look auto not selected, L1 only (debug.nuvio.dv_manifest_look off)`, or `no look, L1 only`. It also has
+  `digest` (the first 12 hex characters of the manifest's SHA-256), `profile`, `composer` (`n/a` for 8.1)
+  and `look switch on` or `off`. Acceptance does not show that an RPU carried the look (DV4.16).
+- The first AU of each output kind is logged once per track, as `first output:` and then `graded`,
+  `measured L1`, `look unknown` (the name could not be read) or `fallback (<reason>)`.
+- The release line keeps `<n> AUs from the manifest, <n> from the fallback`. It adds the manifest AUs per
+  kind and the fallback AUs per reason: `no shot from the matcher`, `refused argument` or `after drop`.
+  It repeats the digest, profile, composer and switch state.
 - The fixture `app/src/test/resources/dv_manifest/hdr10_81_look` is the `hdr10_81` clip's manifest with
   `--look auto` and `mkvdovi --look auto`'s own RPUs. `cargo test` gives every AU that RPU, and each differs
   from the L1-only one.
