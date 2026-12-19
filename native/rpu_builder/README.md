@@ -211,7 +211,10 @@ manifest's builder writes the same bytes as `static_84_params(bt2100)`. Its 8.1 
 each of its two shots other trims, so a shot written with another shot's trims shows.
 `src/manifest_fixture_tests.rs` replays the HDR10 fixtures (`app/src/test/resources/dv_manifest/`):
 every AU of `hdr10_81` gets `mkvdovi`'s RPU through both render calls, and every AU of `hdr10_81_look`
-gets `mkvdovi --look auto`'s.
+gets `mkvdovi --look auto`'s. The same file builds 8.4 manifests for both HLG composers (DV4.15), with no
+look, an L3 look and an L8 look with its 100-nit L2, and compares every AU's decoded blocks and scene refresh
+with values written by hand. The pinned reader takes a look on 8.4 as it does on 8.1. Every shot must carry the
+same blocks, so a shot without a grade (black) needs neutral values; a gap is refused with code 8.
 
 ## Handles
 
