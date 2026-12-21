@@ -92,8 +92,8 @@ All of these are from `libavcodec/dcaenc.c` and `dcaenc.h`:
   `PlaybackSpeedAwareAudioSink` overrides only `getFormatSupport`, which applies Bluetooth, speed, the
   session PCM latch and the passthrough policy. The DTS decision therefore uses `getSinkFormatSupport`.
   Since Q6.7 the denied-codec AC-3 decision asks `getSinkFormatSupport` too (`Ac3TranscodeDecision`).
-  The re-check of the AC-3 output in `supportsFormatInternal` and Force AC-3 still use
-  `sinkSupportsFormat`.
+  Force AC-3 asks no sink in that decision. The re-check of the AC-3 output in `supportsFormatInternal`
+  still uses `sinkSupportsFormat`, for both cases.
 - **Errors.** When `onPlayerError` runs for an AudioTrack init failure, the player has already disabled the
   renderers and `player.audioFormat` is null.
 - **Threads.** A `DefaultAudioSink` built with a Context pins its playback looper. Calling
