@@ -481,21 +481,16 @@ public final class FfmpegAudioRenderer extends DecoderAudioRenderer<FfmpegAudioD
         () -> getSinkFormatSupport(dtsOutputFormat()) == AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY);
   }
 
+  // getSinkFormatSupport, as for DTS: sinkSupportsFormat skips the app sink's speed, Bluetooth,
+  // passthrough-policy and PCM-latch checks.
   private boolean shouldTranscodeToAc3(Format format, String mimeType) {
-    if (MimeTypes.AUDIO_AC3.equals(mimeType)) {
-      return false;
-    }
-    boolean isDtsOrTrueHd = MimeTypes.AUDIO_DTS.equals(mimeType)
-        || MimeTypes.AUDIO_DTS_HD.equals(mimeType)
-        || MimeTypes.AUDIO_TRUEHD.equals(mimeType);
-    boolean eligible = format.channelCount > 2 || format.channelCount <= 0 || isDtsOrTrueHd;
-    if (!eligible) {
-      return false;
-    }
-    if (forceOpticalPassthrough) {
-      return true;
-    }
-    return deniedTranscodeMimes.contains(mimeType) && sinkSupportsFormat(ac3OutputFormat(format));
+    return Ac3TranscodeDecision.shouldTranscode(
+        mimeType,
+        format.channelCount,
+        forceOpticalPassthrough,
+        deniedTranscodeMimes.contains(mimeType),
+        () -> getSinkFormatSupport(ac3OutputFormat(format))
+            == AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY);
   }
 
   // Must stay in step with ac3TargetSampleRate in ffmpeg_jni.cc.
