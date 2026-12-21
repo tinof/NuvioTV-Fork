@@ -97,6 +97,7 @@ Newest first. One line per step. The full text is in [`docs/ROADMAP_LOG.md`](doc
 
 | Date | Step | Items | Where |
 |------|------|-------|-------|
+| 2026-12-21 | Q1.4 closed: on the platform passthrough route a DTS-HD MA title seeks as fast with the plain as with the doubled track buffer (135 against 127 ms) and plays cleanly with neither; the ×2 cap stays (owner). | Q1 | [log](docs/ROADMAP_LOG.md), PR #136 |
 | 2026-12-21 | Q5.2 closed: a 30-minute baseline of a 4K HDR10 DTS-HD title over Wi-Fi on a release build showed 1 one-frame skip, no late presents, no direct reclaim and no kills; one run instead of three (owner). | Q5 | [log](docs/ROADMAP_LOG.md), PR #135 |
 | 2026-12-19 | Q2.7 closed: the settle hold before a start is applied; it runs while the stream opens, so it delays only a first frame that arrives before it ends, which none of three Shield starts had. | Q2 | [log](docs/ROADMAP_LOG.md), PR #133 |
 | 2026-12-19 | DV4.16 closed: the player log no longer reports a manifest's grade as applied at acceptance; it names the selected look, then the first output of each kind and the final counts with every fallback reason. | DV4 | [log](docs/ROADMAP_LOG.md), PR #132 |
@@ -335,30 +336,9 @@ hdr-analyze.
 
 ### Q1: audio passthrough correctness
 
-- **Status:** Partial. Q1.1 to Q1.3 are done: the IEC61937 packer is the TrueHD/DTS-HD default and the log
-  lines name their cause (PRs #42, #81, see the log). Q1.4–Q1.7 are open. Findings A6, D2, D3.
-- [Q1.4][device] `hbr_buffer_scale` 1 against 2 over 10 seeks: time from `SEEK_READY` to the first advance of
-  the AudioTrack playback head (logcat), and underruns. Gate: numbers in the log; the ×2 cap kept or dropped.
-  - **Measured 2026-12-21** on the release build of `perf/shield-pass` (the Q2.7 roadmap close), Shield →
-    HT-A9 → C9, one DTS-HD MA 7.1 title, forward seeks of 10 s every 10 s. Session folder
-    `~/shield-snapshots/20261221-1234-q1-4-hbr-buffer-scale/`; the restore ended clean (drift 0) after both runs.
-  - The switch acts on the platform passthrough route only, so both runs had `debug.nuvio.hbr_iec=0`. The
-    packer, the default since PR #42, sizes its own track and never reads the scale. The scale is read when a
-    title starts, not at each seek, so each size got its own start.
-  - The app logs no line for the first advance of the playback head. The run used `SEEK_READY`, the audio
-    HAL's output start, the app's `audio_underrun` events and AudioFlinger's "pause because of UNDERRUN".
-
-    | Scale | Track buffer | Seeks | Seek to first frame, median (range) | App underrun events | AudioFlinger pauses per seek | HAL underruns | `restartIfDisabled` | Owner |
-    |---|---|---|---|---|---|---|---|---|
-    | 1 | 122,880 bytes | 20 | 135 ms (73–193) | about 5 a second | 1.9 | 0 | 0 | stutter and sound out of sync at the start |
-    | 2 | 245,760 bytes | 8 | 127 ms (88–161) | 0 | 37 | 8, one at almost every seek | 1, at the start | sound out of sync |
-
-  - The first two of the ten seeks at scale 2 fell on the restart of the title and are left out. Click to
-    playing was 5.3 s at scale 1 and 5.7 s at scale 2.
-  - Reading: the seek time does not differ. Neither size plays DTS-HD MA cleanly on the platform route, as on
-    2026-11-03 (Q1.2). TrueHD was not measured.
-- **Decided 2026-12-21 (owner):** the ×2 cap stays. One title with one run per size does not show the plain
-  caps as better, and the packer route never reads the scale.
+- **Status:** Partial. Q1.1 to Q1.4 are done: the IEC61937 packer is the TrueHD/DTS-HD default, the log
+  lines name their cause, and the doubled buffer cap of the platform route stays (PRs #42, #81, #136, see
+  the log). Q1.5–Q1.7 are open. Findings A6, D2, D3.
 - [Q1.5][device][owner] TrueHD stress: 20 seeks and 10 pause/resume cycles, then switch the AVR input away and
   back (D2, D3). Gate: no mute, no crash, sound returns without a restart; otherwise a re-prepare step is
   added here.

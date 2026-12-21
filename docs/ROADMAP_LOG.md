@@ -10,6 +10,40 @@ from the second. Line numbers are as of commit 8db45982c.
 From 2026-10-16, roadmap steps carry stable IDs (`<item>.<n>`, for example `R2.1`), and entries from then
 on name the step ID and the PR.
 
+## 2026-12-21: Q1.4 Passthrough buffer scale 1 against 2 over seeks (PR #136)
+
+- [Q1.4][device] `hbr_buffer_scale` 1 against 2 over 10 seeks: time from `SEEK_READY` to the first advance of
+  the AudioTrack playback head (logcat), and underruns. Gate: numbers in the log; the ×2 cap kept or dropped.
+  - **Measured 2026-12-21** on the release build of `perf/shield-pass` (the Q2.7 roadmap close), Shield →
+    HT-A9 → C9, one DTS-HD MA 7.1 title, forward seeks of 10 s every 10 s. Session folder
+    `~/shield-snapshots/20261221-1234-q1-4-hbr-buffer-scale/`; the restore ended clean (drift 0) after both runs.
+  - The switch acts on the platform passthrough route only, so both runs had `debug.nuvio.hbr_iec=0`. The
+    packer, the default since PR #42, sizes its own track and never reads the scale. The scale is read when a
+    title starts, not at each seek, so each size got its own start.
+  - The app logs no line for the first advance of the playback head. The run used `SEEK_READY`, the audio
+    HAL's output start, the app's `audio_underrun` events and AudioFlinger's "pause because of UNDERRUN".
+
+    | Scale | Track buffer | Seeks | Seek to first frame, median (range) | App underrun events | AudioFlinger pauses per seek | HAL underruns | `restartIfDisabled` | Owner |
+    |---|---|---|---|---|---|---|---|---|
+    | 1 | 122,880 bytes | 20 | 135 ms (73–193) | about 5 a second | 1.9 | 0 | 0 | stutter and sound out of sync at the start |
+    | 2 | 245,760 bytes | 8 | 127 ms (88–161) | 0 | 37 | 8, one at almost every seek | 1, at the start | sound out of sync |
+
+  - The first two of the ten seeks at scale 2 fell on the restart of the title and are left out. Click to
+    playing was 5.3 s at scale 1 and 5.7 s at scale 2.
+  - Reading: the seek time does not differ. Neither size plays DTS-HD MA cleanly on the platform route, as on
+    2026-11-03 (Q1.2). TrueHD was not measured.
+- **Decided 2026-12-21 (owner):** the ×2 cap stays. One title with one run per size does not show the plain
+  caps as better, and the packer route never reads the scale.
+- **Evidence:** per-seek tables in `q1-4/result.txt` (scale 1) and `q1-4-scale2/result.txt` (scale 2) of the
+  session folder, one `dumpsys media.audio_flinger` per scale (track buffer 122,880 and 245,760 bytes) and the
+  scrubbed logcats. Full unit gate green on the branch.
+- **Method:** a first run changed the switch between seeks. Media3 sizes the track when the sink is configured,
+  so all 20 seeks ran with the plain buffer, and they are the scale 1 row. The comment at
+  `passthroughBufferCapBytes` said "at each track open"; this PR corrects it and the row in
+  `docs/shield-todo.md`.
+- **Review:** CodeRabbit, no finding.
+- **Resolution:** closed on the numbers above and the owner's decision to keep the ×2 cap.
+
 ## 2026-12-21: Q5.2 Stutter baseline on one 30-minute run (PR #135)
 
 - [Q5.2][device][new-build] Baseline on a build (`scripts/shield_build_install.sh`) of unchanged HEAD with the same build type, package and
