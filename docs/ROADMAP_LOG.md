@@ -10,6 +10,40 @@ from the second. Line numbers are as of commit 8db45982c.
 From 2026-10-16, roadmap steps carry stable IDs (`<item>.<n>`, for example `R2.1`), and entries from then
 on name the step ID and the PR.
 
+## 2026-12-21: Q5.2 Stutter baseline on one 30-minute run (PR #135)
+
+- [Q5.2][device][new-build] Baseline on a build (`scripts/shield_build_install.sh`) of unchanged HEAD with the same build type, package and
+  settings that Q5.7 will use.
+  - Take it once the device state has settled (at least 1 day of uptime).
+  - Use one fixed 4K HDR, DTS-HD, Wi-Fi title from the same start position, and one 30-minute run (owner,
+    2026-12-21; three runs before).
+  - Keep the title, segment, settings and device state frozen until Q5.7.
+  - Not a Dolby Vision remux until Q5.8 is fixed: that title filled the Java heap within 2 minutes.
+  - Gate: skips, direct-reclaim windows and SIGKILL exits per run in the log, from
+    `scripts/shield_frame_gaps.py`. The first run that shows both event classes with no coverage gap also
+    closes the Q5.1 gate.
+  - Needs: Q5.1 (code).
+- **Decided 2026-12-21 (owner):** one 30-minute run instead of three; Q5.7 runs once against it, with a gate
+  of no more skips and direct-reclaim windows than this run. No in-app session logging.
+- **Build:** release build of `perf/shield-pass` (the Q2.7 roadmap close, after the 2026-12-17 sync), built in
+  the cloud and installed on 2026-12-19; the installed hash matched the build log. Uptime 2 days 13 h.
+- **Title:** a 4K HDR10 HEVC UHD remux (plain HEVC decoder, no Dolby Vision) with DTS-HD MA 5.1 IEC
+  passthrough, over Wi-Fi. The player resumed it at 1:01:07; the capture ran 30 minutes from about 1:02:30.
+  The title and segment for Q5.7 are noted in the local session folder.
+- **Result** (`shield_frame_gaps.py capture --seconds 1800`): 43159 frames, 0 coverage gaps.
+  - 1 app-side skip of 1 frame (83 ms gap), with MemAvailable 988 MB and no reclaim in its window.
+  - 0 late presents, 0 stalls.
+  - 0 direct-reclaim windows: `allocstall` 0, `pgscan_direct` 0; kswapd scanned 49558 pages.
+  - `workingset_refault` 14422, `pswpout` 2553 pages, `pswpin` 17.
+  - MemAvailable 975–1035 MB, SwapFree about 57 MB. 0 SIGKILL exits.
+  - Capture in `~/shield-snapshots/20261219-1756-q5-2-baseline/frame-gaps/113701/`.
+- **Reading:** the October run had 12 stutter events in 5 minutes on this kind of title; this build shows
+  almost none. The owner list asks whether Q5.3–Q5.5 and Q5.7 still run.
+- **Q5.1:** the run showed app-side skips only, no late presents, so it does not close the Q5.1 gate.
+- **Review:** CodeRabbit found that Q5.7's gate of "below the baseline" could not pass with 0 reclaim
+  windows; fixed with the owner's no-worse-than-baseline wording.
+- **Resolution:** closed on the one run, by the owner's rule above.
+
 ## 2026-12-19: Q2.7 What the pre-start AFR settle hold delays (PR #133)
 
 - [Q2.7][desk] The preflight "AFR settle complete" line logs 0.6–1.2 s after `PLAYBACK_STARTED`, so the hold may
