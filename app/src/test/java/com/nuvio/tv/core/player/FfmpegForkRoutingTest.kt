@@ -57,6 +57,36 @@ class FfmpegForkRoutingTest {
         renderer.setDeniedTranscodeMimes(setOf(MimeTypes.AUDIO_TRUEHD))
         assertFalse(transcodes(renderer, MimeTypes.AUDIO_TRUEHD, 8))
     }
+    // The two sink questions can disagree: the app's sink answers getFormatSupport with its speed,
+    // Bluetooth, passthrough-policy and PCM-latch checks, and claims AC-3 for denied formats.
+    // Only the FFmpeg module of this repo asks both (Q6.7); the prebuilt AAR CI links does not.
+    private fun splitSinkRenderer(supportsAc3: Boolean, formatSupport: Int): FfmpegAudioRenderer {
+        val sink = mockk<AudioSink>(relaxed = true)
+        every { sink.supportsFormat(any()) } answers { supportsAc3 }
+        every { sink.getFormatSupport(any()) } answers { formatSupport }
+        return FfmpegAudioRenderer(null, null, sink).also {
+            it.setDeniedTranscodeMimes(setOf(MimeTypes.AUDIO_DTS))
+        }
+    }
+    private fun assumeModuleRenderer() {
+        val linked = runCatching { Class.forName("androidx.media3.decoder.ffmpeg.Ac3TranscodeDecision") }.isSuccess
+        org.junit.Assume.assumeTrue("needs the local ffmpeg-decoder-downmix module", linked)
+    }
+    @Test fun deniedCodecStaysOffAc3WhenTheSinkPolicyDeniesIt() {
+        assumeModuleRenderer()
+        val renderer = splitSinkRenderer(supportsAc3 = true, formatSupport = AudioSink.SINK_FORMAT_UNSUPPORTED)
+        assertFalse(transcodes(renderer, MimeTypes.AUDIO_DTS, 6))
+    }
+    @Test fun deniedCodecStaysOffAc3WhenOnlyTheSinkClaimsIt() {
+        assumeModuleRenderer()
+        val renderer = splitSinkRenderer(supportsAc3 = false, formatSupport = AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY)
+        assertFalse(transcodes(renderer, MimeTypes.AUDIO_DTS, 6))
+    }
+    @Test fun deniedCodecTakesAc3WhenBothSinkQuestionsAgree() {
+        assumeModuleRenderer()
+        val renderer = splitSinkRenderer(supportsAc3 = true, formatSupport = AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY)
+        assertTrue(transcodes(renderer, MimeTypes.AUDIO_DTS, 6))
+    }
     @Test fun unknownChannelCountCanUseDeniedCodecTranscode() {
         val renderer = renderer()
         renderer.setDeniedTranscodeMimes(setOf(MimeTypes.AUDIO_DTS, MimeTypes.AUDIO_AC3))
