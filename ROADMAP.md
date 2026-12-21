@@ -97,6 +97,7 @@ Newest first. One line per step. The full text is in [`docs/ROADMAP_LOG.md`](doc
 
 | Date | Step | Items | Where |
 |------|------|-------|-------|
+| 2026-12-21 | Q5.2 closed: a 30-minute baseline of a 4K HDR10 DTS-HD title over Wi-Fi on a release build showed 1 one-frame skip, no late presents, no direct reclaim and no kills; one run instead of three (owner). | Q5 | [log](docs/ROADMAP_LOG.md), PR #135 |
 | 2026-12-19 | Q2.7 closed: the settle hold before a start is applied; it runs while the stream opens, so it delays only a first frame that arrives before it ends, which none of three Shield starts had. | Q2 | [log](docs/ROADMAP_LOG.md), PR #133 |
 | 2026-12-19 | DV4.16 closed: the player log no longer reports a manifest's grade as applied at acceptance; it names the selected look, then the first output of each kind and the final counts with every fallback reason. | DV4 | [log](docs/ROADMAP_LOG.md), PR #132 |
 | 2026-12-19 | DV4.15 closed: host tests prove that an HLG manifest's grade reaches each shot's Dolby Vision 8.4 RPU with both composers; the `hdr-analyze` pin stays, and every shot needs a value, black included. | DV4 | [log](docs/ROADMAP_LOG.md), PR #131 |
@@ -393,9 +394,8 @@ hdr-analyze.
 
 ### Q5: memory pressure and frame skips
 
-- **Status:** Open. Q5.1 landed (PR #89), its gate still pending; Q5.8 closed on 2026-11-25: the Dolby
-  Vision remux no longer fills the heap on HEAD ([log](docs/ROADMAP_LOG.md)). The Q5.2 baseline of 2026-12-21
-  is nearly clean: 1 one-frame skip in 30 minutes. Q5.3–Q5.7 are open.
+- **Status:** Open. Q5.8 and the Q5.2 baseline are done, the baseline nearly clean ([log](docs/ROADMAP_LOG.md));
+  Q5.1's gate is pending, and Q5.3–Q5.7 are open, Q5.3–Q5.5 and Q5.7 waiting for the owner.
 - In 5 minutes of a 4K HDR title with DTS-HD passthrough over Wi-Fi, SurfaceFlinger showed 12 stutter
   events: 10 app-side skips of 1–7 frames and 2 late presents.
   - 11 of the 12 fell in windows of heavy page-cache refaulting, and the worst coincided with the only
@@ -420,23 +420,6 @@ hdr-analyze.
     lmkd only when an lmkd line confirms it.
   - Gate: a dry run on the Shield shows both event classes with no coverage gap. The Q5.2 run of 2026-12-21
     showed app-side skips only, so it does not close this gate. Landed: PR #89; gate pending.
-- [Q5.2][device][new-build] Baseline on a build (`scripts/shield_build_install.sh`) of unchanged HEAD with the same build type, package and
-  settings that Q5.7 will use.
-  - Take it once the device state has settled (at least 1 day of uptime).
-  - Use one fixed 4K HDR, DTS-HD, Wi-Fi title from the same start position, and one 30-minute run (owner,
-    2026-12-21; three runs before).
-  - Keep the title, segment, settings and device state frozen until Q5.7.
-  - Not a Dolby Vision remux until Q5.8 is fixed: that title filled the Java heap within 2 minutes.
-  - Gate: skips, direct-reclaim windows and SIGKILL exits per run in the log, from
-    `scripts/shield_frame_gaps.py`. The first run that shows both event classes with no coverage gap also
-    closes the Q5.1 gate.
-  - Needs: Q5.1 (code).
-  - Result 2026-12-21: release build of HEAD (cloud build, installed 2026-12-19), up 2.5 days, a 4K HDR10
-    HEVC remux with DTS-HD MA 5.1 passthrough over Wi-Fi, 30 minutes from about 1:02:30. 43159 frames,
-    1 app-side skip (1 frame, MemAvailable 988 MB, no reclaim around it), 0 late presents, 0 stalls,
-    0 coverage gaps, 0 direct-reclaim windows (`allocstall` and `pgscan_direct` 0), 0 SIGKILL exits.
-    MemAvailable 975–1035 MB, SwapFree about 57 MB. Capture
-    `~/shield-snapshots/20261219-1756-q5-2-baseline/frame-gaps/113701/`.
 - [Q5.3][desk] Proactive pressure.
   - Sample MemAvailable at a bounded cadence of its own (for example every 2 s while playing), not only in
     the 10 s `BUFFER:` block.
