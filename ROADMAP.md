@@ -84,6 +84,10 @@ Steps that need a decision or a reading from the owner. Other steps of the same 
 - **Hot-Stop session (R2.4).** The owner must be able to power-cycle the Shield during the session.
 - **Default after measuring (R2.4).** Whether Frame Rate Matching "On - start only" (`START`, which keeps
   the content frame rate after playback) replaces "On - start and stop" as the Nvidia default.
+- **Buffer changes after a clean baseline (Q5.3, Q5.4, Q5.5, Q5.7).** The Q5.2 run of 2026-12-21 showed 1 one-frame skip and no
+  direct reclaim in 30 minutes, against 12 stutter events in 5 minutes in October. Options: keep Q5.3–Q5.5 as
+  written; re-read them first and close them when nothing still fails; close them now. Recommended: re-read
+  first, because the October stutter no longer shows and Q5.7 has almost nothing to beat.
 - **CM v4.0 readings (DV8.2).** The owner's A/B on the C9 decides whether the upgrade and each of its
   level switches stay on by default.
 
@@ -389,8 +393,9 @@ hdr-analyze.
 
 ### Q5: memory pressure and frame skips
 
-- **Status:** Open. Q5.1 landed (PR #89), its gate waits for a Q5.2 run; Q5.8 closed on 2026-11-25: the Dolby
-  Vision remux no longer fills the heap on HEAD ([log](docs/ROADMAP_LOG.md)). Q5.2–Q5.7 are open.
+- **Status:** Open. Q5.1 landed (PR #89), its gate still pending; Q5.8 closed on 2026-11-25: the Dolby
+  Vision remux no longer fills the heap on HEAD ([log](docs/ROADMAP_LOG.md)). The Q5.2 baseline of 2026-12-21
+  is nearly clean: 1 one-frame skip in 30 minutes. Q5.3–Q5.7 are open.
 - In 5 minutes of a 4K HDR title with DTS-HD passthrough over Wi-Fi, SurfaceFlinger showed 12 stutter
   events: 10 app-side skips of 1–7 frames and 2 late presents.
   - 11 of the 12 fell in windows of heavy page-cache refaulting, and the worst coincided with the only
@@ -403,6 +408,9 @@ hdr-analyze.
 - **Decided 2026-11-17 (owner):** Q5.8 comes first, and the Q5.2 baseline runs on the build that has its
   fix. Q5.3 to Q5.5 wait for that baseline (`Needs: Q5.2`) and are re-read against the current
   `BufferMemoryKeeper` before they are built: it already has margin checks, capped growth and a 60 s hold.
+- **Decided 2026-12-21 (owner):** Q5.2 closes on one 30-minute run instead of three, and Q5.7 runs once
+  against it. No in-app session logging. The fixed title, its segment and the build are noted in the local
+  session folder `~/shield-snapshots/20261219-1756-q5-2-baseline/q5-2-title.txt`.
 - [Q5.1][desk][device] Commit `scripts/shield_frame_gaps.py` with a `.gitignore` exception, as in M2.1.
   - It takes `--serial`, wraps every adb call in a timeout and is read-only.
   - It resolves the PID and the SurfaceView layer from the package, and drops SurfaceFlinger frames from
@@ -410,17 +418,25 @@ hdr-analyze.
   - It reports coverage gaps.
   - It reports app-side skips against late presents, next to vmstat, GC and SIGKILL exits. A kill is named
     lmkd only when an lmkd line confirms it.
-  - Gate: a dry run on the Shield shows both event classes with no coverage gap. Landed: PR #89; gate pending.
+  - Gate: a dry run on the Shield shows both event classes with no coverage gap. The Q5.2 run of 2026-12-21
+    showed app-side skips only, so it does not close this gate. Landed: PR #89; gate pending.
 - [Q5.2][device][new-build] Baseline on a build (`scripts/shield_build_install.sh`) of unchanged HEAD with the same build type, package and
   settings that Q5.7 will use.
   - Take it once the device state has settled (at least 1 day of uptime).
-  - Use one fixed 4K HDR, DTS-HD, Wi-Fi title from the same start position, and three 30-minute runs.
+  - Use one fixed 4K HDR, DTS-HD, Wi-Fi title from the same start position, and one 30-minute run (owner,
+    2026-12-21; three runs before).
   - Keep the title, segment, settings and device state frozen until Q5.7.
   - Not a Dolby Vision remux until Q5.8 is fixed: that title filled the Java heap within 2 minutes.
   - Gate: skips, direct-reclaim windows and SIGKILL exits per run in the log, from
     `scripts/shield_frame_gaps.py`. The first run that shows both event classes with no coverage gap also
     closes the Q5.1 gate.
   - Needs: Q5.1 (code).
+  - Result 2026-12-21: release build of HEAD (cloud build, installed 2026-12-19), up 2.5 days, a 4K HDR10
+    HEVC remux with DTS-HD MA 5.1 passthrough over Wi-Fi, 30 minutes from about 1:02:30. 43159 frames,
+    1 app-side skip (1 frame, MemAvailable 988 MB, no reclaim around it), 0 late presents, 0 stalls,
+    0 coverage gaps, 0 direct-reclaim windows (`allocstall` and `pgscan_direct` 0), 0 SIGKILL exits.
+    MemAvailable 975–1035 MB, SwapFree about 57 MB. Capture
+    `~/shield-snapshots/20261219-1756-q5-2-baseline/frame-gaps/113701/`.
 - [Q5.3][desk] Proactive pressure.
   - Sample MemAvailable at a bounded cadence of its own (for example every 2 s while playing), not only in
     the 10 s `BUFFER:` block.
@@ -453,9 +469,10 @@ hdr-analyze.
   - First suspects: the per-access-unit copy in `IecPassthroughAudioSink.kt:1059` and the 8-frame burst
     pool (`:1177`).
   - Gate: allocation sites named in the log.
-- [Q5.7][device][new-build] The Q5.2 runs on a build of HEAD plus Q5.3–Q5.5, with everything else the same.
-  - Gate: skips and direct-reclaim windows below the Q5.2 baseline in all three runs, no rebuffers, and
-    buffer ahead never under 8 s.
+- [Q5.7][device][new-build] The Q5.2 run on a build of HEAD plus Q5.3–Q5.5, with everything else the same.
+  - Gate: skips and direct-reclaim windows below the Q5.2 baseline in one 30-minute run, no rebuffers, and
+    buffer ahead never under 8 s. The baseline has 1 skip and 0 reclaim windows, so this gate leaves almost
+    no room: see "Waiting for the owner".
   - Needs: Q5.2, Q5.3, Q5.4, Q5.5.
 
 ### Q6: Transcode AAC to DTS
