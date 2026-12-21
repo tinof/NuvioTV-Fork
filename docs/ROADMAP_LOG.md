@@ -10,6 +10,25 @@ from the second. Line numbers are as of commit 8db45982c.
 From 2026-10-16, roadmap steps carry stable IDs (`<item>.<n>`, for example `R2.1`), and entries from then
 on name the step ID and the PR.
 
+## 2026-12-21: Q6.7 Denied-codec AC-3 asks the full sink check (PR #138)
+
+- [Q6.7][desk] The denied-codec AC-3 decision asks `getSinkFormatSupport`, as the DTS one does, so speed,
+  the passthrough policy and the PCM latch apply to it (today `sinkSupportsFormat` bypasses them, DESIGN
+  §3). Gate: unit test with a sink whose policy denies AC-3.
+  - **Resolution:** `FfmpegAudioRenderer.shouldTranscodeToAc3` asks both sink questions through the new
+    helper `Ac3TranscodeDecision`: `getSinkFormatSupport` must say `SINK_FORMAT_SUPPORTED_DIRECTLY`, and
+    `sinkSupportsFormat` must say yes.
+  - **Decided 2026-12-21 (agent, recommended; owner may override):** keep `sinkSupportsFormat` beside
+    `getSinkFormatSupport`; not taken: `getSinkFormatSupport` alone. The app's sink claims AC-3 for denied
+    formats (`forceAc3Support`), but `supportsFormatInternal` re-checks the AC-3 output with
+    `sinkSupportsFormat`, so the new question alone could pick the transcode and then decline the track.
+  - **Evidence:** `Ac3TranscodeDecisionTest` (9 tests) in the FFmpeg module, and `FfmpegForkRoutingTest`
+    (8 tests) with the local module linked. Its `deniedCodecStaysOffAc3WhenTheSinkPolicyDeniesIt` fails on
+    the old single-question code, and `deniedCodecStaysOffAc3WhenOnlyTheSinkClaimsIt` fails with
+    `getSinkFormatSupport` alone. Both skip in CI, which links the prebuilt AAR.
+  - **Open:** `app/libs/lib-decoder-ffmpeg-release.aar` is not rebuilt, so builds on it keep the old check.
+    Not checked on the Shield.
+
 ## 2026-12-21: Q1.6 Detect E-AC3 JOC (Atmos) and show it on the HUD (PR #137)
 
 - [Q1.6][desk] Optional: detect E-AC3 JOC (Atmos) from the first syncframe and show it on the HUD (A6). Gate:
