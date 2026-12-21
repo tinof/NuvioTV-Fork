@@ -354,8 +354,8 @@ hdr-analyze.
   - **Decided 2026-12-21 (agent, recommended; owner may override):** close Q1.6 on upstream's detection and
     keep its HUD label "E-AC3 JOC"; not taken: a fork rewording to "Atmos" in upstream's `PlayerViewModel`.
     Q1.7 checks on the Shield that the HUD shows it.
-- [Q1.7][device][new-build] The HUD shows Atmos on an E-AC3 JOC stream. Gate: screenshot in the log. Needs:
-  Q1.6.
+- [Q1.7][device][new-build] The HUD shows Atmos on an E-AC3 JOC stream: its audio row reads "E-AC3 JOC"
+  (Q1.6). Gate: a screenshot of that label in the log. Needs: Q1.6.
 
 ### Q2: AFR plan and settle correctness
 
