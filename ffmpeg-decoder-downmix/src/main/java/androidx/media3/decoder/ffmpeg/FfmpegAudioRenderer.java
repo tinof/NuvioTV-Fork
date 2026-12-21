@@ -481,16 +481,21 @@ public final class FfmpegAudioRenderer extends DecoderAudioRenderer<FfmpegAudioD
         () -> getSinkFormatSupport(dtsOutputFormat()) == AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY);
   }
 
-  // getSinkFormatSupport, as for DTS: sinkSupportsFormat skips the app sink's speed, Bluetooth,
-  // passthrough-policy and PCM-latch checks.
+  // Both sink questions. getSinkFormatSupport, as for DTS: sinkSupportsFormat skips the app sink's
+  // speed, Bluetooth, passthrough-policy and PCM-latch checks. sinkSupportsFormat too: the app sink
+  // claims AC-3 for denied formats whatever the platform says, and supportsFormatInternal re-checks
+  // the AC-3 output with sinkSupportsFormat, so without it the renderer would drop the track.
   private boolean shouldTranscodeToAc3(Format format, String mimeType) {
     return Ac3TranscodeDecision.shouldTranscode(
         mimeType,
         format.channelCount,
         forceOpticalPassthrough,
         deniedTranscodeMimes.contains(mimeType),
-        () -> getSinkFormatSupport(ac3OutputFormat(format))
-            == AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY);
+        () -> {
+          Format ac3 = ac3OutputFormat(format);
+          return sinkSupportsFormat(ac3)
+              && getSinkFormatSupport(ac3) == AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY;
+        });
   }
 
   // Must stay in step with ac3TargetSampleRate in ffmpeg_jni.cc.
