@@ -10,6 +10,27 @@ from the second. Line numbers are as of commit 8db45982c.
 From 2026-10-16, roadmap steps carry stable IDs (`<item>.<n>`, for example `R2.1`), and entries from then
 on name the step ID and the PR.
 
+## 2026-12-21: Q1.6 Detect E-AC3 JOC (Atmos) and show it on the HUD (PR #137)
+
+- [Q1.6][desk] Optional: detect E-AC3 JOC (Atmos) from the first syncframe and show it on the HUD (A6). Gate:
+  unit test on a JOC syncframe.
+  - **Covered by upstream** since the sync of 2026-11-10 (upstream commit fbd97b2d1). The Matroska
+    extractor reads the first E-AC3 sample (`MatroskaExtractor.refineEac3Track`), and `Eac3Surround.refineFormat`
+    turns the track into `audio/eac3-joc` when the base frame or its matching dependent frame carries JOC.
+    The HUD's audio row then reads "E-AC3 JOC" (`PlayerViewModel.audioCodecLabel`, `PlayerViewModel.kt:1027`).
+  - **Evidence:** `Eac3SurroundTest`, 6 tests, 0 failures on the branch of PR #137, among them
+    `recognizesJocInMatroskaSamplesWithoutAnExtensionFrame` (two E-AC3 JOC syncframes) and
+    `keepsOrdinaryDdpAndRejectsMissingOrMalformedAudioHeaders`.
+  - **Decided 2026-12-21 (agent, recommended; owner may override):** close Q1.6 on upstream's detection and
+    keep its HUD label "E-AC3 JOC"; not taken: a fork rewording to "Atmos" in upstream's `PlayerViewModel`.
+    Q1.7 checks on the Shield that the HUD shows it.
+
+- **Evidence:** `Eac3SurroundTest` (6 tests) and `AudioSourceLabelTest` (2 tests), 0 failures, run locally on the
+  branch; the `Checks` workflow green on PR #137.
+- **Review:** CodeRabbit found that Q1.7 still asked for the word "Atmos"; Q1.7's gate now names the
+  "E-AC3 JOC" label.
+- **Resolution:** closed as covered by upstream; no fork code. Q1.7 checks the label on the Shield.
+
 ## 2026-12-21: Q1.4 Passthrough buffer scale 1 against 2 over seeks (PR #136)
 
 - [Q1.4][device] `hbr_buffer_scale` 1 against 2 over 10 seeks: time from `SEEK_READY` to the first advance of
