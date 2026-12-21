@@ -97,6 +97,7 @@ Newest first. One line per step. The full text is in [`docs/ROADMAP_LOG.md`](doc
 
 | Date | Step | Items | Where |
 |------|------|-------|-------|
+| 2026-12-21 | Q1.6 closed: upstream already detects E-AC3 Atmos (JOC) from the first MKV frame and the HUD names it "E-AC3 JOC", with unit tests on JOC frames; no fork code. | Q1 | [log](docs/ROADMAP_LOG.md), PR #137 |
 | 2026-12-21 | Q1.4 closed: on the platform passthrough route a DTS-HD MA title seeks as fast with the plain as with the doubled track buffer (135 against 127 ms) and plays cleanly with neither; the ×2 cap stays (owner). | Q1 | [log](docs/ROADMAP_LOG.md), PR #136 |
 | 2026-12-21 | Q5.2 closed: a 30-minute baseline of a 4K HDR10 DTS-HD title over Wi-Fi on a release build showed 1 one-frame skip, no late presents, no direct reclaim and no kills; one run instead of three (owner). | Q5 | [log](docs/ROADMAP_LOG.md), PR #135 |
 | 2026-12-19 | Q2.7 closed: the settle hold before a start is applied; it runs while the stream opens, so it delays only a first frame that arrives before it ends, which none of three Shield starts had. | Q2 | [log](docs/ROADMAP_LOG.md), PR #133 |
@@ -336,24 +337,12 @@ hdr-analyze.
 
 ### Q1: audio passthrough correctness
 
-- **Status:** Partial. Q1.1 to Q1.4 are done: the IEC61937 packer is the TrueHD/DTS-HD default, the log
-  lines name their cause, and the doubled buffer cap of the platform route stays (PRs #42, #81, #136, see
-  the log). Q1.5–Q1.7 are open. Findings A6, D2, D3.
+- **Status:** Partial. Q1.1 to Q1.4 and Q1.6 are done: the packer is the TrueHD/DTS-HD default, the
+  log lines name their cause, the ×2 buffer cap stays, and upstream detects E-AC3 Atmos (PRs #42, #81, #136,
+  #137, see the log). Q1.5 and Q1.7 are open. Findings A6, D2, D3.
 - [Q1.5][device][owner] TrueHD stress: 20 seeks and 10 pause/resume cycles, then switch the AVR input away and
   back (D2, D3). Gate: no mute, no crash, sound returns without a restart; otherwise a re-prepare step is
   added here.
-- [Q1.6][desk] Optional: detect E-AC3 JOC (Atmos) from the first syncframe and show it on the HUD (A6). Gate:
-  unit test on a JOC syncframe.
-  - **Covered by upstream** since the sync of 2026-11-10 (upstream commit fbd97b2d1). The Matroska
-    extractor reads the first E-AC3 sample (`MatroskaExtractor.refineEac3Track`), and `Eac3Surround.refineFormat`
-    turns the track into `audio/eac3-joc` when the base frame or its matching dependent frame carries JOC.
-    The HUD's audio row then reads "E-AC3 JOC" (`PlayerViewModel.audioCodecLabel`, `PlayerViewModel.kt:1027`).
-  - **Evidence:** `Eac3SurroundTest`, 6 tests, 0 failures on this branch, among them
-    `recognizesJocInMatroskaSamplesWithoutAnExtensionFrame` (two E-AC3 JOC syncframes) and
-    `keepsOrdinaryDdpAndRejectsMissingOrMalformedAudioHeaders`.
-  - **Decided 2026-12-21 (agent, recommended; owner may override):** close Q1.6 on upstream's detection and
-    keep its HUD label "E-AC3 JOC"; not taken: a fork rewording to "Atmos" in upstream's `PlayerViewModel`.
-    Q1.7 checks on the Shield that the HUD shows it.
 - [Q1.7][device][new-build] The HUD shows Atmos on an E-AC3 JOC stream: its audio row reads "E-AC3 JOC"
   (Q1.6). Gate: a screenshot of that label in the log. Needs: Q1.6.
 
