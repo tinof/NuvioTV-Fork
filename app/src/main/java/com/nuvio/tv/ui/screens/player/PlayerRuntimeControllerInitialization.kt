@@ -5376,7 +5376,9 @@ internal val cappedPassthroughBufferSizeProvider =
         maxOf(minBuffer, minOf(size, capBytes))
     }
 
-// Read at each track open, so `adb shell setprop debug.nuvio.hbr_buffer_scale <n>` applies to the next one.
+// Read when the sink is configured (a title starts or the audio format changes), not at each track open:
+// a seek reopens the track with the size it already had. So `adb shell setprop debug.nuvio.hbr_buffer_scale <n>`
+// applies from the next start. Only the platform passthrough route asks; the IEC packer sizes its own track.
 // Unset, Nvidia doubles the TrueHD / DTS-HD caps (PassthroughBufferCaps.hbrScale).
 internal fun passthroughBufferCapBytes(encoding: Int): Int =
     com.nuvio.tv.core.player.PassthroughBufferCaps.capBytes(
