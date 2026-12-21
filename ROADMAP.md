@@ -97,6 +97,7 @@ Newest first. One line per step. The full text is in [`docs/ROADMAP_LOG.md`](doc
 
 | Date | Step | Items | Where |
 |------|------|-------|-------|
+| 2026-12-21 | Q6.7 closed: a surround track the output denies goes to Dolby Digital only when the app's sink also passes its speed, Bluetooth, passthrough-policy and PCM-latch checks; otherwise it decodes to PCM. Builds on the prebuilt FFmpeg AAR keep the old check. | Q6 | [log](docs/ROADMAP_LOG.md), PR #138 |
 | 2026-12-21 | Q1.6 closed: upstream already detects E-AC3 Atmos (JOC) from the first MKV frame and the HUD names it "E-AC3 JOC", with unit tests on JOC frames; no fork code. | Q1 | [log](docs/ROADMAP_LOG.md), PR #137 |
 | 2026-12-21 | Q1.4 closed: on the platform passthrough route a DTS-HD MA title seeks as fast with the plain as with the doubled track buffer (135 against 127 ms) and plays cleanly with neither; the ×2 cap stays (owner). | Q1 | [log](docs/ROADMAP_LOG.md), PR #136 |
 | 2026-12-21 | Q5.2 closed: a 30-minute baseline of a 4K HDR10 DTS-HD title over Wi-Fi on a release build showed 1 one-frame skip, no late presents, no direct reclaim and no kills; one run instead of three (owner). | Q5 | [log](docs/ROADMAP_LOG.md), PR #135 |
@@ -492,9 +493,6 @@ hdr-analyze.
   Gate: AC-3 output, sync and HUD as before. Needs: Q6.1.
 - [Q6.5][device][new-build] CPU of the decoder thread for 44.1 kHz AAC with the tuned resampler
   (`top -H`). Gate: number in the log. Needs: Q6.1.
-- [Q6.7][desk] The denied-codec AC-3 decision asks `getSinkFormatSupport`, as the DTS one does, so speed,
-  the passthrough policy and the PCM latch apply to it (today `sinkSupportsFormat` bypasses them, DESIGN
-  §3). Gate: unit test with a sink whose policy denies AC-3.
 - [Q6.8][desk] Extend the FFmpeg-first decoder re-creation (`PlayerRuntimeControllerDtsTranscode.kt`) to
   Force AC-3 and denied-codec AC-3. Gate: unit test of the decision helper.
 - [Q6.9][desk] `ffmpeg_jni.cc` compiles without warnings at `-Wall -Wextra`. Gate: build log.
