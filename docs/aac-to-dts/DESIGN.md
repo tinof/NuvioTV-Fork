@@ -91,8 +91,9 @@ All of these are from `libavcodec/dcaenc.c` and `dcaenc.h`:
 - **Two sink questions.** `DecoderAudioRenderer.sinkSupportsFormat` calls `AudioSink.supportsFormat`.
   `PlaybackSpeedAwareAudioSink` overrides only `getFormatSupport`, which applies Bluetooth, speed, the
   session PCM latch and the passthrough policy. The DTS decision therefore uses `getSinkFormatSupport`.
-  **The existing denied-codec AC-3 path still uses `sinkSupportsFormat`, so it bypasses those checks.**
-  This was not changed; it is an open item.
+  Since Q6.7 the denied-codec AC-3 decision asks `getSinkFormatSupport` too (`Ac3TranscodeDecision`).
+  The re-check of the AC-3 output in `supportsFormatInternal` and Force AC-3 still use
+  `sinkSupportsFormat`.
 - **Errors.** When `onPlayerError` runs for an AudioTrack init failure, the player has already disabled the
   renderers and `player.audioFormat` is null.
 - **Threads.** A `DefaultAudioSink` built with a Context pins its playback looper. Calling
@@ -331,7 +332,6 @@ adb shell dumpsys media.audio_flinger | rg -A12 "type 1 \(DIRECT\)"
 
 - **Issue reports:** add `transcodeAacToDts` to the structured DTO? Owner decision, since the report
   server's schema is unknown.
-- **Denied-codec AC-3:** move it to `getSinkFormatSupport` like DTS (§3)? It predates this branch.
 - **AC-3 re-creation:** extend the PREFER/FFmpeg-first decoder re-creation to Force AC-3?
 - **Mono:** the HT-A9 behaviour with mono DTS (a stereo AudioTrack carrying a 1-channel bitstream) is
   untested.
