@@ -87,7 +87,7 @@ Steps that need a decision or a reading from the owner. Other steps of the same 
 - **Buffer changes after a clean baseline (Q5.3, Q5.4, Q5.5, Q5.7).** The Q5.2 run of 2026-12-21 showed 1 one-frame skip and no
   direct reclaim in 30 minutes, against 12 stutter events in 5 minutes in October. Options: keep Q5.3–Q5.5 as
   written; re-read them first and close them when nothing still fails; close them now. Recommended: re-read
-  first, because the October stutter no longer shows and Q5.7 has almost nothing to beat.
+  first, because the October stutter no longer shows and Q5.7 now only checks that nothing got worse.
 - **CM v4.0 readings (DV8.2).** The owner's A/B on the C9 decides whether the upgrade and each of its
   level switches stay on by default.
 
@@ -470,9 +470,9 @@ hdr-analyze.
     pool (`:1177`).
   - Gate: allocation sites named in the log.
 - [Q5.7][device][new-build] The Q5.2 run on a build of HEAD plus Q5.3–Q5.5, with everything else the same.
-  - Gate: skips and direct-reclaim windows below the Q5.2 baseline in one 30-minute run, no rebuffers, and
-    buffer ahead never under 8 s. The baseline has 1 skip and 0 reclaim windows, so this gate leaves almost
-    no room: see "Waiting for the owner".
+  - Gate: in one 30-minute run, no more skips and direct-reclaim windows than the Q5.2 baseline (1 skip,
+    0 windows), no rebuffers, and buffer ahead never under 8 s (owner, 2026-12-21: no worse than the
+    baseline, since a baseline of 0 windows cannot be beaten).
   - Needs: Q5.2, Q5.3, Q5.4, Q5.5.
 
 ### Q6: Transcode AAC to DTS
