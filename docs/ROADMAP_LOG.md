@@ -10,6 +10,22 @@ from the second. Line numbers are as of commit 8db45982c.
 From 2026-10-16, roadmap steps carry stable IDs (`<item>.<n>`, for example `R2.1`), and entries from then
 on name the step ID and the PR.
 
+## 2026-12-22: M2.2 The build check ignores docs-only commits (PR #140)
+
+- [M2.2][desk] The `new-build` probe in `.claude/workflow.md` accepts an installed build when only Markdown and
+  `docs/` changed since its commit. Today every roadmap edit marks the build as outdated and blocks the
+  `new-build` steps. Gate: run against a build log fixture, the probe passes with only docs commits after the build
+  and fails with one code commit after it.
+  - **Resolution:** the probe hands the installed APK's hash to `scripts/shield_build_current.sh`, which compares the
+    tree of the logged commit with HEAD, so a build made before a rebase merge still counts. Markdown in an asset
+    folder of the app (`assets/`, `native/usenet/licenses/`) is in the APK and counts as code, and so does a source
+    file moved into `docs/`.
+  - **Evidence:** `scripts/tests/test_shield_build_current.py` (12 tests) runs the script and the probe line of the
+    contract against a build log fixture; the gate's two cases are
+    `test_the_contract_probe_asks_about_the_installed_apk`. On the Shield the probe says "new build needed": the
+    installed build predates Q6.7. A pass on the Shield was not seen yet.
+  - The review added the Usenet notice (Codex) and paths that git always quotes (CodeRabbit).
+
 ## 2026-12-22: Q5.3, Q5.4, Q5.5 and Q5.7 dropped (owner)
 
 - [Q5.3][desk] Proactive pressure.
