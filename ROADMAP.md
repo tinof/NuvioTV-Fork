@@ -750,11 +750,10 @@ which waits for hdr-analyze.
   `docs/ROADMAP_LOG.md` (each step already has its full text there), drop the row rule from "How to update", and
   correct the two "open Q5.4" notes in `docs/shield-todo.md`. Gate: `roadmap-ready.sh` prints the same rows and
   `ready` hash before and after, and no step text is lost.
-- [D1.7][desk] Two upstream tests failed at random in CI on PR #140, each once on the same code, and the change did
-  not touch them. `PlexProviderTest` "playbackThatNeverStartedDoesNotBlockMarkWatched" also failed on PRs #50 and
-  #132. `PausedOutputCheckTest` "the audio timestamp is read away from the calling thread" compares a thread name
-  that may still carry the coroutine suffix. Find what makes each one timing-dependent and fix the test or its setup.
-  Gate: both causes named in the log and both tests green in repeated runs.
+- [D1.7][desk] `PlexProviderTest` "playbackThatNeverStartedDoesNotBlockMarkWatched" failed at random in CI on PRs #50,
+  #132 and #140, and none of them touched it. Find what makes it timing-dependent and fix the test or its setup. Gate:
+  the cause named in the log and the test green in repeated runs. (`PausedOutputCheckTest`, once part of this step, is
+  fixed in PR #143: it compared a thread's name before the coroutine's suffix was off.)
 - Closed by the sync of 2026-10-26: D1.2, the settings label for libass. Upstream's atlas pipeline (4f2fd58e2)
   always renders the same way and the settings no longer offer a render type, so there is no label to fix.
 - Closed: the Shield thermal threshold is not readable without root on SE 9.2.4; it stays unset.
