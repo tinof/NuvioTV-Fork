@@ -5,6 +5,8 @@ import com.nuvio.tv.core.player.DoviRpuBuilder.Code
 import com.nuvio.tv.core.player.DoviRpuBuilder.Handle
 import com.nuvio.tv.core.player.DoviRpuBuilder.HlgComposer
 import com.nuvio.tv.core.player.DoviRpuBuilder.L1
+import com.nuvio.tv.core.player.DoviRpuBuilder.LiveManifestHandle
+import com.nuvio.tv.core.player.DoviRpuBuilder.LiveProgress
 import com.nuvio.tv.core.player.DoviRpuBuilder.ManifestHandle
 import com.nuvio.tv.core.player.DoviRpuBuilder.MatcherHandle
 import com.nuvio.tv.core.player.DoviRpuBuilder.Outcome
@@ -99,6 +101,7 @@ internal object Hdr10ManifestFixture {
  *   other of a later one. The fixture's manifest has no look (DV4.14), so [renderManifestShot] gives the
  *   same, once the shot index is the one the fixture's verdicts give that L1.
  * - [reset] (a seek) only lifts the decode-order check; these tests do not seek.
+ * - [openLive] and [append] (DV4.20) fail as without the library: the fixture is a finished manifest.
  * - [upgradeCmV40] and [upgradeCmV40Look] (DV8.5) fail as without the library: the clip is HDR10 and
  *   delivers no RPU to upgrade.
  */
@@ -131,6 +134,16 @@ internal class TraceManifestNative(private val rejectAt: Int = -1) : PlaybackMan
         calls += "parse"
         if (!json.contentEquals(fixture.manifestJson)) return Outcome.Failed(Code.MANIFEST)
         return Outcome.Ok(ManifestHandle(handle()))
+    }
+
+    override fun openLive(header: ByteArray): Outcome<LiveManifestHandle> {
+        calls += "openLive"
+        return Outcome.Failed(Code.UNAVAILABLE)
+    }
+
+    override fun append(live: LiveManifestHandle, chunk: ByteArray): Outcome<LiveProgress> {
+        calls += "append"
+        return Outcome.Failed(Code.UNAVAILABLE)
     }
 
     override fun checkSource(
@@ -251,6 +264,9 @@ internal class TraceManifestNative(private val rejectAt: Int = -1) : PlaybackMan
         check(verdict.kind == "inject") { "the fixture's verdict for pts $pts is ${verdict.kind}" }
         return Outcome.Ok(AuVerdict.Inject(verdict.l1, verdict.refresh, verdict.shot, QualityClass.FULL))
     }
+
+    // As in the library, a skip is a reset.
+    override fun skipPending(matcher: MatcherHandle) = reset(matcher)
 
     override fun reset(matcher: MatcherHandle): Code {
         calls += "reset"

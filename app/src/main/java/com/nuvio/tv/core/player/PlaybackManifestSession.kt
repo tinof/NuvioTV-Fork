@@ -5,6 +5,8 @@ import com.nuvio.tv.core.player.DoviRpuBuilder.Code
 import com.nuvio.tv.core.player.DoviRpuBuilder.Handle
 import com.nuvio.tv.core.player.DoviRpuBuilder.HlgComposer
 import com.nuvio.tv.core.player.DoviRpuBuilder.L1
+import com.nuvio.tv.core.player.DoviRpuBuilder.LiveManifestHandle
+import com.nuvio.tv.core.player.DoviRpuBuilder.LiveProgress
 import com.nuvio.tv.core.player.DoviRpuBuilder.ManifestHandle
 import com.nuvio.tv.core.player.DoviRpuBuilder.MatcherHandle
 import com.nuvio.tv.core.player.DoviRpuBuilder.Outcome
@@ -13,10 +15,13 @@ import com.nuvio.tv.core.player.DoviRpuBuilder.UpgradedRpu
 
 /**
  * The playback manifest calls of [DoviRpuBuilder] (ROADMAP DV4.6), behind an interface so that JVM
- * tests can stand in for `libnuvio_rpu.so`.
+ * tests can stand in for `libnuvio_rpu.so`. A live manifest (DV4.20) goes to them as its
+ * [LiveManifestHandle.manifest] and [LiveManifestHandle.matcher].
  */
 internal interface PlaybackManifestNative {
     fun parse(json: ByteArray): Outcome<ManifestHandle>
+    fun openLive(header: ByteArray): Outcome<LiveManifestHandle>
+    fun append(live: LiveManifestHandle, chunk: ByteArray): Outcome<LiveProgress>
     fun checkSource(
         manifest: ManifestHandle,
         sizeBytes: Long,
@@ -50,6 +55,7 @@ internal interface PlaybackManifestNative {
     ): Outcome<UpgradedRpu?>
     fun createMatcher(manifest: ManifestHandle): Outcome<MatcherHandle>
     fun next(matcher: MatcherHandle, pts: Long, data: ByteArray, offset: Int, length: Int, laced: Boolean): Outcome<AuVerdict>
+    fun skipPending(matcher: MatcherHandle): Code
     fun reset(matcher: MatcherHandle): Code
     fun release(manifest: ManifestHandle): Code
     fun release(matcher: MatcherHandle): Code
@@ -57,6 +63,10 @@ internal interface PlaybackManifestNative {
 
     object Library : PlaybackManifestNative {
         override fun parse(json: ByteArray) = DoviRpuBuilder.parseManifest(json)
+
+        override fun openLive(header: ByteArray) = DoviRpuBuilder.openLiveManifest(header)
+
+        override fun append(live: LiveManifestHandle, chunk: ByteArray) = DoviRpuBuilder.appendLiveChunk(live, chunk)
 
         override fun checkSource(
             manifest: ManifestHandle,
@@ -107,6 +117,8 @@ internal interface PlaybackManifestNative {
         override fun next(matcher: MatcherHandle, pts: Long, data: ByteArray, offset: Int, length: Int, laced: Boolean) =
             DoviRpuBuilder.matchAu(matcher, pts, data, offset, length, laced)
 
+        override fun skipPending(matcher: MatcherHandle) = DoviRpuBuilder.skipPending(matcher)
+
         override fun reset(matcher: MatcherHandle) = DoviRpuBuilder.resetMatcher(matcher)
 
         override fun release(manifest: ManifestHandle) = DoviRpuBuilder.releaseManifest(manifest)
@@ -132,13 +144,21 @@ internal interface PlaybackManifestNative {
  *   same [applyLook]; without it the plain CM v4.0 upgrade. [DvCmV40Look] opens one per such track (DV8.6).
  * - After [close] every call fails with [Code.UNKNOWN_HANDLE] and touches no native state.
  * - Every method is synchronized: the extractor's loading thread calls [next] and [reset], the
- *   player's thread may call [close].
+ *   player's thread may call [close], and a third may [append].
+ *
+ * [openLive] gives the same session for a manifest that is still being made (DV4.20): it starts with the
+ * header, whose checks and look are those of the finished manifest, and gets its shots through [append].
+ * [next] then answers [AuVerdict.Pending] for an AU no chunk covers yet, which is no failure: the caller asks
+ * again for the same AU after a chunk, or calls [skipPending] and uses its own RPU. A shot renders once its
+ * chunk is here, also with a [builder] made before it.
  */
 internal class PlaybackManifestSession private constructor(
     private val native: PlaybackManifestNative,
     manifest: ManifestHandle,
     matcher: MatcherHandle,
-    /** First 12 lower-case hex characters of the SHA-256 of the manifest JSON bytes as fetched. */
+    /** The live manifest that [manifest] and [matcher] both name, or null for a finished one. */
+    live: LiveManifestHandle?,
+    /** First 12 lower-case hex characters of the SHA-256 of the manifest JSON (live: the header) as fetched. */
     val digest: String,
     /** Whether this session selects the manifest's look ([DvManifestLook.SWITCH]). */
     val applyLook: Boolean,
@@ -155,12 +175,35 @@ internal class PlaybackManifestSession private constructor(
 
     private var manifest: ManifestHandle? = manifest
     private var matcher: MatcherHandle? = matcher
+    private var live: LiveManifestHandle? = live
+    private var progress: LiveProgress? = live?.let { NO_CHUNK }
     private var builder: Handle? = null
     private var failure: Code? = null
     private var cachedLookName: Outcome<String?>? = null
 
+    /**
+     * Whether no chunk follows: the last one of a live manifest is here. A finished manifest is always complete.
+     * A complete session never answers [AuVerdict.Pending]. Keeps its value after [close].
+     */
+    val isComplete: Boolean
+        @Synchronized get() = progress?.complete ?: true
+
+    /**
+     * The presentation index below which every picture has its shot, 0 before the first chunk; null for a finished
+     * manifest, which has no edge. Keeps its value after [close].
+     */
+    val coveredTo: Long?
+        @Synchronized get() = progress?.coveredTo
+
     companion object {
         private const val DIGEST_HEX_LENGTH = 12
+
+        /** A live manifest that has only its header. */
+        private val NO_CHUNK = LiveProgress(coveredTo = 0, nextChunk = 0, complete = false)
+
+        /** What [append] answers for a chunk that changed nothing. */
+        private val CHUNK_REFUSALS =
+            setOf(Code.BAD_ARGUMENT, Code.MANIFEST, Code.LIVE_CHUNK_HELD, Code.LIVE_CHUNK_GAP)
 
         /** First 12 lower-case hex characters of the SHA-256 of the manifest JSON bytes as fetched. */
         fun digestOf(json: ByteArray): String =
@@ -186,8 +229,46 @@ internal class PlaybackManifestSession private constructor(
                     return created
                 }
             }
-            return Outcome.Ok(PlaybackManifestSession(native, manifest, matcher, digestOf(json), applyLook))
+            return Outcome.Ok(PlaybackManifestSession(native, manifest, matcher, null, digestOf(json), applyLook))
         }
+
+        /**
+         * Opens a live manifest (DV4.20) from its [header]'s JSON, without a chunk; the chunks go to [append].
+         * [Code.MANIFEST] for a header the parser refuses, a finished manifest included. [applyLook] as in [open].
+         */
+        fun openLive(
+            header: ByteArray,
+            native: PlaybackManifestNative = PlaybackManifestNative.Library,
+            applyLook: Boolean = true,
+        ): Outcome<PlaybackManifestSession> {
+            val live = when (val opened = native.openLive(header)) {
+                is Outcome.Ok -> opened.value
+                is Outcome.Failed -> return opened
+            }
+            return Outcome.Ok(
+                PlaybackManifestSession(native, live.manifest, live.matcher, live, digestOf(header), applyLook)
+            )
+        }
+    }
+
+    /**
+     * Adds the live manifest's next [chunk] (its JSON as fetched), at any point of the playback, and says how far
+     * the manifest reaches now. A refused chunk changes nothing and is not sticky: [Code.LIVE_CHUNK_HELD] for one
+     * that is here already, [Code.LIVE_CHUNK_GAP] for one after a missing one, [Code.MANIFEST] for one that does
+     * not parse or belongs to another file, [Code.BAD_ARGUMENT] for one that is too long. Any other failure may
+     * come after the library took the chunk, so it is sticky, as in [next]. A finished manifest takes no chunk:
+     * [Code.UNKNOWN_HANDLE].
+     */
+    @Synchronized
+    fun append(chunk: ByteArray): Outcome<LiveProgress> {
+        val live = live ?: return Outcome.Failed(Code.UNKNOWN_HANDLE)
+        failure?.let { return Outcome.Failed(it) }
+        val appended = native.append(live, chunk)
+        when (appended) {
+            is Outcome.Ok -> progress = appended.value
+            is Outcome.Failed -> if (appended.code !in CHUNK_REFUSALS) failure = appended.code
+        }
+        return appended
     }
 
     /** See [DoviRpuBuilder.checkManifestSource]. */
@@ -283,7 +364,11 @@ internal class PlaybackManifestSession private constructor(
         }
     }
 
-    /** See [DoviRpuBuilder.matchAu]; a refused argument ([Code.BAD_ARGUMENT]) is not sticky. */
+    /**
+     * See [DoviRpuBuilder.matchAu]; a refused argument ([Code.BAD_ARGUMENT]) is not sticky. A live manifest
+     * can answer [AuVerdict.Pending]; the caller must then ask for the same AU again, or call [skipPending] before
+     * the next one, which the matcher would otherwise reject as out of order once its chunk is here.
+     */
     @Synchronized
     fun next(pts: Long, data: ByteArray, offset: Int, length: Int, laced: Boolean): Outcome<AuVerdict> {
         val matcher = matcher ?: return Outcome.Failed(Code.UNKNOWN_HANDLE)
@@ -291,6 +376,17 @@ internal class PlaybackManifestSession private constructor(
         val verdict = native.next(matcher, pts, data, offset, length, laced)
         if (verdict is Outcome.Failed && verdict.code != Code.BAD_ARGUMENT) failure = verdict.code
         return verdict
+    }
+
+    /**
+     * After an [AuVerdict.Pending] AU, to go on with the AU after it: the matcher waits for the next keyframe in
+     * finished shots, as after a seek. A rejection, and a sticky failure, stay.
+     */
+    @Synchronized
+    fun skipPending(): Code {
+        val matcher = matcher ?: return Code.UNKNOWN_HANDLE
+        failure?.let { return it }
+        return native.skipPending(matcher)
     }
 
     /** After a seek or a flush. A rejection, and a sticky failure, stay. */
@@ -304,10 +400,12 @@ internal class PlaybackManifestSession private constructor(
     /** Releases the matcher, the builder and the manifest; a second call does nothing. */
     @Synchronized
     override fun close() {
-        matcher?.let { native.release(it) }
+        // A live manifest is its own matcher: one handle, released once, as the manifest.
+        if (live == null) matcher?.let { native.release(it) }
         builder?.let { native.release(it) }
         manifest?.let { native.release(it) }
         matcher = null
+        live = null
         builder = null
         manifest = null
         cachedLookName = null
