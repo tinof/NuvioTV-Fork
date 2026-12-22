@@ -58,7 +58,7 @@ takes 1 + the highest number ever used for that item in `ROADMAP.md`, `docs/ROAD
 
 `perf/shield-pass` is the default branch: the last synced upstream release plus the fork's commits,
 rebased at every sync (U1.5), with `main` as a mirror of upstream. This repo's CI builds no APK, so every `new-build` step needs a
-build of HEAD from `scripts/shield_build_install.sh` (on Modal by default, `--github` in the private build repo, `--local` on the Mac). The device report of 2026-10-14 and its numbers
+build of HEAD (docs changes aside) from `scripts/shield_build_install.sh` (on Modal by default, `--github` in the private build repo, `--local` on the Mac). The device report of 2026-10-14 and its numbers
 are in the log; they predate every sync since, so a claim needs a fresh M1 measurement.
 
 - **Sound.** TrueHD and DTS-HD MA take the IEC61937 packer (Q1.2), E-AC3 JOC shows as Atmos on the HT-A9
@@ -97,6 +97,7 @@ Newest first. One line per step. The full text is in [`docs/ROADMAP_LOG.md`](doc
 
 | Date | Step | Items | Where |
 |------|------|-------|-------|
+| 2026-12-22 | M2.2 closed: the installed build stays current when only Markdown and `docs/` changed since it was built; Markdown packed into the app still asks for a new build. | M2 | [log](docs/ROADMAP_LOG.md), PR #140 |
 | 2026-12-22 | Q5.3, Q5.4, Q5.5 and Q5.7 dropped by the owner: the 30-minute baseline shows almost no stutter, so the buffer changes have nothing left to fix. | Q5 | [log](docs/ROADMAP_LOG.md) |
 | 2026-12-22 | Q5.1 closed by the owner on the Q5.2 run: the frame-gap script measured 30 minutes with no coverage gap; late presents did not occur. | Q5 | [log](docs/ROADMAP_LOG.md) |
 | 2026-12-22 | S3.1 closed: upstream already reads the final memory snapshot off the main thread and times each phase of a Stop. | S3 | [log](docs/ROADMAP_LOG.md) |
@@ -558,12 +559,9 @@ which waits for hdr-analyze.
 
 ### M2: device-safety protocol
 
-- **Status:** Partial. The snapshot and restore scripts are done (M2.1, PR #21); open: M2.2. The Shield is in daily
-  use, and this item stays as the protocol every device session follows.
-- [M2.2][desk] The `new-build` probe in `.claude/workflow.md` accepts an installed build when only Markdown and
-  `docs/` changed since its commit. Today every roadmap edit marks the build as outdated and blocks the
-  `new-build` steps. Gate: run against a build log fixture, the probe passes with only docs commits after the build
-  and fails with one code commit after it.
+- **Status:** Done. The snapshot and restore scripts (M2.1) and the build check that ignores docs commits (M2.2) are in
+  the [log](docs/ROADMAP_LOG.md); no step is open. The Shield is in daily use, and this item stays as the protocol
+  every device session follows.
 - **Before a session**, save to a dated local folder: `settings list global`, `secure` and `system`;
   `getprop | grep debug.nuvio`; the display mode from `dumpsys display`; `pm list packages
   --show-versioncode`; the installed path and SHA-256 of `com.nuvio.tv.test.shield`.
