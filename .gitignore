@@ -46,6 +46,7 @@ scripts/*
 !scripts/shield_snapshot.sh
 !scripts/shield_restore.sh
 !scripts/shield_build_install.sh
+!scripts/shield_build_current.sh
 !scripts/shield_cloud_build.py
 !scripts/shield_cloud_setup.py
 !scripts/cloud-build/
