@@ -608,7 +608,7 @@ start time, an open-GOP start, a different cut or encode, and a mismatched compo
 - Version 1 refuses laced video, a missing or duplicate pts, and more than one video track.
 
 **Bridged in DV4.6.** `libnuvio_rpu.so` pinned hdr-analyze `eb727a0` (P15.2 is its PR #93; `cacc0af` since
-DV4.14, below) and exposes the
+DV4.14, below; `149f3e5` since DV4.20) and exposes the
 parser, the source, track and composer checks, the manifest's own RPU builder and `AuMatcher` over JNI,
 on the builders' handle table (code 8 for a refusal; the matcher's reject reasons 1 to 6 arrive in its
 verdict). `PlaybackManifestSession` owns one playback's handles. Fetching by `lookup_key` is DV4.1 (below).
