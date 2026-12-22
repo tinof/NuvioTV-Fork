@@ -16,6 +16,8 @@ use crate::ffi::{
     Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeCreateStatic84 as native_create_static_84,
     Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeHdr10PlusFrame as native_hdr10plus_frame,
     Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeHdr10PlusL1 as native_hdr10plus_l1,
+    Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeLiveManifestAppend as native_live_manifest_append,
+    Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeLiveManifestOpen as native_live_manifest_open,
     Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeManifestCheckComposer as native_manifest_check_composer,
     Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeManifestCheckProfile81 as native_manifest_check_profile_81,
     Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeManifestCheckSource as native_manifest_check_source,
@@ -26,6 +28,7 @@ use crate::ffi::{
     Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeMatcherCreate as native_matcher_create,
     Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeMatcherNext as native_matcher_next,
     Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeMatcherReset as native_matcher_reset,
+    Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeMatcherSkipPending as native_matcher_skip_pending,
     Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeRelease as native_release,
     Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeRenderManifestShot as native_render_manifest_shot,
     Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeRenderShot as native_render_shot,
@@ -36,11 +39,13 @@ use crate::ffi::{
     Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeVersion as native_version,
 };
 use crate::fixture_tests::{fixture, json, payloads, push_record, shots};
+use crate::live::APPENDED_LEN;
+use crate::live_tests::{bytes as json_bytes, live_parts};
 use crate::manifest::fixture::{
     self as manifest_fixture, data, expected_verdicts, look_trims, CODEC_PRIVATE, HEAD, HEIGHT,
     KEY, LOOK_NAME, PTS, SHOT_L1, SIZE, TAIL, TIME_BASE, WIDTH,
 };
-use crate::manifest::{self, VERDICT_LEN};
+use crate::manifest::{self, FALLBACK, PENDING, VERDICT_LEN};
 
 /// One JVM per process (JNI_CreateJavaVM works once); every test thread attaches to it.
 fn vm() -> &'static JavaVM {
@@ -1162,5 +1167,207 @@ fn a_cm_v29_rpu_gains_a_manifest_shots_look_through_jni() {
             upgrade_cm_v40_look(env, Some(&buffer), range, choices, shot0),
             Err(UNKNOWN_HANDLE)
         );
+    });
+}
+
+/// nativeLiveManifestOpen (DV4.20).
+fn live_open(env: &mut JNIEnv<'_>, header: Option<&[u8]>) -> jlong {
+    let header = bytes(env, header);
+    let (call_env, class) = args(env);
+    let handle = native_live_manifest_open(call_env, class, header);
+    assert_no_exception(env, "nativeLiveManifestOpen");
+    handle
+}
+
+/// nativeLiveManifestAppend (DV4.20): the code and the out array, whose values stay -7 where the export
+/// did not write.
+fn live_append(
+    env: &mut JNIEnv<'_>,
+    handle: jlong,
+    chunk: Option<&[u8]>,
+    out_length: usize,
+) -> (jint, Vec<i64>) {
+    let chunk = bytes(env, chunk);
+    let mut values = vec![-7; out_length];
+    let out = env.new_long_array(out_length as i32).unwrap();
+    env.set_long_array_region(&out, 0, &values).unwrap();
+    let out_arg = JLongArray::from(env.new_local_ref(&out).unwrap());
+    let (call_env, class) = args(env);
+    let code = native_live_manifest_append(call_env, class, handle, chunk, out_arg);
+    assert_no_exception(env, "nativeLiveManifestAppend");
+    env.get_long_array_region(&out, 0, &mut values).unwrap();
+    (code, values)
+}
+
+/// nativeMatcherSkipPending (DV4.20).
+fn skip_pending(env: &mut JNIEnv<'_>, handle: jlong) -> jint {
+    let (call_env, class) = args(env);
+    let code = native_matcher_skip_pending(call_env, class, handle);
+    assert_no_exception(env, "nativeMatcherSkipPending");
+    code
+}
+
+/// DV4.20: the test manifest with a look in two chunks. Chunk 0 is shot 0, AUs 0 to 3; chunk 1 is AU 4,
+/// which has no picture, and shot 1, whose first AU is the IRAP AU 5. The manifest calls take the live
+/// handle, and every answer is that of the finished manifest.
+#[test]
+fn a_live_manifest_takes_its_chunks_through_jni() {
+    with_env(|env| {
+        let manifest = manifest_fixture::manifest_81_look();
+        let (header, chunks) = live_parts(&manifest, &[1]);
+        let chunks: Vec<Vec<u8>> = chunks.iter().map(json_bytes).collect();
+        assert_eq!(live_open(env, None), -jlong::from(BAD_ARGUMENT));
+        for refused in [b"{".to_vec(), manifest_fixture::json_81_look()] {
+            assert_eq!(live_open(env, Some(&refused)), -8);
+        }
+        let live = live_open(env, Some(&header));
+        assert!(live > 0, "{live}");
+        assert_eq!(manifest_parse(env, Some(&header)), -8);
+
+        // The header is enough for the checks, the look's name and the builder.
+        assert_eq!(
+            check_source(env, live, SIZE, [Some(&HEAD), Some(&TAIL), Some(&KEY)]),
+            OK
+        );
+        assert_eq!(
+            check_source(env, live, SIZE, [Some(&HEAD), Some(&TAIL), Some(&HEAD)]),
+            8
+        );
+        let track = |env: &mut JNIEnv<'_>, size| {
+            check_track(env, live, Some(&CODEC_PRIVATE), size, TIME_BASE)
+        };
+        assert_eq!(track(env, [WIDTH, HEIGHT]), OK);
+        assert_eq!(track(env, [WIDTH, 1080]), 8);
+        let (call_env, class) = args(env);
+        assert_eq!(native_manifest_check_profile_81(call_env, class, live), OK);
+        let (call_env, class) = args(env);
+        assert_eq!(native_manifest_check_composer(call_env, class, live, 1), 8);
+        assert_eq!(
+            manifest_look_name(env, live),
+            Ok(Some(LOOK_NAME.to_string()))
+        );
+        let (call_env, class) = args(env);
+        assert_eq!(
+            native_matcher_create(call_env, class, live),
+            -jlong::from(UNKNOWN_HANDLE),
+            "it is its own matcher"
+        );
+        let (call_env, class) = args(env);
+        let builder = native_manifest_create_builder(call_env, class, live);
+        assert!(builder > live, "{builder}");
+
+        let finished = manifest_parse(env, Some(&manifest_fixture::json_81_look()));
+        let (call_env, class) = args(env);
+        let finished_builder = native_manifest_create_builder(call_env, class, finished);
+        let cm_v29 = create(env, [81, 0, 29, 29], None, None, None);
+        let [nal, _] = render_shot(env, cm_v29, [7, 900, 3079]).unwrap();
+        // What a shot gives: its RPUs, and a delivered RPU with its look.
+        let of_shot = |env: &mut JNIEnv<'_>, builder: jlong, manifest: jlong, shot: usize| {
+            let l1 = SHOT_L1[shot].map(i32::from);
+            let range = [0, nal.len() as jint];
+            let choices = [DEFAULT_PRIMARIES, L8_SATURATION];
+            let target = (manifest, shot as jint);
+            (
+                render_manifest_shot(env, builder, shot as jint, l1),
+                upgrade_cm_v40_look(env, Some(&nal), range, choices, target),
+            )
+        };
+        let next = |env: &mut JNIEnv<'_>, i: usize| {
+            let (buffer, range) = au_in_buffer(i);
+            let out = Some(VERDICT_LEN);
+            let (code, verdict) = matcher_next(env, live, PTS[i], Some(&buffer), range, false, out);
+            assert_eq!(code, OK, "AU {i}");
+            verdict
+        };
+        let pending = [PENDING, 0, 0, 0, 0, 0, 0, 0, -1];
+
+        assert_eq!(next(env, 0), pending);
+        // Refused: the out array stays as it was, and no chunk is taken.
+        let unwritten = vec![-7; APPENDED_LEN];
+        for (case, chunk, refusal) in [
+            ("a gap", Some(&chunks[1][..]), 10),
+            ("no JSON", Some(&b"{"[..]), 8),
+            ("null", None, BAD_ARGUMENT),
+        ] {
+            assert_eq!(
+                live_append(env, live, chunk, APPENDED_LEN),
+                (refusal, unwritten.clone()),
+                "{case}"
+            );
+        }
+        assert_eq!(
+            live_append(env, live, Some(&chunks[0]), 2),
+            (BAD_ARGUMENT, vec![-7; 2])
+        );
+        let chunk = bytes(env, Some(&chunks[0]));
+        let (call_env, class) = args(env);
+        let null_out = JLongArray::from(JObject::null());
+        assert_eq!(
+            native_live_manifest_append(call_env, class, live, chunk, null_out),
+            BAD_ARGUMENT
+        );
+        assert_no_exception(env, "nativeLiveManifestAppend");
+
+        assert_eq!(
+            of_shot(env, builder, live, 0),
+            (Err(BAD_ARGUMENT), Err(BAD_ARGUMENT)),
+            "not there yet"
+        );
+        assert_eq!(
+            live_append(env, live, Some(&chunks[0]), APPENDED_LEN),
+            (OK, vec![4, 1, 0])
+        );
+        for i in 0..4 {
+            assert_eq!(next(env, i), expected_verdicts()[i], "AU {i}");
+        }
+        assert_eq!(
+            (next(env, 4), next(env, 4)),
+            (pending.into(), pending.into())
+        );
+        assert_eq!(
+            live_append(env, live, Some(&chunks[0]), APPENDED_LEN),
+            (9, unwritten.clone()),
+            "a repeat"
+        );
+        assert_eq!(
+            of_shot(env, builder, live, 1),
+            (Err(BAD_ARGUMENT), Err(BAD_ARGUMENT))
+        );
+        assert_eq!(
+            live_append(env, live, Some(&chunks[1]), APPENDED_LEN),
+            (OK, vec![7, 2, 1])
+        );
+        for i in 4..PTS.len() {
+            assert_eq!(next(env, i), expected_verdicts()[i], "AU {i}");
+        }
+        for shot in 0..2 {
+            let answer = of_shot(env, builder, live, shot);
+            assert!(answer.0.is_ok() && answer.1.is_ok(), "shot {shot}");
+            assert_eq!(answer, of_shot(env, finished_builder, finished, shot));
+        }
+
+        // A skip waits for an IRAP: AU 6 is none, AU 5 is.
+        assert_eq!(skip_pending(env, live), OK);
+        assert_eq!(next(env, 6)[0], FALLBACK);
+        assert_eq!(next(env, 5), expected_verdicts()[5]);
+
+        for handle in [finished, builder] {
+            assert_eq!(
+                live_append(env, handle, Some(&chunks[0]), APPENDED_LEN),
+                (UNKNOWN_HANDLE, unwritten.clone())
+            );
+            assert_eq!(skip_pending(env, handle), UNKNOWN_HANDLE);
+        }
+        assert_eq!(release(env, live), OK);
+        assert_eq!(
+            live_append(env, live, Some(&chunks[1]), APPENDED_LEN),
+            (UNKNOWN_HANDLE, unwritten)
+        );
+        assert_eq!(skip_pending(env, live), UNKNOWN_HANDLE);
+        assert_eq!(manifest_look_name(env, live), Err(UNKNOWN_HANDLE));
+        assert_eq!(release(env, live), UNKNOWN_HANDLE);
+        for handle in [builder, finished_builder, finished, cm_v29] {
+            assert_eq!(release(env, handle), OK);
+        }
     });
 }

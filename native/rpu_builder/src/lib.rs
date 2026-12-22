@@ -4,6 +4,7 @@
 //! - `api`: the logic with no JNI types (arguments, the handle table, the codes); host-tested.
 //! - `manifest`: the playback manifest (DV4.6): parse, the source, track and composer checks,
 //!   the manifest's builder and the AU matcher, on the same handle table.
+//! - `live`: a manifest that is still being made (DV4.20): its header and its chunks.
 //! - `cm_upgrade`: the CM v4.0 extension for a delivered CM v2.9 RPU, with a manifest shot's look
 //!   (DV8.5).
 //! - `ffi`: the exported `Java_*` functions, each inside `catch_unwind`.
@@ -15,11 +16,14 @@
 mod api;
 mod cm_upgrade;
 mod ffi;
+mod live;
 mod manifest;
 
 #[cfg(test)]
 mod fixture_tests;
 #[cfg(all(test, feature = "jvm-tests"))]
 mod jvm_tests;
+#[cfg(test)]
+mod live_tests;
 #[cfg(test)]
 mod manifest_fixture_tests;

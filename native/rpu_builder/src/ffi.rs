@@ -4,6 +4,8 @@
 //! manifest's exports (`nativeManifest*`, `nativeMatcher*`, DV4.6) call `manifest.rs`;
 //! `nativeRenderManifestShot` (DV4.14) writes a manifest's shot with its look, and
 //! `nativeUpgradeCmV40Look` (DV8.5) puts that look into an RPU a Dolby Vision track delivers.
+//! `nativeLiveManifest*` and `nativeMatcherSkipPending` (DV4.20) are for a manifest that is still
+//! being made (`live.rs`).
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
@@ -14,6 +16,7 @@ use jni::JNIEnv;
 
 use crate::api::{self, WrapperError, HANDLES, OK, PANIC};
 use crate::cm_upgrade;
+use crate::live::{self, APPENDED_LEN};
 use crate::manifest::{self, DIGEST_BYTES, MAX_MANIFEST_BYTES, VERDICT_LEN};
 
 /// `body`'s value, or `on_panic` when it panics. The panic hook still runs (its message goes to
@@ -532,6 +535,59 @@ pub extern "system" fn Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeMatche
     handle: jlong,
 ) -> jint {
     guard(PANIC, || code(manifest::reset(&HANDLES, handle)))
+}
+
+/// DV4.20: after a pending verdict, go on with the next AU. The matcher waits for an IRAP again.
+#[no_mangle]
+pub extern "system" fn Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeMatcherSkipPending<
+    'local,
+>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) -> jint {
+    guard(PANIC, || code(manifest::skip_pending(&HANDLES, handle)))
+}
+
+/// DV4.20: a live manifest from its header's JSON, under one handle that is also its matcher.
+#[no_mangle]
+pub extern "system" fn Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeLiveManifestOpen<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    header: JByteArray<'local>,
+) -> jlong {
+    guard(-jlong::from(PANIC), || {
+        handle_or_code((|| {
+            let header = read_bytes(&mut env, &header, MAX_MANIFEST_BYTES)?;
+            live::open(&HANDLES, &header)
+        })())
+    })
+}
+
+/// DV4.20: the live manifest's next chunk. `out` is a `long[3]` ([`live::append`]), written on code 0
+/// only. The arguments are checked before the chunk is added, so only a failure to write `out`
+/// (code 22) comes after the manifest took it; the same chunk is code 9 then.
+#[no_mangle]
+pub extern "system" fn Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeLiveManifestAppend<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    chunk: JByteArray<'local>,
+    out: JLongArray<'local>,
+) -> jint {
+    guard(PANIC, || {
+        code((|| {
+            check_longs(&mut env, &out, APPENDED_LEN)?;
+            let chunk = read_bytes(&mut env, &chunk, MAX_MANIFEST_BYTES)?;
+            let appended = live::append(&HANDLES, handle, &chunk)?;
+            let written = env.set_long_array_region(&out, 0, &appended);
+            checked(&mut env, written)
+        })())
+    })
 }
 
 /// `nativeUpgradeCmV40`: the RPU NAL in `nal[offset..offset + length]` with the CM v4.0 extension

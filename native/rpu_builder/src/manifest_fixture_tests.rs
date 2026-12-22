@@ -23,9 +23,9 @@ use serde_json::{json, Value};
 use crate::api::{self, Handles};
 use crate::manifest::{self, fixture, FALLBACK, INJECT, REJECTED, VERDICT_LEN};
 
-const NAME: &str = "hdr10_81";
+pub(crate) const NAME: &str = "hdr10_81";
 /// The same clip with mkvdovi's `--look auto` (DV4.14); its AUs are [`NAME`]'s.
-const LOOK: &str = "hdr10_81_look";
+pub(crate) const LOOK: &str = "hdr10_81_look";
 const MANIFEST: i32 = 8;
 const VERDICTS_HEADER: &str = "# pts size kind min avg max refresh shot";
 
@@ -40,7 +40,7 @@ fn path(suffix: &str) -> PathBuf {
     path_of(NAME, suffix)
 }
 
-fn read_of(name: &str, suffix: &str) -> Vec<u8> {
+pub(crate) fn read_of(name: &str, suffix: &str) -> Vec<u8> {
     let path = path_of(name, suffix);
     std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
@@ -85,7 +85,7 @@ fn records(bin: &[u8]) -> Vec<&[u8]> {
 }
 
 /// `(pts, size)` of every AU in decode order, from the manifest's `aus`.
-fn au_table(manifest: &Value) -> Vec<(i64, usize)> {
+pub(crate) fn au_table(manifest: &Value) -> Vec<(i64, usize)> {
     let aus = &manifest["aus"];
     let mut pts = aus["pts_first"].as_i64().unwrap();
     let deltas = aus["pts_delta"].as_array().unwrap();
@@ -102,7 +102,7 @@ fn au_table(manifest: &Value) -> Vec<(i64, usize)> {
 }
 
 /// The AUs of `aus.bin`, split by the table's sizes.
-fn au_bytes<'a>(bin: &'a [u8], table: &[(i64, usize)]) -> Vec<&'a [u8]> {
+pub(crate) fn au_bytes<'a>(bin: &'a [u8], table: &[(i64, usize)]) -> Vec<&'a [u8]> {
     let mut offset = 0;
     let aus = table
         .iter()
@@ -369,7 +369,7 @@ const NEUTRAL_TRIM: [i32; 6] = [2048; 6];
 const L2_TARGETS: [u16; 3] = [2081, 2851, 3079];
 
 /// An 8.4 manifest of the black, dark and bright shots above, as JSON, with `look` as its key.
-fn hlg_json(composer: Composer, look: Option<Value>) -> Vec<u8> {
+pub(crate) fn hlg_json(composer: Composer, look: Option<Value>) -> Vec<u8> {
     let mut manifest = fixture::manifest();
     manifest.rpu = static_84_params(composer.into());
     manifest.analysis.insert(
@@ -393,7 +393,7 @@ fn hlg_json(composer: Composer, look: Option<Value>) -> Vec<u8> {
 }
 
 /// An L3 on every shot and nothing else; the black shot's is neutral.
-fn l3_look() -> Value {
+pub(crate) fn l3_look() -> Value {
     json!({"name": "l3", "shots": {
         "l3": {"min": [0, -40, 10], "avg": [0, 150, -20], "max": [0, -300, 30]},
         "l8": [],
@@ -403,7 +403,7 @@ fn l3_look() -> Value {
 
 /// The 100-nit L8 with its compatibility L2, neutral on the black shot. Every field of a graded
 /// shot has its own value, so swapped fields, shots or levels show.
-fn l8_look() -> Value {
+pub(crate) fn l8_look() -> Value {
     json!({"name": "file:0123456789ab", "shots": {
         "l3": null,
         "l8": [{"target_display_index": 1,

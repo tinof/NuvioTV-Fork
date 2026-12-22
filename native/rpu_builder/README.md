@@ -7,11 +7,14 @@ complete Profile 8.1 and 8.4 RPU NALs, byte-identical to `dovi_tool generate` 2.
 variants of an RPU, HDR10+ payload → L1, and (DV3.1) HDR10+ payload → L1 plus its scene key and
 mastering display → the 8.1 source range. Since DV4.6 it also carries hdr-analyze's playback manifest
 (`dovi_rpu_builder::manifest`): parse, the source, track and composer checks, the manifest's own builder,
-and the AU matcher. The Kotlin side is `app/src/main/java/com/nuvio/tv/core/player/DoviRpuBuilder.kt`, and
+and the AU matcher. Since DV4.20 it also reads a manifest that arrives in chunks while the title is still
+being analysed. The Kotlin side is `app/src/main/java/com/nuvio/tv/core/player/DoviRpuBuilder.kt`, and
 `PlaybackManifestSession.kt` owns one playback's manifest handles.
 
 - `src/api.rs`: the logic with no JNI types: argument decoding, the handle table, the codes.
 - `src/manifest.rs`: the playback manifest calls, with no JNI types, and the test manifest.
+- `src/live.rs`: a live manifest's header and chunks, with no JNI types. `src/live_tests.rs` compares it with
+  the finished manifest of the same title.
 - `src/cm_upgrade.rs`: the CM v4.0 extension for a CM v2.9 RPU the stream delivered, with no JNI types.
 - `src/ffi.rs`: the `Java_com_nuvio_tv_core_player_DoviRpuBuilder_native*` exports, each inside
   `catch_unwind`.
@@ -25,7 +28,7 @@ The vendored `DV7/libdovi/*/lib/libdovi.a` is a Rust staticlib with its own copy
 staticlib in `libdovi_bridge.so` fails to link under fat LTO on the duplicate unmangled
 `rust_eh_personality`, and links without LTO only while both archives come from the same rustc
 (`DESIGN.md` 2.7). As its own `cdylib` the builder needs only `libc`, `libm` and `libdl`, exports only
-the 22 `Java_*` functions, and is loaded by its own `System.loadLibrary("nuvio_rpu")`. Without it
+the 25 `Java_*` functions, and is loaded by its own `System.loadLibrary("nuvio_rpu")`. Without it
 (armeabi-v7a, a build without cargo-ndk) `DoviRpuBuilder.isAvailable()` is false and playback stays
 native.
 
@@ -75,7 +78,8 @@ JNI, `nativeHdr10PlusL1` fills its out array, `nativeHdr10PlusFrame` gives one k
 handle is code 21, `nativeUpgradeCmV40` and `nativeUpgradeCmV40Look` return what `cm_upgrade.rs` returns
 for a NAL inside a larger array, the manifest exports parse, check, match and reset the test manifest with AU bytes
 inside a larger array, `nativeRenderManifestShot` writes each shot's trims (and without a look what
-`nativeRenderShot` writes), and no call leaves a Java exception pending. jni finds `libjvm` through
+`nativeRenderShot` writes), a live manifest takes its chunks and then answers as the finished one, and no
+call leaves a Java exception pending. jni finds `libjvm` through
 `JAVA_HOME` (without it, macOS's default `/usr/libexec/java_home`, or the `java` on `PATH` on Linux)
 and loads `$JAVA_HOME/lib/server/libjvm.dylib` by its full path, so macOS needs no
 `DYLD_LIBRARY_PATH`. `cargo clippy --all-targets --features jvm-tests` checks the test code.
@@ -100,16 +104,18 @@ Every call returns one of these (Kotlin: `DoviRpuBuilder.Code`). A code is never
 | 5 | `HDR10_PLUS_PARSE` | a broken or multi-window HDR10+ payload |
 | 6 | `HDR10_PLUS_NO_PEAK` | the payload has no value for the selected peak source |
 | 7 | `RPU` | the `dolby_vision` crate failed after the checks passed (internal) |
-| 8 | `MANIFEST` | the playback manifest does not parse, or its source, track, composer or profile differs |
-| 20 | `BAD_ARGUMENT` | a null or wrong-length array, an unknown enum value, a value that does not fit its field (negative, or above 65535 for a 16-bit field), a shot the manifest does not have |
-| 21 | `UNKNOWN_HANDLE` | a handle never created or already released, or of another kind (`nativeRenderManifestShot` takes a manifest's builder only, `nativeUpgradeCmV40Look` a manifest only) |
+| 8 | `MANIFEST` | the playback manifest, or a live manifest's header or chunk, does not parse, or its source, track, composer or profile differs |
+| 9 | `LIVE_CHUNK_HELD` | the live manifest already holds a chunk with this index; the two are not compared |
+| 10 | `LIVE_CHUNK_GAP` | a live chunk after a missing one |
+| 20 | `BAD_ARGUMENT` | a null or wrong-length array, an unknown enum value, a value that does not fit its field (negative, or above 65535 for a 16-bit field), a shot the manifest does not have, or not yet |
+| 21 | `UNKNOWN_HANDLE` | a handle never created or already released, or of another kind (`nativeRenderManifestShot` takes a manifest's builder only, `nativeUpgradeCmV40Look` a manifest only, `nativeLiveManifestAppend` a live one only, `nativeMatcherCreate` a finished one only) |
 | 22 | `JNI_FAILURE` | a Java array could not be allocated or accessed (the pending exception is cleared) |
 | 23 | `RPU_REWRITE` | an RPU the stream delivered does not parse, or cannot be written again (`nativeUpgradeCmV40`, `nativeUpgradeCmV40Look`) |
 | 99 | `PANIC` | a panic, caught at the JNI boundary |
 | - | `UNAVAILABLE` | Kotlin only: the library is not loaded, or the call threw |
 | - | `UNKNOWN` | Kotlin only: a number the library should not return |
 
-1 to 8 are `dovi_rpu_builder::Error::code`. `nativeCreate*`, `nativeManifestParse`,
+1 to 10 are `dovi_rpu_builder::Error::code`. `nativeCreate*`, `nativeManifestParse`, `nativeLiveManifestOpen`,
 `nativeManifestCreateBuilder` and `nativeMatcherCreate` return a handle > 0 or the negated code;
 `nativeRenderShot` and `nativeRenderManifestShot` return null and set `codeOut[0]`. `nativeUpgradeCmV40`
 returns the new NAL, or null with `codeOut[0]` 0 when the RPU stays as it is, or null with the code;
@@ -203,7 +209,8 @@ hdr-analyze `docs/PLAYBACK_MANIFEST.md` is the contract; the crate's parser and 
   `nativeMatcherReset(matcher)`. A matcher keeps its own AU table and outlives its manifest. `nativeMatcherNext`
   checks its arguments before the matcher sees the AU, so a code 20 leaves the matcher as it was. It
   copies the AU's bytes once per call. The out array holds `[kind, min, avg, max, sceneRefresh, shot,
-  class, reason, decodeIndex]`: kind 0 inject, 1 fallback, 2 rejected; class 0 full, 1 approximate;
+  class, reason, decodeIndex]`: kind 0 inject, 1 fallback, 2 rejected, 3 pending (a live manifest only);
+  class 0 full, 1 approximate;
   reason 1 unknown pts, 2 size, 3 CRC, 4 order, 5 laced, 6 past the end; decodeIndex -1 when there is none.
   A rejection is a verdict, not a code, and it stays for the rest of the playback.
 
@@ -218,6 +225,35 @@ look, an L3 look and an L8 look with its 100-nit L2, and compares every AU's dec
 with values written by hand. The pinned reader takes a look on 8.4 as it does on 8.1. Every shot must carry the
 same blocks, so a shot without a grade (black) needs neutral values; a gap is refused with code 8.
 
+## Live manifest (DV4.20)
+
+hdr-analyze `docs/LIVE_MANIFEST.md` is the contract: one header, then numbered chunks of AU rows and final
+shots. The finished manifest of the same title gives the same verdict and the same RPUs for every AU, apart
+from the MaxCLL and MaxFALL in L6 when the header lists them as `provisional`.
+
+- `nativeLiveManifestOpen(byte[] header)`: a handle that is the manifest and its matcher in one, since in
+  the crate the matcher owns a live manifest. Every manifest call above takes this handle, and so do
+  `nativeMatcherNext` and `nativeMatcherReset`. `nativeMatcherCreate` refuses it (code 21). The checks, the
+  look's name and the builder need no chunk.
+- `nativeLiveManifestAppend(live, byte[] chunk, long[3])`: the next chunk, at any point of the playback. On
+  code 0 the out array holds `[coveredTo, nextChunk, complete]`: every picture below the presentation index
+  `coveredTo` has its shot, `nextChunk` is the index of the chunk to ask for, and `complete` is 1 after the
+  last chunk. A refused chunk (8, 9, 10, 20 or 21) changes nothing and leaves the array unwritten.
+- Verdict kind 3, pending: no chunk answers for this AU yet. The matcher stays where it was, so the player
+  can ask again for the same AU after a chunk. To go on without the answer it writes its own RPU and calls
+  `nativeMatcherSkipPending(matcher)` before the next AU; the matcher then waits for an IRAP in finished
+  shots, as after a seek. Without that call the next AU can be out of order, which rejects the manifest.
+  A complete live manifest and a finished one never answer pending.
+- A builder made from a live manifest writes the shots of every chunk so far, also of chunks that came after
+  the builder. A shot of a later chunk is code 20, in `nativeRenderManifestShot` and `nativeUpgradeCmV40Look`.
+- One call on a live manifest holds its lock: `nativeRenderManifestShot` and `nativeUpgradeCmV40Look` write
+  the RPU under it. A chunk is parsed before the lock is taken.
+
+`src/live_tests.rs` cuts finished manifests with the crate's `cut_chunk`: both HDR10 fixtures, the clip in
+seven shots, and 8.4 with and without a look. For every set of borders, a read that appends a chunk whenever
+it must wait gets version 1's verdict and RPUs for each AU. So does a seek to every AU of the complete
+manifest, cut nowhere and cut between all shots.
+
 ## Handles
 
 Builders, manifests and matchers live in one table keyed by a counter that starts at 1 and never
@@ -225,4 +261,5 @@ reuses a number, so a stale or invented handle, or one of another kind, is code 
 or the wrong object. `nativeRelease` releases any kind. `nativeRenderShot` and `nativeRenderManifestShot`
 clone the builder (and the manifest) out of the table and write outside the lock; a builder is `Send + Sync`, so threads may share a handle. A
 panic never leaves the table unusable (a poisoned lock is taken over). Every handle must be released
-with `nativeRelease`. A matcher is used under its own lock, held for one call only.
+with `nativeRelease`. A matcher is used under its own lock, held for one call only. A live manifest is one
+handle; its builder keeps the manifest and the chunks so far after that handle is released.
