@@ -10,6 +10,16 @@ from the second. Line numbers are as of commit 8db45982c.
 From 2026-10-16, roadmap steps carry stable IDs (`<item>.<n>`, for example `R2.1`), and entries from then
 on name the step ID and the PR.
 
+## 2026-12-22: DV4.20 Native reader for live manifests (PR #143)
+
+- [DV4.20][desk] Native reader for live manifests: the `dovi_rpu_builder` pin moves to hdr-analyze P15.6, and append, "not there yet", skip and complete reach JNI and `PlaybackManifestSession`. Gate: fixture
+  tests where joined chunks give version 1's RPUs, a test that appends while frames are read and the session closes, version 1 tests unchanged.
+
+- **Change:** `libnuvio_rpu.so` moves to hdr-analyze 149f3e5 and reads a live manifest (`native/rpu_builder/src/live.rs`): one handle for the manifest and its matcher. `PlaybackManifestSession.openLive` and `append` take the header and the chunks. `next` answers `Pending` for an AU no chunk covers yet. Until DV4.21 the callers skip it and use their fallback.
+- **Evidence:** `cargo test` 77 passed, `cargo test --features jvm-tests` 94 passed. `live_tests.rs` cuts the fixtures into chunks and gets version 1's verdict and RPU for every AU, with and without a look, across shot borders and seeks. The crates' code that writes RPUs and the fixtures did not change between the pins. `PlaybackManifestLiveSessionTest` appends, reads and closes from three threads. The app's unit tests ran in the PR's `Checks`.
+- **Review:** CodeRabbit and Codex: LGTM.
+- **Not checked:** nothing ran on the Shield (DV4.22).
+
 ## 2026-12-22: DV8.9 The look's lift stops at its target (PR #142)
 
 - [DV8.9][desk] The look's lift on a CM v2.9 RPU stops at the look's average target (owner, 2026-12-22).
