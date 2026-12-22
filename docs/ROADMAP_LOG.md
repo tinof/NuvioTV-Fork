@@ -10,6 +10,19 @@ from the second. Line numbers are as of commit 8db45982c.
 From 2026-10-16, roadmap steps carry stable IDs (`<item>.<n>`, for example `R2.1`), and entries from then
 on name the step ID and the PR.
 
+## 2026-12-22: DV8.9 The look's lift stops at its target (PR #142)
+
+- [DV8.9][desk] The look's lift on a CM v2.9 RPU stops at the look's average target (owner, 2026-12-22).
+  Retail CM v2.9 streams store most dark shots' L1 average as the 819 floor, above the measured mean the
+  lift was sized on, so L1 plus L3 landed past the target. Gate: `cargo test` and `cargo test --features
+  jvm-tests` with an RPU at the floor (red before), one at the mean, one below it and one above the target.
+
+- **Why:** a review of the CM v2.9 upgrade on 2026-12-22 found that DV8.5 added the whole lift to the stream's average. In three retail CM v2.9 cuts, 100%, 86% and 70% of the frames store the average as exactly 819. On one film's stored manifest, 44% of the frames have a measured mean below 819; with the stream at the floor, the median dark shot landed at 1120 against a target of 901.
+- **Change:** `ShotLook` carries the lift with its target, and `cm_upgrade.rs` writes the smaller of the lift and what the RPU's own L1 average still lacks of the target. No shot gets more than before. The owner's rule of 2026-12-09 ("lift on colorist L1") changes with it; L1 and the trims stay.
+- **Evidence:** `cargo test` 66 passed, `cargo test --features jvm-tests` 82 passed. `the_lift_stops_at_the_looks_target_and_never_grows` covers an average at the floor (82 instead of 301), at the mean, below it and past the target. CI on PR #142.
+- **Review:** CodeRabbit: LGTM. The Neon extra pass was skipped (about 30 lines of arithmetic, each branch tested).
+- **Not checked:** the picture on the C9 (DV8.7). The averages of the film whose manifest was used were assumed at the floor, not read.
+
 ## 2026-12-22: M2.2 The build check ignores docs-only commits (PR #140)
 
 - [M2.2][desk] The `new-build` probe in `.claude/workflow.md` accepts an installed build when only Markdown and
