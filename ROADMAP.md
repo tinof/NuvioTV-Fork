@@ -97,6 +97,7 @@ Newest first. One line per step. The full text is in [`docs/ROADMAP_LOG.md`](doc
 
 | Date | Step | Items | Where |
 |------|------|-------|-------|
+| 2026-12-22 | DV8.9 closed: the look's lift on a CM v2.9 title stops at the look's target, so dark shots whose stored average sits on the 819 floor are no longer lifted twice; the C9 check is DV8.7. | DV8 | [log](docs/ROADMAP_LOG.md), PR #142 |
 | 2026-12-22 | M2.2 closed: the installed build stays current when only Markdown and `docs/` changed since it was built; Markdown packed into the app still asks for a new build. | M2 | [log](docs/ROADMAP_LOG.md), PR #140 |
 | 2026-12-22 | Q5.3, Q5.4, Q5.5 and Q5.7 dropped by the owner: the 30-minute baseline shows almost no stutter, so the buffer changes have nothing left to fix. | Q5 | [log](docs/ROADMAP_LOG.md) |
 | 2026-12-22 | Q5.1 closed by the owner on the Q5.2 run: the frame-gap script measured 30 minutes with no coverage gap; late presents did not occur. | Q5 | [log](docs/ROADMAP_LOG.md) |
@@ -1141,7 +1142,7 @@ stays off. Every device session follows [M2](#m2-device-safety-protocol).
   check before the library and L9 decided per track at init (DV8.1, DV8.3; log). Open: the owner's A/B
   on the C9, which decides each default (DV8.2), unlabelled Profile 5 (DV8.4), and the hdr-analyze look
   for CM v2.9 titles from add-on manifests: the player applies it and badges the CM version (DV8.5,
-  DV8.6, DV8.8), the C9 check is open (DV8.7).
+  DV8.6, DV8.8, DV8.9), the C9 check is open (DV8.7).
 - [DV8.2][device][owner][new-build] The owner's A/B on the C9 with the CM v2.9 release of the compared
   title: the upgrade off, on with the defaults, and with each level switch changed, against the CM v4.0
   release. Gate: the `DV_CM40` logcat lines for each run, the RPU dump read by `dovi_tool info` as CM
@@ -1155,10 +1156,6 @@ stays off. Every device session follows [M2](#m2-device-safety-protocol).
   bytes, so the transformer resolves no profile and its Profile 5 branches do not see the track. Gate:
   an extractor test with an unlabelled Profile 5 file whose RPUs reach the transformer after the
   relabel, with the upgrade on and with the RPU strip on.
-- [DV8.9][desk] The look's lift on a CM v2.9 RPU stops at the look's average target (owner, 2026-12-22).
-  Retail CM v2.9 streams store most dark shots' L1 average as the 819 floor, above the measured mean the
-  lift was sized on, so L1 plus L3 landed past the target. Gate: `cargo test` and `cargo test --features
-  jvm-tests` with an RPU at the floor (red before), one at the mean, one below it and one above the target.
 - [DV8.7][device][owner][new-build] One Profile 8.1 and one Profile 7 CM v2.9 title requested on the
   add-on desk ("Generate DV look metadata") and played on the C9. Gate: `DV_MANIFEST: … accepted`,
   `DV_CM40: closed:` with every upgraded RPU carrying the look and none rejected, a dump that `dovi_tool
