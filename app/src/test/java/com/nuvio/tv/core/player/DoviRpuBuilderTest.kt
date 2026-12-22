@@ -8,6 +8,8 @@ import com.nuvio.tv.core.player.DoviRpuBuilder.HlgComposer
 import com.nuvio.tv.core.player.DoviRpuBuilder.L1
 import com.nuvio.tv.core.player.DoviRpuBuilder.Level5
 import com.nuvio.tv.core.player.DoviRpuBuilder.Level6
+import com.nuvio.tv.core.player.DoviRpuBuilder.LiveManifestHandle
+import com.nuvio.tv.core.player.DoviRpuBuilder.LiveProgress
 import com.nuvio.tv.core.player.DoviRpuBuilder.ManifestHandle
 import com.nuvio.tv.core.player.DoviRpuBuilder.MatcherHandle
 import com.nuvio.tv.core.player.DoviRpuBuilder.Outcome
@@ -91,6 +93,8 @@ class DoviRpuBuilderTest {
             6 to Code.HDR10_PLUS_NO_PEAK,
             7 to Code.RPU,
             8 to Code.MANIFEST,
+            9 to Code.LIVE_CHUNK_HELD,
+            10 to Code.LIVE_CHUNK_GAP,
             20 to Code.BAD_ARGUMENT,
             21 to Code.UNKNOWN_HANDLE,
             22 to Code.JNI_FAILURE,
@@ -102,7 +106,7 @@ class DoviRpuBuilderTest {
             assertEquals(value, code.value)
         }
         // The Kotlin-only codes never come from a number, nor do numbers the library lacks.
-        for (value in listOf(-1, -2, 9, 19, 24, 98, 100, Int.MIN_VALUE)) {
+        for (value in listOf(-1, -2, 11, 19, 24, 98, 100, Int.MIN_VALUE)) {
             assertEquals("$value", Code.UNKNOWN, Code.fromNative(value))
         }
         assertEquals(native.size + 2, Code.entries.size)
@@ -226,6 +230,9 @@ class DoviRpuBuilderTest {
         assertEquals(Code.UNAVAILABLE, DoviRpuBuilder.resetMatcher(matcher))
         assertEquals(Code.UNAVAILABLE, DoviRpuBuilder.releaseManifest(manifest))
         assertEquals(Code.UNAVAILABLE, DoviRpuBuilder.releaseMatcher(matcher))
+        assertEquals(unavailable, DoviRpuBuilder.openLiveManifest("{}".toByteArray()))
+        assertEquals(unavailable, DoviRpuBuilder.appendLiveChunk(LiveManifestHandle(4), "{}".toByteArray()))
+        assertEquals(Code.UNAVAILABLE, DoviRpuBuilder.skipPending(matcher))
     }
 
     @Test
@@ -240,7 +247,10 @@ class DoviRpuBuilderTest {
         assertEquals(Code.BAD_ARGUMENT, DoviRpuBuilder.checkManifestTrack(manifest, short, 3840, 2160, 1, 1000))
         assertEquals(Code.BAD_ARGUMENT, DoviRpuBuilder.checkManifestTrack(manifest, digest, -1, 2160, 1, 1000))
         assertEquals(Code.BAD_ARGUMENT, DoviRpuBuilder.checkManifestTrack(manifest, digest, 3840, -1, 1, 1000))
-        assertEquals(badArgument, DoviRpuBuilder.parseManifest(ByteArray(DoviRpuBuilder.MAX_MANIFEST_BYTES + 1)))
+        val tooLong = ByteArray(DoviRpuBuilder.MAX_MANIFEST_BYTES + 1)
+        assertEquals(badArgument, DoviRpuBuilder.parseManifest(tooLong))
+        assertEquals(badArgument, DoviRpuBuilder.openLiveManifest(tooLong))
+        assertEquals(badArgument, DoviRpuBuilder.appendLiveChunk(LiveManifestHandle(4), tooLong))
         // DV4.14: a negative shot or an L1 that does not fit, before the library is asked.
         assertEquals(badArgument, DoviRpuBuilder.renderManifestShot(Handle(3), -1, L1(0, 1283, 3079)))
         assertEquals(badArgument, DoviRpuBuilder.renderManifestShot(Handle(3), 0, L1(0, 65_536, 3079)))
@@ -275,6 +285,7 @@ class DoviRpuBuilderTest {
             DoviRpuBuilder.auVerdictOf(longArrayOf(0, 10, 1500, 4095, 0, 41, 1, 0, -1))
         )
         assertEquals(AuVerdict.Fallback, DoviRpuBuilder.auVerdictOf(longArrayOf(1, 0, 0, 0, 0, 0, 0, 0, -1)))
+        assertEquals(AuVerdict.Pending, DoviRpuBuilder.auVerdictOf(longArrayOf(3, 0, 0, 0, 0, 0, 0, 0, -1)))
         assertEquals(
             AuVerdict.Rejected(RejectReason.ORDER, 17),
             DoviRpuBuilder.auVerdictOf(longArrayOf(2, 0, 0, 0, 0, 0, 0, 4, 17))
@@ -294,7 +305,7 @@ class DoviRpuBuilderTest {
     fun `verdict fields that make no sense are null`() {
         val malformed = listOf(
             longArrayOf(0, 0, 1000, 3000, 1, 0, 0, 0),
-            longArrayOf(3, 0, 0, 0, 0, 0, 0, 0, -1),
+            longArrayOf(4, 0, 0, 0, 0, 0, 0, 0, -1),
             longArrayOf(-1, 0, 0, 0, 0, 0, 0, 0, -1),
             longArrayOf(0, -1, 1000, 3000, 1, 0, 0, 0, -1),
             longArrayOf(0, 0, 65_536, 3000, 1, 0, 0, 0, -1),
@@ -306,6 +317,23 @@ class DoviRpuBuilderTest {
         for (fields in malformed) {
             assertNull(fields.joinToString(), DoviRpuBuilder.auVerdictOf(fields))
         }
+    }
+
+    @Test
+    fun `a live manifest's progress unpacks from the library's fields`() {
+        assertEquals(LiveProgress(240, 1, complete = false), DoviRpuBuilder.liveProgressOf(longArrayOf(240, 1, 0)))
+        assertEquals(LiveProgress(251, 2, complete = true), DoviRpuBuilder.liveProgressOf(longArrayOf(251, 2, 1)))
+        // Every chunk covers a picture, and none comes before chunk 0.
+        for (fields in listOf(longArrayOf(240, 1), longArrayOf(0, 1, 0), longArrayOf(240, 0, 0), longArrayOf(240, 1, 2), longArrayOf(240, 1, -1))) {
+            assertNull(fields.joinToString(), DoviRpuBuilder.liveProgressOf(fields))
+        }
+    }
+
+    @Test
+    fun `a live manifest is one handle for the manifest and the matcher calls`() {
+        val live = LiveManifestHandle(7)
+        assertEquals(ManifestHandle(7), live.manifest)
+        assertEquals(MatcherHandle(7), live.matcher)
     }
 
     @Test

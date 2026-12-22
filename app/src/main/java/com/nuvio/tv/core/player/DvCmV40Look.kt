@@ -118,6 +118,8 @@ internal class DvCmV40Look(
                         return Shot(track.session, verdict.shot, verdict.sceneRefresh, track.withLook, track.onLookFailed)
                     }
                     AuVerdict.Fallback -> Unit
+                    // Only a live manifest says this (DV4.20), and this path opens finished ones.
+                    AuVerdict.Pending -> track.session.skipPending()
                     is AuVerdict.Rejected ->
                         drop(track, "rejected (${verdict.reason}) at decode index ${verdict.decodeIndex ?: "?"}")
                 }
