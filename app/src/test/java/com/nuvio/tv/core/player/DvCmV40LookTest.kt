@@ -268,6 +268,19 @@ class DvCmV40LookTest {
     }
 
     @Test
+    fun `a pending AU gets the plain upgrade and keeps the manifest`() {
+        native.verdicts += listOf(Outcome.Ok(AuVerdict.Pending), inject(2))
+        val t = transformer()
+        t.onDolbyVisionTrackIdentity(1, p81, identity)
+
+        assertArrayEquals(sample(idr, plain(rpu)), t.au(sample(idr, rpu), 0, p81))
+        assertArrayEquals(sample(idr, looked(rpu, 2)), t.au(sample(idr, rpu), 42, p81))
+
+        assertEquals(1, native.calls.count { it == "skip 2" })
+        assertFalse(pending.dropped)
+    }
+
+    @Test
     fun `a seek resets the matcher, and the AU after it gets its own verdict`() {
         native.verdicts += listOf(inject(2), Outcome.Ok(AuVerdict.Fallback))
         val t = transformer()
