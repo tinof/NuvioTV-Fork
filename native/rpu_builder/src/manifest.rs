@@ -38,7 +38,7 @@ pub const DIGEST_BYTES: usize = 32;
 ///
 /// | Index | Value |
 /// |---|---|
-/// | 0 | [`INJECT`], [`FALLBACK`] or [`REJECTED`] |
+/// | 0 | [`INJECT`], [`FALLBACK`], [`REJECTED`] or [`PENDING`] |
 /// | 1-3 | inject: L1 min, avg, max (12-bit PQ, unclamped, as the manifest has them) |
 /// | 4 | inject: 1 when the AU starts its shot (`scene_refresh`) |
 /// | 5 | inject: the shot's index in the manifest |
@@ -51,6 +51,8 @@ pub const VERDICT_LEN: usize = 9;
 pub const INJECT: i64 = 0;
 pub const FALLBACK: i64 = 1;
 pub const REJECTED: i64 = 2;
+/// No chunk of a live manifest answers for the AU yet; a playback manifest never gives it.
+pub const PENDING: i64 = 3;
 pub const CLASS_FULL: i64 = 0;
 pub const CLASS_APPROXIMATE: i64 = 1;
 
@@ -313,6 +315,7 @@ pub fn verdict_fields(verdict: &AuVerdict) -> [i64; VERDICT_LEN] {
             };
         }
         AuVerdict::Fallback => fields[0] = FALLBACK,
+        AuVerdict::Pending => fields[0] = PENDING,
         AuVerdict::Rejected(rejection) => {
             fields[0] = REJECTED;
             fields[7] = i64::from(rejection.reason.code());
@@ -1000,12 +1003,16 @@ mod tests {
 
     #[test]
     fn verdict_fields_are_fixed() {
-        assert_eq!((INJECT, FALLBACK, REJECTED), (0, 1, 2));
+        assert_eq!((INJECT, FALLBACK, REJECTED, PENDING), (0, 1, 2, 3));
         assert_eq!((CLASS_FULL, CLASS_APPROXIMATE), (0, 1));
         assert_eq!(VERDICT_LEN, 9);
         assert_eq!(
             verdict_fields(&AuVerdict::Fallback),
             [1, 0, 0, 0, 0, 0, 0, 0, -1]
+        );
+        assert_eq!(
+            verdict_fields(&AuVerdict::Pending),
+            [3, 0, 0, 0, 0, 0, 0, 0, -1]
         );
         let approximate = AuVerdict::Inject {
             l1: L1::new(7, 8, 9),
