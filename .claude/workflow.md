@@ -172,8 +172,9 @@ contributors) now live in the ship plugin; the routing table there is the same o
 nothing to the roadmap.
 
 The `new-build` probe accepts a row of `.local/shield-builds.tsv` (a `--local` build from a clean tree, or a
-cloud build) whose commit differs from HEAD only in Markdown and `docs/`; Markdown under `assets/` goes into the
-APK and counts as code. `scripts/shield_build_current.sh` decides it. This repo's CI makes no APK.
+cloud build) whose commit differs from HEAD only in Markdown and `docs/`; Markdown in an asset folder of the app
+(`assets/`, `native/usenet/licenses/`) goes into the APK and counts as code. `scripts/shield_build_current.sh`
+decides it. This repo's CI makes no APK.
 
 Readiness rules are `none`: a rule blocks every step it covers whenever its probe fails, so a path rule
 would block `[desk]` steps on the player code while the Shield is off. The `device` and `new-build` tags
