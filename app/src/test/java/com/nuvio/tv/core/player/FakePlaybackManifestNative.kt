@@ -5,6 +5,8 @@ import com.nuvio.tv.core.player.DoviRpuBuilder.Code
 import com.nuvio.tv.core.player.DoviRpuBuilder.Handle
 import com.nuvio.tv.core.player.DoviRpuBuilder.HlgComposer
 import com.nuvio.tv.core.player.DoviRpuBuilder.L1
+import com.nuvio.tv.core.player.DoviRpuBuilder.LiveManifestHandle
+import com.nuvio.tv.core.player.DoviRpuBuilder.LiveProgress
 import com.nuvio.tv.core.player.DoviRpuBuilder.ManifestHandle
 import com.nuvio.tv.core.player.DoviRpuBuilder.MatcherHandle
 import com.nuvio.tv.core.player.DoviRpuBuilder.Outcome
@@ -13,9 +15,10 @@ import com.nuvio.tv.core.player.DoviRpuBuilder.UpgradedRpu
 
 /**
  * A stand-in for libnuvio_rpu.so's manifest calls (ROADMAP DV4.6). Handles come from one counter,
- * as in the library; it records what was called and released, and answers what each test sets.
+ * as in the library; it records what was called and released, and answers what each test sets. A live
+ * manifest (DV4.20) is one handle, as in the library.
  */
-internal class FakePlaybackManifestNative : PlaybackManifestNative {
+internal open class FakePlaybackManifestNative : PlaybackManifestNative {
     private var next = 0L
     val live = mutableSetOf<Long>()
     val released = mutableListOf<Long>()
@@ -38,6 +41,10 @@ internal class FakePlaybackManifestNative : PlaybackManifestNative {
     var profile81Result = Code.OK
     var checkResult = Code.OK
     val verdicts = ArrayDeque<Outcome<AuVerdict>>()
+    var openLiveResult: Code? = null
+    /** What each [append] answers, in turn (DV4.20). */
+    val appends = ArrayDeque<Outcome<LiveProgress>>()
+    var skipResult = Code.OK
 
     private fun handle(): Long = (++next).also { live += it }
 
@@ -51,6 +58,17 @@ internal class FakePlaybackManifestNative : PlaybackManifestNative {
         calls += "parse"
         parseResult?.let { return Outcome.Failed(it) }
         return Outcome.Ok(ManifestHandle(handle()))
+    }
+
+    override fun openLive(header: ByteArray): Outcome<LiveManifestHandle> {
+        calls += "openLive"
+        openLiveResult?.let { return Outcome.Failed(it) }
+        return Outcome.Ok(LiveManifestHandle(handle()))
+    }
+
+    override fun append(live: LiveManifestHandle, chunk: ByteArray): Outcome<LiveProgress> {
+        calls += "append ${live.value} ${String(chunk)}"
+        return appends.removeFirst()
     }
 
     override fun checkSource(
@@ -163,6 +181,11 @@ internal class FakePlaybackManifestNative : PlaybackManifestNative {
     ): Outcome<AuVerdict> {
         calls += "next ${matcher.value} $pts $offset+$length $laced"
         return verdicts.removeFirstOrNull() ?: Outcome.Ok(AuVerdict.Fallback)
+    }
+
+    override fun skipPending(matcher: MatcherHandle): Code {
+        calls += "skip ${matcher.value}"
+        return skipResult
     }
 
     override fun reset(matcher: MatcherHandle): Code {

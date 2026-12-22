@@ -232,6 +232,38 @@ class ShotListDvRpuSourceTest {
     }
 
     @Test
+    fun `a live manifest's pending AU gets the fallback, and the matcher skips to a later keyframe`() {
+        val native = FakePlaybackManifestNative()
+        val session = (PlaybackManifestSession.openLive("{}".toByteArray(), native) as Outcome.Ok).value
+        var drops = 0
+        val rpus = ShotListTrackRpus(session, fallbackRpus, "live", onDrop = { drops++ }, log = {})
+        native.verdicts += listOf(inject(10), Outcome.Ok(AuVerdict.Pending), Outcome.Ok(AuVerdict.Fallback), inject(20), Outcome.Ok(AuVerdict.Pending))
+        next(rpus, au(0))
+        val waiting = next(rpus, au(40))
+        assertSame(staticRpu, waiting.shot)
+        assertTrue(waiting.providerSwitch)
+        assertSame(staticRpu, next(rpus, au(80)).shot)
+        val joined = next(rpus, au(120))
+        assertArrayEquals(rpuOf(L1(20, 21, 22)).bytes(false), joined.shot.bytes(false))
+        assertTrue(joined.providerSwitch)
+        assertEquals(
+            listOf("next 1 0", "next 1 40", "skip 1", "next 1 80", "next 1 120"),
+            native.calls.filter { it.startsWith("next") || it.startsWith("skip") }.map { it.substringBefore(" 0+") },
+        )
+        assertEquals(0, drops)
+
+        // A skip that fails leaves the matcher at an AU that never comes again: the manifest is dropped.
+        native.skipResult = Code.PANIC
+        assertSame(staticRpu, next(rpus, au(160)).shot)
+        assertEquals(1, drops)
+        val asked = native.calls.size
+        assertSame(staticRpu, next(rpus, au(200)).shot)
+        assertEquals(asked, native.calls.size)
+        rpus.release()
+        assertTrue(native.live.isEmpty())
+    }
+
+    @Test
     fun `a different encode rejected by the matcher mid-stream gets the fallback from that AU on, seeks included`() {
         val native = FakePlaybackManifestNative()
         val rpus = shotList(native)

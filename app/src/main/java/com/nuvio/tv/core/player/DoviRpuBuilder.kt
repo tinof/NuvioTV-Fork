@@ -20,6 +20,10 @@ import android.util.Log
  * [Code.UNKNOWN_HANDLE] too. [PlaybackManifestSession] owns them for one playback. DV4.14 writes the
  * look a manifest carries ([renderManifestShot], [manifestLookName]; [DvManifestLook]), and DV8.5 puts a
  * manifest shot's look into an RPU a Dolby Vision track delivers ([upgradeCmV40Look]).
+ *
+ * DV4.20 reads a manifest that is still being made (hdr-analyze `docs/LIVE_MANIFEST.md`): [openLiveManifest]
+ * takes its header, [appendLiveChunk] its chunks, and an AU that no chunk covers yet is [AuVerdict.Pending]
+ * ([skipPending]). Its handle is its own matcher too ([LiveManifestHandle]).
  */
 internal object DoviRpuBuilder {
     private const val TAG = "DoviRpuBuilder"
@@ -31,7 +35,7 @@ internal object DoviRpuBuilder {
      */
     enum class Code(val value: Int) {
         OK(0),
-        // 1-7: dovi_rpu_builder's Error::code.
+        // 1-10: dovi_rpu_builder's Error::code.
         INVALID_COMPOSER(1),
         BLOCK_LEVEL(2),
         OUT_OF_RANGE(3),
@@ -41,9 +45,19 @@ internal object DoviRpuBuilder {
         HDR10_PLUS_NO_PEAK(6),
         /** The crate failed after its own checks passed: an internal failure. */
         RPU(7),
-        /** The playback manifest does not parse, or does not describe this file, track, composer or profile. */
+        /**
+         * The playback manifest does not parse, or does not describe this file, track, composer or profile. Also
+         * a live manifest's header or chunk that does not parse or does not fit, another file's chunk included.
+         */
         MANIFEST(8),
-        /** A null or wrong-length array, an unknown enum value, a value that does not fit its field. */
+        /** [appendLiveChunk]: a chunk with this index is there already. The caller goes on with the next one. */
+        LIVE_CHUNK_HELD(9),
+        /** [appendLiveChunk]: a chunk before this one is missing. */
+        LIVE_CHUNK_GAP(10),
+        /**
+         * A null or wrong-length array, an unknown enum value, a value that does not fit its field, or a shot the
+         * manifest does not have (yet).
+         */
         BAD_ARGUMENT(20),
         /** Never created, or already released. */
         UNKNOWN_HANDLE(21),
@@ -82,6 +96,23 @@ internal object DoviRpuBuilder {
     @JvmInline
     value class MatcherHandle internal constructor(val value: Long)
 
+    /**
+     * A manifest that is still being made, in the native table (DV4.20). It is one handle: as [manifest] it goes
+     * to the manifest calls, as [matcher] to [matchAu], [skipPending] and [resetMatcher]. [createMatcher] refuses
+     * it. Release it once, as its [manifest].
+     */
+    @JvmInline
+    value class LiveManifestHandle internal constructor(val value: Long) {
+        val manifest: ManifestHandle get() = ManifestHandle(value)
+        val matcher: MatcherHandle get() = MatcherHandle(value)
+    }
+
+    /**
+     * How far a live manifest reaches. Every picture below the presentation index [coveredTo] has its shot;
+     * [nextChunk] is the index of the chunk that comes next; [complete] once the last one is there.
+     */
+    data class LiveProgress(val coveredTo: Long, val nextChunk: Long, val complete: Boolean)
+
     /** The manifest coverage class of an injected AU. */
     enum class QualityClass { FULL, APPROXIMATE }
 
@@ -116,6 +147,13 @@ internal object DoviRpuBuilder {
         data object Fallback : AuVerdict
 
         /**
+         * A live manifest has no answer for this AU yet (DV4.20); a finished or complete one never says this. The
+         * matcher stays where it was: ask again for the same AU after [appendLiveChunk], or call [skipPending] and
+         * use the player's own RPU.
+         */
+        data object Pending : AuVerdict
+
+        /**
          * The manifest does not describe this stream, for the rest of the playback (resets too).
          * [decodeIndex] is the table's AU the read was checked against, when there is one.
          */
@@ -130,6 +168,9 @@ internal object DoviRpuBuilder {
 
     /** The length of `nativeMatcherNext`'s out array (`VERDICT_LEN`, `native/rpu_builder/src/manifest.rs`). */
     internal const val VERDICT_LEN = 9
+
+    /** The length of `nativeLiveManifestAppend`'s out array (`APPENDED_LEN`, `native/rpu_builder/src/live.rs`). */
+    internal const val LIVE_PROGRESS_LEN = 3
 
     enum class HlgComposer(internal val value: Int) {
         /** The `dolby_vision` crate's Profile 8.4 preset (`dovi_tool generate`). */
@@ -547,6 +588,38 @@ internal object DoviRpuBuilder {
         return if (codeOut[0] == Code.OK.value) Outcome.Ok(null) else Outcome.Failed(Code.fromNative(codeOut[0]))
     }
 
+    /**
+     * A live manifest (DV4.20) from its header's UTF-8 JSON, still without a chunk. [Code.MANIFEST] when the
+     * header does not parse. The manifest calls work at once; a shot's RPU needs the shot's chunk.
+     */
+    fun openLiveManifest(header: ByteArray): Outcome<LiveManifestHandle> {
+        if (header.size > MAX_MANIFEST_BYTES) return Outcome.Failed(Code.BAD_ARGUMENT)
+        return when (val outcome = handleOutcome(native("nativeLiveManifestOpen") { nativeLiveManifestOpen(header) })) {
+            is Outcome.Ok -> Outcome.Ok(LiveManifestHandle(outcome.value.value))
+            is Outcome.Failed -> outcome
+        }
+    }
+
+    /**
+     * Adds the live manifest's next chunk (UTF-8 JSON), at any point of the playback. A refused chunk changes
+     * nothing: [Code.LIVE_CHUNK_HELD], [Code.LIVE_CHUNK_GAP], [Code.MANIFEST] or [Code.BAD_ARGUMENT]. Any other
+     * failure may come after the library took the chunk.
+     */
+    fun appendLiveChunk(live: LiveManifestHandle, chunk: ByteArray): Outcome<LiveProgress> {
+        if (chunk.size > MAX_MANIFEST_BYTES) return Outcome.Failed(Code.BAD_ARGUMENT)
+        val out = LongArray(LIVE_PROGRESS_LEN)
+        val code = native("nativeLiveManifestAppend") { nativeLiveManifestAppend(live.value, chunk, out) }
+            ?: return Outcome.Failed(Code.UNAVAILABLE)
+        if (code != Code.OK.value) return Outcome.Failed(Code.fromNative(code))
+        return liveProgressOf(out)?.let { Outcome.Ok(it) } ?: Outcome.Failed(Code.UNKNOWN)
+    }
+
+    /** `nativeLiveManifestAppend`'s out array, or null when the fields make no sense. */
+    internal fun liveProgressOf(out: LongArray): LiveProgress? {
+        if (out.size != LIVE_PROGRESS_LEN || out[0] < 1 || out[1] < 1 || out[2] !in 0L..1L) return null
+        return LiveProgress(coveredTo = out[0], nextChunk = out[1], complete = out[2] == 1L)
+    }
+
     /** A matcher for the manifest, waiting for its first IRAP. It outlives a released manifest. */
     fun createMatcher(manifest: ManifestHandle): Outcome<MatcherHandle> =
         when (val outcome = handleOutcome(native("nativeMatcherCreate") { nativeMatcherCreate(manifest.value) })) {
@@ -576,6 +649,13 @@ internal object DoviRpuBuilder {
         if (code != Code.OK.value) return Outcome.Failed(Code.fromNative(code))
         return auVerdictOf(out)?.let { Outcome.Ok(it) } ?: Outcome.Failed(Code.UNKNOWN)
     }
+
+    /**
+     * The caller goes on without the answer to an [AuVerdict.Pending] AU and feeds the AU after it next (DV4.20).
+     * The matcher waits for an IRAP again, as after a seek. A rejection stays.
+     */
+    fun skipPending(matcher: MatcherHandle): Code =
+        code(native("nativeMatcherSkipPending") { nativeMatcherSkipPending(matcher.value) })
 
     /** After a seek or a flush: the matcher waits for an IRAP again. A rejection stays. */
     fun resetMatcher(matcher: MatcherHandle): Code =
@@ -608,6 +688,7 @@ internal object DoviRpuBuilder {
             }
             1L -> AuVerdict.Fallback
             2L -> AuVerdict.Rejected(RejectReason.fromNative(out[7]), out[8].takeIf { it >= 0 })
+            3L -> AuVerdict.Pending
             else -> null
         }
     }
@@ -742,7 +823,7 @@ internal object DoviRpuBuilder {
     @JvmStatic
     private external fun nativeSourceRange81(minNits: Double, maxNits: Double, out: IntArray): Int
 
-    // A builder, a manifest or a matcher.
+    // A builder, a manifest, a matcher or a live manifest.
     @JvmStatic
     private external fun nativeRelease(handle: Long): Int
 
@@ -801,6 +882,18 @@ internal object DoviRpuBuilder {
 
     @JvmStatic
     private external fun nativeMatcherReset(matcher: Long): Int
+
+    // DV4.20: after a pending verdict, go on with the next AU.
+    @JvmStatic
+    private external fun nativeMatcherSkipPending(matcher: Long): Int
+
+    // DV4.20: a live manifest handle > 0, or the negated code.
+    @JvmStatic
+    private external fun nativeLiveManifestOpen(header: ByteArray): Long
+
+    // DV4.20: [coveredTo, nextChunk, complete] in out; the code.
+    @JvmStatic
+    private external fun nativeLiveManifestAppend(live: Long, chunk: ByteArray, out: LongArray): Int
 
     // The upgraded NAL; null with codeOut[0] 0 when the RPU stays as it is, else with the code.
     @JvmStatic

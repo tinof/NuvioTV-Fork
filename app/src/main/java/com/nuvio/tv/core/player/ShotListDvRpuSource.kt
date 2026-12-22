@@ -251,6 +251,8 @@ internal class ShotListDvRpuSource(
  * - [AuVerdict.Inject]: the shot's RPU from the manifest's builder, with the matcher's scene refresh;
  * - [AuVerdict.Fallback] (before the first IRAP after a start or a seek, a non-picture AU, a picture
  *   outside the coverage): [fallback]'s RPU;
+ * - [AuVerdict.Pending] (a live manifest only, DV4.20): [fallback]'s RPU, and the matcher skips to the next
+ *   IRAP in finished shots;
  * - [AuVerdict.Rejected], or a matcher or builder failure: [fallback]'s RPU for the rest of the playback,
  *   seeks included; [onDrop] keeps the file's manifest dropped when the track is prepared again.
  *
@@ -310,6 +312,12 @@ internal class ShotListTrackRpus(
                         fallbackReason = FallbackReason.AFTER_DROP
                     }
                     AuVerdict.Fallback -> fallbackReason = FallbackReason.NO_SHOT
+                    // Only a live manifest says this (DV4.20). Nothing waits for its next chunk yet (DV4.21).
+                    AuVerdict.Pending -> {
+                        val code = session.skipPending()
+                        if (code != Code.OK) drop("the matcher skip failed: $code")
+                        fallbackReason = if (dropped) FallbackReason.AFTER_DROP else FallbackReason.NO_SHOT
+                    }
                     is AuVerdict.Rejected -> {
                         drop("rejected (${verdict.reason}) at decode index ${verdict.decodeIndex ?: "?"}, AU ${au.decodeIndex} of the generation")
                         fallbackReason = FallbackReason.AFTER_DROP
