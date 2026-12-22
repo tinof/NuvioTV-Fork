@@ -76,6 +76,10 @@ class ShieldBuildCurrentTest(unittest.TestCase):
         self.commit("docs/größe.txt", "a path git quotes by default\n")
         self.assert_current(self.docs_only())
 
+    def test_a_docs_path_that_git_always_quotes_is_still_docs(self):
+        self.commit('docs/a"b\\c.txt', "note\n")
+        self.assert_current(self.docs_only())
+
     def test_one_code_commit_after_the_build_needs_a_new_one(self):
         self.commit("ROADMAP.md", "closed\n")
         self.commit("app/src/main/java/Player.kt", "fun play() = 2\n")
