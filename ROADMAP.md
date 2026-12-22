@@ -66,8 +66,8 @@ are in the log; they predate every sync since, so a claim needs a fresh M1 measu
 - **Picture.** With the setting on, HLG plays as Dolby Vision 8.4 with per-shot L1 from an hdr-analyze
   manifest where one exists and static L1 elsewhere (DV4.9), and HDR10+ plays as 8.1 with L1 from its own
   SEI (DV3.1, DV3.4). Plain HDR10 plays native unless "HDR10 from a manifest" is on and the title has one (DV4.13).
-- **Stutter.** The 4K stutter under memory pressure (Q5) has no closed step yet. The same memory limit
-  rules out analysis on the Shield during playback (DV5).
+- **Stutter.** The 4K stutter of October no longer shows: 1 one-frame skip and no direct reclaim in 30 minutes
+  (Q5.2). Analysis on the Shield during playback (DV5, T3) stays parked: a second 4K decode is untested on 3 GB.
 - **Incidents.** 02 (letterbox bars): the `opaque_window` default is reverted and the incident did not
   reproduce (R1, deferred). 01 (composer hang at the switch-back after Stop): a gone activity now skips
   the switch-back on Nvidia (R2.1); the hot-Stop test is R2.4.
@@ -84,12 +84,12 @@ Steps that need a decision or a reading from the owner. Other steps of the same 
 - **Hot-Stop session (R2.4).** The owner must be able to power-cycle the Shield during the session.
 - **Default after measuring (R2.4).** Whether Frame Rate Matching "On - start only" (`START`, which keeps
   the content frame rate after playback) replaces "On - start and stop" as the Nvidia default.
-- **Buffer changes after a clean baseline (Q5.3, Q5.4, Q5.5, Q5.7).** The Q5.2 run of 2026-12-21 showed 1 one-frame skip and no
-  direct reclaim in 30 minutes, against 12 stutter events in 5 minutes in October. Options: keep Q5.3–Q5.5 as
-  written; re-read them first and close them when nothing still fails; close them now. Recommended: re-read
-  first, because the October stutter no longer shows and Q5.7 now only checks that nothing got worse.
 - **CM v4.0 readings (DV8.2).** The owner's A/B on the C9 decides whether the upgrade and each of its
   level switches stay on by default.
+- **HLG look trial (DV4.17).** Deferred by the owner on 2026-12-22 until hdr-analyze's WS4.20 writes a real 8.4
+  look; one C9 session then covers DV4.17 and hdr-analyze's WS4.24.
+- **Analysis during playback (DV1.3).** Deferred by the owner on 2026-12-22: it stays parked, with the T3 steps
+  behind it, until the owner revives it.
 
 ## Progress log
 
@@ -97,6 +97,10 @@ Newest first. One line per step. The full text is in [`docs/ROADMAP_LOG.md`](doc
 
 | Date | Step | Items | Where |
 |------|------|-------|-------|
+| 2026-12-22 | Q5.3, Q5.4, Q5.5 and Q5.7 dropped by the owner: the 30-minute baseline shows almost no stutter, so the buffer changes have nothing left to fix. | Q5 | [log](docs/ROADMAP_LOG.md) |
+| 2026-12-22 | Q5.1 closed by the owner on the Q5.2 run: the frame-gap script measured 30 minutes with no coverage gap; late presents did not occur. | Q5 | [log](docs/ROADMAP_LOG.md) |
+| 2026-12-22 | S3.1 closed: upstream already reads the final memory snapshot off the main thread and times each phase of a Stop. | S3 | [log](docs/ROADMAP_LOG.md) |
+| 2026-12-22 | Q6.2 dropped by the owner: Q6.11 checks the same titles as DTS-HD MA, and Q6.12 checks the plain DTS fallback. | Q6 | [log](docs/ROADMAP_LOG.md) |
 | 2026-12-21 | Q6.7 closed: a surround track the output denies goes to Dolby Digital only when the app's sink also passes its speed, Bluetooth, passthrough-policy and PCM-latch checks; otherwise it decodes to PCM. Builds on the prebuilt FFmpeg AAR keep the old check. | Q6 | [log](docs/ROADMAP_LOG.md), PR #138 |
 | 2026-12-21 | Q1.6 closed: upstream already detects E-AC3 Atmos (JOC) from the first MKV frame and the HUD names it "E-AC3 JOC", with unit tests on JOC frames; no fork code. | Q1 | [log](docs/ROADMAP_LOG.md), PR #137 |
 | 2026-12-21 | Q1.4 closed: on the platform passthrough route a DTS-HD MA title seeks as fast with the plain as with the doubled track buffer (135 against 127 ms) and plays cleanly with neither; the ×2 cap stays (owner). | Q1 | [log](docs/ROADMAP_LOG.md), PR #136 |
@@ -228,64 +232,61 @@ Newest first. One line per step. The full text is in [`docs/ROADMAP_LOG.md`](doc
 
 ## Priorities
 
-Order (owner, 2026-11-14; first set 2026-10-15): what the owner sees in every 4K title; then the
+Order (owner, 2026-11-14; first set 2026-10-15; the stutter priority ended 2026-12-22): the
 baselines every later claim needs and the safety of every Stop; then the owner's goals, sound before
 picture because a wrong passthrough path is invisible until measured; then latency and the UI. The
 conversions are ranked here since 2026-11-14, by step ID. A step that no entry names is not scheduled:
 today that is analysis on the Shield during playback (T3: DV1.3, DV1.7, DV2.6, DV5.2, DV5.4, DV5.5,
-DV5.7, DV5.9, DV5.10, DV5.12), which waits for Q5, and the FEL provider DV7.8, which waits for
-hdr-analyze.
+DV5.7, DV5.9, DV5.10, DV5.12), which the owner keeps parked (2026-12-22), and the FEL provider DV7.8,
+which waits for hdr-analyze.
 
-**Focus (set 2026-12-19):** DV4.15, DV4.16, Q5.2; prove the Profile 8.4 manifest path and report what reaches the injector before the C9 trial. Keep the memory baseline for the next Shield session.
+**Focus (set 2026-12-22):** U1.5, M2.2, Q1.5, Q1.7, Q6.3, Q6.11, Q6.18, Q6.21, Q6.23; sync first, because upstream rewrote the audio path, then one HT-A9 session on that build.
 
-1. **Playback stutter under memory pressure** (Q5). The owner sees it in every 4K title, and the same
-   limit blocks DV5. Outcome: a 4K title plays without the frame skips that memory pressure causes today,
-   and no title fills the app's memory until it is closed. Gate: Q5.7 beats the Q5.2 baseline.
-2. **Device safety and baselines** (M2, M1). Outcome: every speed or smoothness claim can be checked
+1. **Device safety and baselines** (M2, M1). Outcome: every speed or smoothness claim can be checked
    against a measured table for this app and the upstream app, and a test session leaves the Shield as it
    was. Gate: baseline tables for this app and the upstream app in the log.
-3. **Switch-back safety and AFR plan** (R2, Q2). Outcome: stopping a title never hangs the Shield, and
+2. **Switch-back safety and AFR plan** (R2, Q2). Outcome: stopping a title never hangs the Shield, and
    every title starts and stays at its own frame rate, also right after another title. Gate: the
    mitigation ships; the re-entry test passes.
-4. **Passthrough and transcode correctness** (Q1, Q6). Outcome: TrueHD, DTS-HD MA and Atmos reach the
+3. **Passthrough and transcode correctness** (Q1, Q6). Outcome: TrueHD, DTS-HD MA and Atmos reach the
    HT-A9 unchanged through seeks, pauses and input switches, and stereo AAC arrives as DTS-HD MA in sync.
    Gate: AVR readings recorded for TrueHD, DTS-HD MA and E-AC3; the `hbr_iec` default decided; the open Q6
    checks closed.
-5. **Dolby Vision from a manifest** (DV4.17, DV4.18, DV4.19, DV4.11).
+4. **Dolby Vision from a manifest** (DV4.17, DV4.18, DV4.19, DV4.11).
    Outcome: on Shield Pro the owner can verify a prepared HLG grade and compare it with measured
    playback on the C9. Gate: DV4.19 for HLG, or DV4.17 if the owner accepts measured L1 after a negative
    trial. Finish the separate HDR10 RPU comparison in DV4.11.
-6. **Start and Stop latency** (S1, S3). Outcome: a title starts sooner after the click, and Stop returns
+5. **Start and Stop latency** (S1, S3). Outcome: a title starts sooner after the click, and Stop returns
    to the UI without a freeze. Gate: click → playing and the Stop stall beat the M1 baseline.
-7. **Seek and thumbnails** (S2). Outcome: seek thumbnails cost no dropped frames and no noticeable CPU or
+6. **Seek and thumbnails** (S2). Outcome: seek thumbnails cost no dropped frames and no noticeable CPU or
    memory while a 4K remux plays, and they never hold up a seek. Gate: CPU, native heap and drops with
    thumbnails on within the S2 tolerance of thumbnails off. The measured 43 % CPU load comes before UI
    tuning.
-8. **Small correctness fixes** (R3). Outcome: if the saved settings are ever lost or corrupt, the Shield
+7. **Small correctness fixes** (R3). Outcome: if the saved settings are ever lost or corrupt, the Shield
    still gets its Nvidia player defaults. Gate: unit tests.
-9. **Conversion correctness** (DV3.2, DV3.3, DV2.9, DV7.1, DV7.2, DV7.3, DV7.4, DV7.5, DV7.6,
+8. **Conversion correctness** (DV3.2, DV3.3, DV2.9, DV7.1, DV7.2, DV7.3, DV7.4, DV7.5, DV7.6,
    DV7.7). Outcome: converted Dolby Vision is right from the first frame and after every seek, and a
    damaged Profile 7 title falls back instead of crashing the app. Gate: the HLG static session finished
    and no libdovi abort path reachable from a Profile 7 title.
-10. **UI frames and navigation** (S4). Outcome: Home and navigation answer every key press without
+9. **UI frames and navigation** (S4). Outcome: Home and navigation answer every key press without
     dropped frames, at least as smoothly as the upstream app, at the refresh rate the owner chose. Gate:
     the M1 journeys beat the baseline and the upstream app at the chosen refresh rate.
-11. **Frame pacing, listener leak, decode-path bugs** (Q3, Q4). Outcome: video frames arrive evenly,
+10. **Frame pacing, listener leak, decode-path bugs** (Q3, Q4, Q5). Outcome: video frames arrive evenly,
     playing many titles in a row leaks nothing, and the TV shows the right Dolby Vision mode for each
     profile.
-12. **Media3 backports** (E1), only on a symptom; the ready grace is startable. Outcome: starts and seeks
+11. **Media3 backports** (E1), only on a symptom; the ready grace is startable. Outcome: starts and seeks
     show no brief false buffering, and other engine fixes come in only when the Shield's logs show the
     problem they fix.
-13. **Manifest reach** (DV4.12, DV4.2, DV4.3, DV1.1, DV5.1). The per-shot curve in the manifest (DV4.12) and the live
+12. **Manifest reach** (DV4.12, DV4.2, DV4.3, DV1.1, DV5.1). The per-shot curve in the manifest (DV4.12) and the live
     server for a title no manifest was made for (DV4.2, DV4.3, with the renderer replacement). Outcome: a
     title nobody prepared a manifest for still gets per-shot Dolby Vision from a PC on the LAN, and
     prepared manifests carry each shot's tone curve. Gate: each step's own.
-14. **Analysis on the Shield while idle, T2** (DV1.2, DV1.5, DV1.6, DV2.5, DV5.11, DV5.3, DV5.8, DV5.6). It buys independence from the PC, nothing else, so it comes after the manifest path. Outcome: the
+13. **Analysis on the Shield while idle, T2** (DV1.2, DV1.5, DV1.6, DV2.5, DV5.11, DV5.3, DV5.8, DV5.6). It buys independence from the PC, nothing else, so it comes after the manifest path. Outcome: the
     Shield prepares the next episode's Dolby Vision metadata by itself while idle, so per-shot Dolby
     Vision works without the PC. Gate: DV5.6.
-15. **Diagnostics and docs** (M3, D1). Outcome: the HUD shows audio stalls, and a test fails only for a
+14. **Diagnostics and docs** (M3, D1). Outcome: the HUD shows audio stalls, and a test fails only for a
     real reason, never by chance.
-16. **Upstream** (U1). The sync (U1.5) runs whenever the drift issue says a batch is due; its cost steps
+15. **Upstream** (U1). The sync (U1.5) runs whenever the drift issue says a batch is due; its cost steps
     follow. Upstream pull requests are deferred. Outcome: the fork is never more than a week behind
     upstream, and each sync costs less of the owner's time.
 
@@ -394,69 +395,14 @@ hdr-analyze.
 
 ### Q5: memory pressure and frame skips
 
-- **Status:** Open. Q5.8 and the Q5.2 baseline are done, the baseline nearly clean ([log](docs/ROADMAP_LOG.md));
-  Q5.1's gate is pending, and Q5.3–Q5.7 are open, Q5.3–Q5.5 and Q5.7 waiting for the owner.
-- In 5 minutes of a 4K HDR title with DTS-HD passthrough over Wi-Fi, SurfaceFlinger showed 12 stutter
-  events: 10 app-side skips of 1–7 frames and 2 late presents.
-  - 11 of the 12 fell in windows of heavy page-cache refaulting, and the worst coincided with the only
-    direct-reclaim burst.
-  - This is a correlation; it is not yet shown to be the cause.
-- The player holds a 500 MB buffer on 3 GB boxes (`BufferSizing.kt:17`).
-- Pressure handling reacts only to the system `lowMemory` flag (`BufferMemoryKeeper.kt:126`), sampled only
-  in the 10 s `BUFFER:` log block (`PlayerRuntimeControllerPlaybackEvents.kt:397-408`).
-- The restore steps let the buffer grow back into reclaim (`BufferMemoryKeeper.kt:138-141`).
-- **Decided 2026-11-17 (owner):** Q5.8 comes first, and the Q5.2 baseline runs on the build that has its
-  fix. Q5.3 to Q5.5 wait for that baseline (`Needs: Q5.2`) and are re-read against the current
-  `BufferMemoryKeeper` before they are built: it already has margin checks, capped growth and a 60 s hold.
-- **Decided 2026-12-21 (owner):** Q5.2 closes on one 30-minute run instead of three, and Q5.7 runs once
-  against it. No in-app session logging. The fixed title, its segment and the build are noted in the local
-  session folder `~/shield-snapshots/20261219-1756-q5-2-baseline/q5-2-title.txt`.
-- [Q5.1][desk][device] Commit `scripts/shield_frame_gaps.py` with a `.gitignore` exception, as in M2.1.
-  - It takes `--serial`, wraps every adb call in a timeout and is read-only.
-  - It resolves the PID and the SurfaceView layer from the package, and drops SurfaceFlinger frames from
-    before the capture started.
-  - It reports coverage gaps.
-  - It reports app-side skips against late presents, next to vmstat, GC and SIGKILL exits. A kill is named
-    lmkd only when an lmkd line confirms it.
-  - Gate: a dry run on the Shield shows both event classes with no coverage gap. The Q5.2 run of 2026-12-21
-    showed app-side skips only, so it does not close this gate. Landed: PR #89; gate pending.
-- [Q5.3][desk] Proactive pressure.
-  - Sample MemAvailable at a bounded cadence of its own (for example every 2 s while playing), not only in
-    the 10 s `BUFFER:` block.
-  - Raise LOW when `availMb − thresholdMb` falls below `SYSTEM_MARGIN_MB` + a margin, not only on
-    `lowMemory`.
-  - Add a `debug.nuvio.*` switch for the margin.
-  - Gate: unit tests, including a pressure burst shorter than 10 s.
-  - Needs: Q5.2.
-- [Q5.4][desk] Nvidia default: an automatic budget of about 300 MB on 3 GB `mdarcy` (`BufferSizing.kt:17`).
-  - Since the sync of 2026-10-31 a sized-down budget grows back towards 500 MB on `mdarcy` (c5b872833,
-    `BufferMemoryKeeper.tendGrowth`), and `spareMb` lost the 32 MB arena reserve. This step and Q5.5 must cover
-    that path, and the Q5.2 baseline needs a build with it. Line references here predate that sync.
-  - Count the parallel chunk window inside the budget (`BufferSizing.kt:81`). Since the sync of 2026-10-26,
-    `spareMb` keeps a 28 MB margin (47d1c5834) instead of 100 + 40 MB, so measure the baseline again first. Since
-    the sync of 2026-12-02 the margin is 164 MB when swap is used up at a film's start on boxes of up to 3.2 GB
-    (`BufferSizing.sizingMarginMb`), which the Shield with full swap is.
-  - Gate it by `DeviceProfile`, with a revert switch and a row in `docs/shield-todo.md`.
-  - Gate: unit test.
-  - Needs: Q5.2.
-- [Q5.5][desk] Hysteresis.
-  - Ease a level only when the room covers the added amount plus a margin, and hold 3–5 min after a
-    critical event (`BufferMemoryKeeper.kt:138-141`, `:248`).
-  - Keep trimming idle memory while pressure lasts, at most every 30 s, and log only trims that free
-    memory (`:133`).
-  - Gate: unit tests, including allocations that go idle after a level change.
-  - Needs: Q5.2.
+- **Status:** Partial. The stutter no longer shows (Q5.2), and the owner dropped the buffer changes Q5.3–Q5.5
+  and their check Q5.7 on 2026-12-22 ([log](docs/ROADMAP_LOG.md)). Open: Q5.6.
 - [Q5.6][device][new-build] Find the large-object churn (17–27 MB of large objects freed per GC, every 3–6 s
   during playback).
   - Use a `.shielddbg` debuggable build, heap dumps or allocation tracking only (M2).
   - First suspects: the per-access-unit copy in `IecPassthroughAudioSink.kt:1059` and the 8-frame burst
     pool (`:1177`).
   - Gate: allocation sites named in the log.
-- [Q5.7][device][new-build] The Q5.2 run on a build of HEAD plus Q5.3–Q5.5, with everything else the same.
-  - Gate: in one 30-minute run, no more skips and direct-reclaim windows than the Q5.2 baseline (1 skip,
-    0 windows), no rebuffers, and buffer ahead never under 8 s (owner, 2026-12-21: no worse than the
-    baseline, since a baseline of 0 windows cannot be beaten).
-  - Needs: Q5.2, Q5.3, Q5.4, Q5.5.
 
 ### Q6: Transcode AAC to DTS
 
@@ -481,10 +427,6 @@ hdr-analyze.
   - 2026-10-22: the HT-A9 shows DTS-HD MA for a 48 kHz AAC 2.0 title; the log and AudioFlinger agree
     (stereo kept, DIRECT `AUDIO_FORMAT_DTS_HD`, 2 channels; decoder thread about 20 % of one core).
   - After the merge, delete the CI-only branch `ci/Q6-ffmpeg-aar` on the fork (it holds no DTS-HD code).
-- [Q6.2][device][owner][new-build] Toggle on; play AAC 2.0 at 48 kHz and at 44.1 kHz, a mono title and an
-  HE-AACv2 title. Gate: logcat `DTS transcode:` line, `dumpsys media.audio_flinger` shows a DIRECT DTS
-  output at 48 kHz, the HUD shows "DTS transcode", and the HT-A9 shows DTS with Neural:X.
-  48 kHz AAC 2.0 confirmed 2026-10-21; 44.1 kHz, mono and HE-AACv2 pending. Needs: Q6.1.
 - [Q6.3][device][owner][new-build] Sync and controls: a flash-and-beep clip as DTS against PCM (offset
   within 20 ms), 20 seeks, pause/resume, speed 1.25x (PCM) and back (DTS) in both decoder modes, play to
   the end, resume at 30 min, track switch AAC 2.0 ↔ E-AC3 5.1 ↔ AAC 5.1, Bluetooth during playback.
@@ -531,10 +473,11 @@ hdr-analyze.
   `dcaxll_51_chid_video.mkv` (every channel from its own speaker, LFE included), seeks, pause, the end of a title,
   and a switch between a 5.1 and a 2.0 track. Gate: the HT-A9 shows DTS-HD MA 5.1, no `audioSinkError`, no repeated
   underruns. One 48 kHz 5.1 title played flawlessly on 2026-12-12 (DESIGN.md §11).
-- [Q6.19][desk] Turn on adaptive prediction (`max_adapt_order` 15 in `dtshd_stage.c`) once the HT-A9 has played
-  `dcaxll_stereo_tones_lpc_video.mkv` from `dts-hdma/out/hw-test/with-video/` as DTS-HD MA with sound (owner). It
-  roughly halves the XLL bit rate of decoded AAC; the audio stays lossless either way. Gate: host test
-  bit-exact with the option on, then Q6.11 on the device.
+- [Q6.23][device][owner] Play `dcaxll_stereo_tones_lpc_video.mkv` from `dts-hdma/out/hw-test/with-video/` on the
+  HT-A9. Gate: the HT-A9 shows DTS-HD MA and the tones are heard; the reading is in the log.
+- [Q6.19][desk] Turn on adaptive prediction (`max_adapt_order` 15 in `dtshd_stage.c`). It roughly halves the XLL bit
+  rate of decoded AAC; the audio stays lossless either way. Gate: host test bit-exact with the option on, then
+  Q6.11 on the device. Needs: Q6.23.
 
 ## Snappiness
 
@@ -576,10 +519,8 @@ hdr-analyze.
 
 ### S3: Stop freeze
 
-- **Status:** Open. Finding P-08. Not skeptic-checked.
-- [S3.1][desk] Take the `MEM_FINAL` snapshot off the main thread, and time snapshot, stop, surface clear and
-  release separately (`PlayerMemoryReporter.kt:80-83`). Stop and surface clearing already run before release
-  (`PlayerRuntimeControllerLifecycle.kt:90-94`); do not reorder them. Gate: phase times logged.
+- **Status:** Partial. Upstream times each Stop phase and reads the memory snapshot off the main thread (S3.1,
+  [log](docs/ROADMAP_LOG.md)). Open: S3.2. Finding P-08, not skeptic-checked.
 - [S3.2][device][new-build] Ten Stops: main-thread stall and JankStats on the player route. Gate: beats the M1
   baseline. Needs: S3.1, M1.4.
 
@@ -617,8 +558,12 @@ hdr-analyze.
 
 ### M2: device-safety protocol
 
-- **Status:** Done (M2.1, PR #21). The Shield is in daily use; every session leaves it as it was. This
-  item stays as the protocol every device session follows.
+- **Status:** Partial. The snapshot and restore scripts are done (M2.1, PR #21); open: M2.2. The Shield is in daily
+  use, and this item stays as the protocol every device session follows.
+- [M2.2][desk] The `new-build` probe in `.claude/workflow.md` accepts an installed build when only Markdown and
+  `docs/` changed since its commit. Today every roadmap edit marks the build as outdated and blocks the
+  `new-build` steps. Gate: run against a build log fixture, the probe passes with only docs commits after the build
+  and fails with one code commit after it.
 - **Before a session**, save to a dated local folder: `settings list global`, `secure` and `system`;
   `getprop | grep debug.nuvio`; the display mode from `dumpsys display`; `pm list packages
   --show-versioncode`; the installed path and SHA-256 of `com.nuvio.tv.test.shield`.
@@ -792,7 +737,7 @@ hdr-analyze.
 ### D1: docs and hygiene
 
 - **Status:** Partial. The `docs/shield-todo.md` corrections, D1.1's translations (PR #86) and D1.5's
-  `ContinueWithoutAccountTest` race (PR #94) are done (log); D1.3 and D1.4 are open. Findings A-M1, A-M5, A-M6, B6, C12, W5, H6, H7, P-09, P-10.
+  `ContinueWithoutAccountTest` race (PR #94) are done (log); D1.3, D1.4 and D1.6 are open. Findings A-M1, A-M5, A-M6, B6, C12, W5, H6, H7, P-09, P-10.
 - [D1.3][desk] `PlayerLoadingSourcePreferencesTest` "image subtitle size stays independent of text and other
   profiles" failed once in CI on PR #74 (1 of 10051 tests) and passed on the rerun; the change did not touch
   it. Find what makes it order- or timing-dependent and fix the test or its setup. Gate: the cause named in
@@ -801,6 +746,10 @@ hdr-analyze.
   in CI on PR #81 (with `ContinueWithoutAccountTest`), and the change did not touch it. Find what makes it
   order- or timing-dependent and fix the test or its setup. Gate: the cause named in the log and the test green
   in repeated runs.
+- [D1.6][desk] Trim `ROADMAP.md` towards 48 KB: move the progress table, Done blocks and measurements to
+  `docs/ROADMAP_LOG.md` (each step already has its full text there), drop the row rule from "How to update", and
+  correct the two "open Q5.4" notes in `docs/shield-todo.md`. Gate: `roadmap-ready.sh` prints the same rows and
+  `ready` hash before and after, and no step text is lost.
 - Closed by the sync of 2026-10-26: D1.2, the settings label for libass. Upstream's atlas pipeline (4f2fd58e2)
   always renders the same way and the settings no longer offer a render type, so there is no label to fix.
 - Closed: the Shield thermal threshold is not readable without root on SE 9.2.4; it stays unset.
@@ -954,9 +903,8 @@ stays off. Every device session follows [M2](#m2-device-safety-protocol).
 - [DV1.2][device] G-A probe for PQ and HLG. The capability list is answered (log, 2026-11-14); the probe
   starts at the `ImageReader` on the HEVC decoder. Gate: the report in the log and the G-A rows of the
   qualification matrix set to pass or fail.
-- [DV1.3][device] G-B probe per mode at 4K24 and 4K60. A second 4K decode sits behind the memory limit
-  Q5 works on, so the probe waits for it (owner, 2026-11-14). Gate: the report in the log and the G-B rows
-  of the qualification matrix set to pass or fail. Needs: Q5.7.
+- [DV1.3][device] G-B probe per mode at 4K24 and 4K60. Parked by the owner (2026-12-22); a second 4K decode is untested on 3 GB. Gate: the report in the log and the G-B rows
+  of the qualification matrix set to pass or fail.
 - [DV1.5][desk] In hdr-analyze, measure what decimation costs: per-shot L1 at sample rates 2 and 3,
   downscale 2 and 4, without top-layer `_N` pictures and IRAP only, against full analysis on the
   validation corpus. Gate: error table in hdr-analyze `docs/VALIDATION.md`.
@@ -1043,15 +991,17 @@ stays off. Every device session follows [M2](#m2-device-safety-protocol).
 - hdr-analyze owns analysis, calibration and look selection. The add-on owns delivery and rollback.
   Nuvio reads the validated shot data. Reuse DV4.14, including `debug.nuvio.dv_manifest_look`.
   DV4.12's 8.1 reshaping and DV8's source-RPU upgrade are independent of these version 1 trials.
+- **Decided 2026-12-22 (owner):** DV4.17 waits for hdr-analyze's WS4.20. The C9 showed the 8.4 L3 and L8 pulses
+  through Jellyfin on 2026-12-21 (WS4.11), and a session now would be repeated for WS4.24.
 - [DV4.17][device][owner][new-build][reassess] Run the player half of hdr-analyze WS4.11 with
-  its pulse assets as soon as available. Compare pre-injected and manifest versions on the
-  same Shield Pro → Nuvio → C9 chain. Record APK, native pin, output mode and TV settings.
+  its pulse assets, once hdr-analyze's WS4.20 writes a real 8.4 look and in one session with its
+  WS4.24. Compare pre-injected and manifest versions on the same Shield Pro → Nuvio → C9 chain. Record APK, native pin, output mode and TV settings.
   Gate: dump and match RPUs by presentation time across a seek, including the neutral and
   L1/8.1 controls. Record the owner's response to isolated L3, L8 power and saturation pulses.
   Return results to WS4.11. If output differs, diagnose transport first. If only one control
   works, test just that control next. If neither works despite verified injection, record
   the owner’s verdict and move DV4.18 and DV4.19 to the log as deferred before closing DV4.17.
-  Keep measured HLG and update priority 5 and record the result for WS4.11 and H1.37. Needs: DV4.15, DV4.16.
+  Keep measured HLG, update the manifest priority and record the result for WS4.11 and H1.37. Needs: DV4.15, DV4.16.
 - [DV4.18][desk] Once hdr-analyze produces graded 8.4 fixtures (WS4.20 and WS4.13, as
   applicable), compare actual manifests against the matching offline RPUs. Follow
   `native/rpu_builder/README.md` for pin and fixture updates only where required.
@@ -1093,7 +1043,7 @@ stays off. Every device session follows [M2](#m2-device-safety-protocol).
 #### DV5: T2 and T3, analysed on the Shield
 
 - **Status:** Open. T2 (idle analysis) is the target and depends on G-A and G-F. T3 (during playback)
-  also needs G-B and is not scheduled until Q5.7 passes (owner, 2026-11-14), through DV1.3.
+  also needs G-B and stays parked, through DV1.3 (owner, 2026-12-22).
 - [DV5.11][device] Vulkan frame import and synchronization (`ash` or C++): fences, image lifetime,
   buffer reuse. Gate: the G-A lifetime, fence and reuse tests pass on the Shield. Needs: DV1.2.
 - [DV5.3][desk] PQ statistics and reductions in Vulkan: workgroup-local histograms and partial sums, a
@@ -1220,7 +1170,8 @@ stays off. Every device session follows [M2](#m2-device-safety-protocol).
   within 16 codes of the desktop; for approximation policies, the error table of DV1.5 decides.
 - Whether static HDR10 → 8.1 is ever on by default (after G-E).
 - Decided 2026-11-14: a PC running hdr-analyze is an acceptable dependency. Manifests made ahead of time
-  are the main path (DV4); on the Shield only idle analysis (T2) is scheduled, and T3 waits for Q5.7.
+  are the main path (DV4); on the Shield only idle analysis (T2) is scheduled.
+- Decided 2026-12-22: T3 stays parked until the owner revives it; Q5.7, which it waited for, was dropped.
 - Whether Profile 7 FEL titles stay on mode 2 on Nvidia after DV7.7, and whether an RPU-only FEL
   provider (DV7.8) is wanted once hdr-analyze has measured what it gains; a default change needs
   FEL_PLAN gate 6 (real playback against dual-layer playback of the disc).

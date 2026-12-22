@@ -10,6 +10,102 @@ from the second. Line numbers are as of commit 8db45982c.
 From 2026-10-16, roadmap steps carry stable IDs (`<item>.<n>`, for example `R2.1`), and entries from then
 on name the step ID and the PR.
 
+## 2026-12-22: Q5.3, Q5.4, Q5.5 and Q5.7 dropped (owner)
+
+- [Q5.3][desk] Proactive pressure.
+  - Sample MemAvailable at a bounded cadence of its own (for example every 2 s while playing), not only in
+    the 10 s `BUFFER:` block.
+  - Raise LOW when `availMb − thresholdMb` falls below `SYSTEM_MARGIN_MB` + a margin, not only on
+    `lowMemory`.
+  - Add a `debug.nuvio.*` switch for the margin.
+  - Gate: unit tests, including a pressure burst shorter than 10 s.
+  - Needs: Q5.2.
+- [Q5.4][desk] Nvidia default: an automatic budget of about 300 MB on 3 GB `mdarcy` (`BufferSizing.kt:17`).
+  - Since the sync of 2026-10-31 a sized-down budget grows back towards 500 MB on `mdarcy` (c5b872833,
+    `BufferMemoryKeeper.tendGrowth`), and `spareMb` lost the 32 MB arena reserve. This step and Q5.5 must cover
+    that path, and the Q5.2 baseline needs a build with it. Line references here predate that sync.
+  - Count the parallel chunk window inside the budget (`BufferSizing.kt:81`). Since the sync of 2026-10-26,
+    `spareMb` keeps a 28 MB margin (47d1c5834) instead of 100 + 40 MB, so measure the baseline again first. Since
+    the sync of 2026-12-02 the margin is 164 MB when swap is used up at a film's start on boxes of up to 3.2 GB
+    (`BufferSizing.sizingMarginMb`), which the Shield with full swap is.
+  - Gate it by `DeviceProfile`, with a revert switch and a row in `docs/shield-todo.md`.
+  - Gate: unit test.
+  - Needs: Q5.2.
+- [Q5.5][desk] Hysteresis.
+  - Ease a level only when the room covers the added amount plus a margin, and hold 3–5 min after a
+    critical event (`BufferMemoryKeeper.kt:138-141`, `:248`).
+  - Keep trimming idle memory while pressure lasts, at most every 30 s, and log only trims that free
+    memory (`:133`).
+  - Gate: unit tests, including allocations that go idle after a level change.
+  - Needs: Q5.2.
+- [Q5.7][device][new-build] The Q5.2 run on a build of HEAD plus Q5.3–Q5.5, with everything else the same.
+  - Gate: in one 30-minute run, no more skips and direct-reclaim windows than the Q5.2 baseline (1 skip,
+    0 windows), no rebuffers, and buffer ahead never under 8 s (owner, 2026-12-21: no worse than the
+    baseline, since a baseline of 0 windows cannot be beaten).
+  - Needs: Q5.2, Q5.3, Q5.4, Q5.5.
+- **Decided 2026-12-22 (owner):** drop the three buffer changes and their check run; not taken: a re-read against the
+  current buffer code first. The Q5.2 run of 2026-12-21 showed 1 one-frame skip and no direct reclaim in 30 minutes,
+  against 12 stutter events in 5 minutes in October.
+- The stutter priority ended with them (owner). Q5.6 moved to the frame pacing and decode-path priority. T3, which
+  waited for Q5.7, stays parked (owner).
+- **Context of the Q5 item until this day:**
+- **Status:** Open. Q5.8 and the Q5.2 baseline are done, the baseline nearly clean ([log](docs/ROADMAP_LOG.md));
+  Q5.1's gate is pending, and Q5.3–Q5.7 are open, Q5.3–Q5.5 and Q5.7 waiting for the owner.
+- In 5 minutes of a 4K HDR title with DTS-HD passthrough over Wi-Fi, SurfaceFlinger showed 12 stutter
+  events: 10 app-side skips of 1–7 frames and 2 late presents.
+  - 11 of the 12 fell in windows of heavy page-cache refaulting, and the worst coincided with the only
+    direct-reclaim burst.
+  - This is a correlation; it is not yet shown to be the cause.
+- The player holds a 500 MB buffer on 3 GB boxes (`BufferSizing.kt:17`).
+- Pressure handling reacts only to the system `lowMemory` flag (`BufferMemoryKeeper.kt:126`), sampled only
+  in the 10 s `BUFFER:` log block (`PlayerRuntimeControllerPlaybackEvents.kt:397-408`).
+- The restore steps let the buffer grow back into reclaim (`BufferMemoryKeeper.kt:138-141`).
+- **Decided 2026-11-17 (owner):** Q5.8 comes first, and the Q5.2 baseline runs on the build that has its
+  fix. Q5.3 to Q5.5 wait for that baseline (`Needs: Q5.2`) and are re-read against the current
+  `BufferMemoryKeeper` before they are built: it already has margin checks, capped growth and a 60 s hold.
+- **Decided 2026-12-21 (owner):** Q5.2 closes on one 30-minute run instead of three, and Q5.7 runs once
+  against it. No in-app session logging. The fixed title, its segment and the build are noted in the local
+  session folder `~/shield-snapshots/20261219-1756-q5-2-baseline/q5-2-title.txt`.
+- **Resolution:** closed by the owner's decision in the steering session of 2026-12-22. No code changes.
+
+## 2026-12-22: Q5.1 Frame-gap script closed on the Q5.2 run (owner)
+
+- [Q5.1][desk][device] Commit `scripts/shield_frame_gaps.py` with a `.gitignore` exception, as in M2.1.
+  - It takes `--serial`, wraps every adb call in a timeout and is read-only.
+  - It resolves the PID and the SurfaceView layer from the package, and drops SurfaceFlinger frames from
+    before the capture started.
+  - It reports coverage gaps.
+  - It reports app-side skips against late presents, next to vmstat, GC and SIGKILL exits. A kill is named
+    lmkd only when an lmkd line confirms it.
+  - Gate: a dry run on the Shield shows both event classes with no coverage gap. The Q5.2 run of 2026-12-21
+    showed app-side skips only, so it does not close this gate. Landed: PR #89; gate pending.
+- **Decided 2026-12-22 (owner):** close it on the Q5.2 run. The script captured 30 minutes with no coverage gap and
+  reported app-side skips; late presents did not occur, so that half of the gate stays unproven.
+- **Resolution:** the script is in the repo (PR #89) and measured the Q5.2 baseline.
+
+## 2026-12-22: S3.1 Stop phases timed and the memory snapshot off the main thread (upstream)
+
+- [S3.1][desk] Take the `MEM_FINAL` snapshot off the main thread, and time snapshot, stop, surface clear and
+  release separately (`PlayerMemoryReporter.kt:80-83`). Stop and surface clearing already run before release
+  (`PlayerRuntimeControllerLifecycle.kt:90-94`); do not reorder them. Gate: phase times logged.
+- **Covered by upstream:** `PlayerMemoryReporter.stopSampling` reads the memory map on its own background-priority
+  thread, 3 s after the player closes. `PlayerTeardownTiming` writes one `PLAYER_TEARDOWN` line with the time of
+  pause, stop, surface detach and release. When the screen is left, upstream skips the surface detach
+  (`PlayerTeardownOrder.beforeRelease`).
+- **Evidence:** read in the code of `perf/shield-pass` on 2026-12-22. Not measured on the Shield; that is S3.2.
+- **Resolution:** closed as covered by upstream, by the owner's choice in the steering session of 2026-12-22.
+
+## 2026-12-22: Q6.2 Plain DTS listening check dropped (owner)
+
+- [Q6.2][device][owner][new-build] Toggle on; play AAC 2.0 at 48 kHz and at 44.1 kHz, a mono title and an
+  HE-AACv2 title. Gate: logcat `DTS transcode:` line, `dumpsys media.audio_flinger` shows a DIRECT DTS
+  output at 48 kHz, the HUD shows "DTS transcode", and the HT-A9 shows DTS with Neural:X.
+  48 kHz AAC 2.0 confirmed 2026-10-21; 44.1 kHz, mono and HE-AACv2 pending. Needs: Q6.1.
+- **Decided 2026-12-22 (owner):** drop it. The HT-A9 lists DTS-HD, so these titles go out as DTS-HD MA, which Q6.11
+  checks with the same sources; Q6.12 checks the fallback to the DTS core.
+- **Resolution:** closed by the owner's decision. 48 kHz AAC 2.0 as DTS was confirmed on 2026-10-21; 44.1 kHz, mono and
+  HE-AACv2 as plain DTS were not checked.
+
 ## 2026-12-21: Q6.7 Denied-codec AC-3 asks the full sink check (PR #138)
 
 - [Q6.7][desk] The denied-codec AC-3 decision asks `getSinkFormatSupport`, as the DTS one does, so speed,
