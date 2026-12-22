@@ -25,7 +25,7 @@ use dovi_rpu_builder::manifest::{AuMatcher, AuVerdict, PlaybackManifest, Quality
 use dovi_rpu_builder::{Error, Profile, RpuBuilder};
 
 use crate::api::{bad, composer, u32_field, Entry, Handles, Result, WrapperError};
-use crate::cm_upgrade::{self, ShotLook, Upgraded, MAX_LIFT};
+use crate::cm_upgrade::{self, Lift, ShotLook, Upgraded, MAX_LIFT};
 
 /// Longer than any version 1 manifest: three hours at 60 fps is about 650 000 AUs, under 20 bytes
 /// of JSON each. A longer one is refused (code 20) without being read.
@@ -56,6 +56,8 @@ pub const CLASS_APPROXIMATE: i64 = 1;
 
 /// The code of a zero L3 offset: a parsed `L3Offsets` field is the signed offset plus this.
 const L3_ZERO: i32 = 2048;
+/// The largest 12-bit PQ code.
+const MAX_PQ: i32 = 4095;
 
 fn manifest_error(message: impl Into<String>) -> WrapperError {
     Error::Manifest(message.into()).into()
@@ -198,8 +200,9 @@ pub fn look_name(handles: &Handles, handle: i64) -> Result<Option<String>> {
 /// (`docs/dv-conversion/CM29_LOOK_PLAN.md`): `shots.avg` is the measured mean `m`, unclamped, and
 /// the look's L3 average is the target minus the average the generator writes, which is
 /// [`L1::clamped`](dovi_rpu_builder::L1::clamped) of the whole shot L1 under the manifest's
-/// `l1_avg_pq_cm_version`. So the lift is that written average plus the L3 average minus `m`,
-/// clamped to 0..=[`MAX_LIFT`]. The look's L3 minimum and maximum are not used.
+/// `l1_avg_pq_cm_version`. So the target is that written average plus the L3 average, and the lift is
+/// the target minus `m`, clamped to 0..=[`MAX_LIFT`]. [`cm_upgrade`] holds it to the target on the
+/// delivered L1 average. The look's L3 minimum and maximum are not used.
 pub fn shot_look(manifest: &PlaybackManifest, shot: usize) -> Option<ShotLook<'_>> {
     let measured = manifest.shots.get(shot)?.l1;
     let trims = manifest.shot_trims(shot)?;
@@ -207,8 +210,12 @@ pub fn shot_look(manifest: &PlaybackManifest, shot: usize) -> Option<ShotLook<'_
         let written = measured.clamped(manifest.rpu.l1_avg_pq_cm_version).avg_pq;
         // The parsed offset carries the 2048 bias; the manifest's JSON holds it signed.
         let offset = i32::from(l3.avg_pq_offset) - L3_ZERO;
-        let lift = i32::from(written) + offset - i32::from(measured.avg_pq);
-        lift.clamp(0, i32::from(MAX_LIFT)) as u16
+        let target = (i32::from(written) + offset).clamp(0, MAX_PQ);
+        let amount = target - i32::from(measured.avg_pq);
+        Lift {
+            amount: amount.clamp(0, i32::from(MAX_LIFT)) as u16,
+            target: target as u16,
+        }
     });
     Some(ShotLook {
         lift,
@@ -1075,7 +1082,9 @@ mod tests {
             let manifest = lift_manifest([(pair[0].0, pair[0].1), (pair[1].0, pair[1].1)]);
             for (shot, (l1, _, lift)) in pair.iter().enumerate() {
                 let look = shot_look(&manifest, shot).unwrap();
-                assert_eq!(look.lift, Some(*lift), "L1 {l1:?}");
+                let target = l1[1] + *lift; // m plus its lift, by the definition of the lift
+                let amount = *lift;
+                assert_eq!(look.lift, Some(Lift { amount, target }), "L1 {l1:?}");
                 let trims = &manifest.look.as_ref().unwrap().shots[shot];
                 assert_eq!((look.l8, look.l2), (&trims.l8[..], &trims.l2[..]));
             }
@@ -1087,14 +1096,15 @@ mod tests {
         // A look whose L3 average sits below the written average gives no lift, not a negative one.
         let manifest = lift_manifest([([5, 2000, 3000], -100), ([5, 1500, 3000], -1500)]);
         for shot in 0..2 {
-            assert_eq!(shot_look(&manifest, shot).unwrap().lift, Some(0));
+            assert_eq!(shot_look(&manifest, shot).unwrap().lift.unwrap().amount, 0);
         }
         // The test manifest's look: L1 averages 1000 and 1500, L3 averages +150 and -20.
         let manifest = fixture::manifest_81_look();
         let lifts: Vec<_> = (0..2)
-            .map(|shot| shot_look(&manifest, shot).unwrap().lift)
+            .map(|shot| shot_look(&manifest, shot).unwrap().lift.unwrap())
+            .map(|lift| (lift.amount, lift.target))
             .collect();
-        assert_eq!(lifts, [Some(150), Some(0)]);
+        assert_eq!(lifts, [(150, 1150), (0, 1480)]);
         assert!(shot_look(&manifest, 2).is_none());
 
         // No look: nothing; a look without L3: its L8 and L2, no lift.
@@ -1116,7 +1126,8 @@ mod tests {
     #[test]
     fn a_manifests_shot_upgrades_a_delivered_rpu_with_its_look() {
         let handles = Handles::new();
-        // Shot 0's lift is 150: an RPU with L1 average 2000 and maximum 2100 overshoots.
+        // Shot 0 aims at 1150, 150 above its mean of 1000: the first RPU's average is 1000, the
+        // others' are past the target.
         let nals = delivered(&handles, 29, &[SHOT_L1[0], SHOT_L1[1], [0, 2000, 2100]]);
         let manifest = parse(&handles, &fixture::json_81_look()).unwrap();
         let reference = fixture::manifest_81_look();
@@ -1133,10 +1144,20 @@ mod tests {
                     let upgraded = upgraded.unwrap();
                     let (min, max, avg) = l3_of(&upgraded.nal);
                     assert_eq!((min, max), (2048, 2048), "the look's are -40 and -300");
-                    assert_eq!(avg, if shot == 0 { 2198 } else { 2048 });
-                    assert_eq!(upgraded.overshoot, shot == 0 && index >= 4, "RPU {index}");
+                    let lifted = shot == 0 && index < 2;
+                    assert_eq!(avg, if lifted { 2198 } else { 2048 }, "RPU {index}");
+                    assert!(!upgraded.overshoot, "RPU {index}");
                 }
             }
+        }
+
+        // A shot with a mean of 2000 aims at 2150: past the maximum of 2100 of the last RPU.
+        let bright = lift_manifest([([0, 2000, 3000], 150), (SHOT_L1[1], 0)]);
+        let bright = serde_json::to_vec(&bright.to_json().unwrap()).unwrap();
+        let bright = parse(&handles, &bright).unwrap();
+        for (index, overshoot) in [(0, false), (4, true)] {
+            let upgraded = upgrade_cm_v40_look(&handles, bright, 0, &nals[index], -1, 0);
+            assert_eq!(upgraded.unwrap().unwrap().overshoot, overshoot);
         }
 
         // Without a look, every shot gives the plain upgrade's bytes.
@@ -1193,7 +1214,7 @@ mod tests {
                 UNKNOWN_HANDLE
             );
         }
-        for handle in [builder, matcher, manifest, plain] {
+        for handle in [bright, builder, matcher, manifest, plain] {
             api::release(&handles, handle).unwrap();
         }
         assert_eq!(

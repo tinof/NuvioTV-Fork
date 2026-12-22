@@ -1052,13 +1052,19 @@ fn a_cm_v29_rpu_gains_a_manifest_shots_look_through_jni() {
     with_env(|env| {
         let cm_v29 = create(env, [81, 0, 29, 29], None, None, Some(&[0, 0, 276, 276]));
         let cm_v40 = create(env, [81, 0, 40, 40], None, None, Some(&[0, 0, 276, 276]));
-        let [nal, _] = render_shot(env, cm_v29, [7, 1200, 3079]).unwrap();
-        // L1 average 2000 and maximum 2100: shot 0's lift of 150 passes the maximum.
+        // Shot 0 aims at 1150, 100 above this RPU's average.
+        let [nal, _] = render_shot(env, cm_v29, [7, 1050, 3079]).unwrap();
+        // L1 average 2000 and maximum 2100: a target of 2150 passes the maximum.
         let [high, _] = render_shot(env, cm_v29, [0, 2000, 2100]).unwrap();
         let [kept, _] = render_shot(env, cm_v40, [7, 1200, 3079]).unwrap();
         let look = manifest_parse(env, Some(&manifest_fixture::json_81_look()));
+        let mut bright = manifest_fixture::manifest_81_look();
+        bright.shots[0].l1 = dovi_rpu_builder::L1::new(0, 2000, 3000);
+        let bright = serde_json::to_vec(&bright.to_json().unwrap()).unwrap();
+        let bright = manifest_parse(env, Some(&bright));
         let plain = manifest_parse(env, Some(&manifest_fixture::json_81()));
         assert!(look > 0 && plain > 0, "{look} {plain}");
+        assert!(bright > 0, "{bright}");
 
         // The NAL inside a larger array, as the sample buffer holds it.
         let reference = manifest_fixture::manifest_81_look();
@@ -1081,7 +1087,7 @@ fn a_cm_v29_rpu_gains_a_manifest_shots_look_through_jni() {
         let whole = |nal: &[u8]| [0, nal.len() as jint];
         let choices = [DEFAULT_PRIMARIES, 0];
         let mut flags = |shot| {
-            upgrade_cm_v40_look(env, Some(&high), whole(&high), choices, (look, shot))
+            upgrade_cm_v40_look(env, Some(&high), whole(&high), choices, (bright, shot))
                 .unwrap()
                 .unwrap()
                 .1

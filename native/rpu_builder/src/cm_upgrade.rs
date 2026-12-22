@@ -31,8 +31,9 @@
 //! (`docs/dv-conversion/CM29_LOOK_PLAN.md`): the colorist's L1 stays as read, and the look goes on
 //! top of the colorist's trims.
 //!
-//! - L3: minimum and maximum neutral, average 2048 plus the shot's lift, the same for every RPU of
-//!   the shot. Neutral when the look has no L3 or the RPU no L1.
+//! - L3: minimum and maximum neutral, average 2048 plus the shot's lift, held to what the RPU's own
+//!   L1 average still lacks of the look's target ([`Lift::on`]). Neutral when the look has no L3 or
+//!   the RPU no L1.
 //! - L8 at the 100-nit target: the copy above (or a neutral L8) plus the look's six deltas from 2048
 //!   at that target, each clamped to 0..=4095, and not written when all six come out neutral. The
 //!   look's other L8 targets go in as the look carries them.
@@ -70,11 +71,34 @@ pub const MAX_LIFT: u16 = 2047;
 /// `nativeUpgradeCmV40Look`'s flag for [`Upgraded::overshoot`].
 pub const FLAG_OVERSHOOT: i32 = 1;
 
+/// A shot's mid-tone lift (DV8.5, DV8.9): the look's average target and how far it lies above the
+/// shot's measured mean.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lift {
+    /// The target minus the measured mean, 0..=[`MAX_LIFT`].
+    pub amount: u16,
+    /// The L1 average the look aims at.
+    pub target: u16,
+}
+
+impl Lift {
+    /// The lift of an RPU whose L1 average is `avg`: `amount`, but never past `target`.
+    ///
+    /// A CM v2.9 stream stores a dark shot's average as 819, the format's floor, above the measured
+    /// mean the lift was sized on. The whole amount on top of the floor would count that rise twice.
+    /// An average at or below the mean gets the whole amount, one at or above the target none.
+    fn on(self, avg: u16) -> u16 {
+        self.amount
+            .min(self.target.saturating_sub(avg))
+            .min(MAX_LIFT)
+    }
+}
+
 /// What a playback manifest's shot adds to an upgraded RPU (DV8.5); [`ShotLook::NONE`] adds nothing.
 #[derive(Debug, Clone, Copy)]
 pub struct ShotLook<'a> {
-    /// The look's mid-tone lift on the L1 average, 0..=[`MAX_LIFT`]; `None` for a look without L3.
-    pub lift: Option<u16>,
+    /// The look's mid-tone lift on the L1 average; `None` for a look without L3.
+    pub lift: Option<Lift>,
     /// The look's L8 trims, one per target display.
     pub l8: &'a [L8Trim],
     /// The look's L2 trims, one per target.
@@ -230,7 +254,7 @@ pub fn upgrade_cm_v40_look(
     // The lift and the RPU's L1 average and maximum, when both are there.
     let lifted = look.lift.and_then(|lift| {
         dm.level_blocks_iter(1).find_map(|block| match block {
-            ExtMetadataBlock::Level1(l1) => Some((lift.min(MAX_LIFT), l1.avg_pq, l1.max_pq)),
+            ExtMetadataBlock::Level1(l1) => Some((lift.on(l1.avg_pq), l1.avg_pq, l1.max_pq)),
             _ => None,
         })
     });
@@ -572,10 +596,7 @@ mod tests {
         corrupt[middle] ^= 0xFF;
         assert_eq!(code(upgrade_cm_v40(&corrupt, 0, 0)), 23);
         // The look's call checks the same.
-        let look = ShotLook {
-            lift: Some(100),
-            ..ShotLook::NONE
-        };
+        let look = lift(100);
         let code = |result: Result<Option<Upgraded>>| result.expect_err("expected an error").code();
         assert_eq!(code(upgrade_cm_v40_look(nal, 3, 0, &look)), 20);
         assert_eq!(code(upgrade_cm_v40_look(nal, 0, 4, &look)), 20);
@@ -619,9 +640,15 @@ mod tests {
             .unwrap()
     }
 
-    fn lift(lift: u16) -> ShotLook<'static> {
+    /// A lift whose target no L1 average here reaches, so the whole amount applies.
+    fn far(amount: u16) -> Option<Lift> {
+        let target = MAX_TRIM;
+        Some(Lift { amount, target })
+    }
+
+    fn lift(amount: u16) -> ShotLook<'static> {
         ShotLook {
-            lift: Some(lift),
+            lift: far(amount),
             ..ShotLook::NONE
         }
     }
@@ -725,13 +752,38 @@ mod tests {
     }
 
     #[test]
+    fn the_lift_stops_at_the_looks_target_and_never_grows() {
+        // A shot with a measured mean of 600: the look aims at 901, 301 above it.
+        let look = ShotLook {
+            lift: Some(Lift {
+                amount: 301,
+                target: 901,
+            }),
+            ..ShotLook::NONE
+        };
+        for (avg, expected) in [
+            (819, 82),  // the CM v2.9 floor: only what is left up to 901, not 301
+            (600, 301), // the measured mean itself: the whole lift
+            (500, 301), // below it: the look's lift, not the gap of 401
+            (900, 1),
+            (901, 0),
+            (1500, 0), // a brighter studio average is not pulled down
+        ] {
+            let nal = with_stream_l1(Some((avg, 3000)));
+            let out = look_upgraded(&nal, 0, &look);
+            assert_eq!(l3_of(&out.nal), (2048, 2048, 2048 + expected), "avg {avg}");
+            assert_eq!(l1_of(&out.nal), l1_of(&nal), "avg {avg}");
+        }
+    }
+
+    #[test]
     fn every_rpu_of_a_shot_gets_the_same_l3_and_keeps_its_own_l1() {
         // Two shots of the builder, so two different L1, in both scene-refresh variants.
         let nals = rendered(29);
         assert_ne!(l1_of(&nals[0]), l1_of(&nals[2]));
         let l8 = auto_l8();
         let look = ShotLook {
-            lift: Some(248),
+            lift: far(248),
             l8: &l8,
             l2: &[],
         };
@@ -799,7 +851,7 @@ mod tests {
         let nal = with_l2([1373, 2036, 1162, 1843, 1850]);
         let (l8, l2) = (auto_l8(), auto_l2());
         let look = ShotLook {
-            lift: Some(100),
+            lift: far(100),
             l8: &l8,
             l2: &l2,
         };
@@ -963,7 +1015,7 @@ mod tests {
     fn a_cm_v40_rpu_stays_as_it_is_with_a_look_too() {
         let (l8, l2) = (auto_l8(), auto_l2());
         let look = ShotLook {
-            lift: Some(248),
+            lift: far(248),
             l8: &l8,
             l2: &l2,
         };
