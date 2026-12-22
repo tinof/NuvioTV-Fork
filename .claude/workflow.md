@@ -102,7 +102,7 @@ default
 ## Probes
 
 - `shield: s="$(rg -o 'adb connect ([0-9.]+):5555' -r '$1' docs/nvidia-shield.md | head -1):5555"; gtimeout 15 adb connect "$s" >/dev/null 2>&1; [ "$(gtimeout 15 adb -s "$s" shell getprop ro.product.device 2>/dev/null | tr -d '\r')" = mdarcy ] && echo "Shield reachable (mdarcy)" || { echo "Shield unreachable"; false; }` The Shield answers over adb and is the `mdarcy` box.
-- `new-build: s="$(rg -o 'adb connect ([0-9.]+):5555' -r '$1' docs/nvidia-shield.md | head -1):5555"; gtimeout 15 adb connect "$s" >/dev/null 2>&1; h=$(gtimeout 15 adb -s "$s" shell 'sha256sum "$(pm path com.nuvio.tv.test.shield | head -1 | cut -d: -f2)"' 2>/dev/null | cut -d' ' -f1); [ -n "$h" ] && awk -F'\t' -v c="$(git rev-parse HEAD)" -v h="$h" '$2==c && $4==h {f=1} END {exit !f}' .local/shield-builds.tsv 2>/dev/null && echo "installed APK is a local build of HEAD" || { echo "new build needed"; false; }` The installed `com.nuvio.tv.test.shield` APK hashes to a row of `.local/shield-builds.tsv` for HEAD built from a clean tree.
+- `new-build: s="$(rg -o 'adb connect ([0-9.]+):5555' -r '$1' docs/nvidia-shield.md | head -1):5555"; gtimeout 15 adb connect "$s" >/dev/null 2>&1; h=$(gtimeout 15 adb -s "$s" shell 'sha256sum "$(pm path com.nuvio.tv.test.shield | head -1 | cut -d: -f2)"' 2>/dev/null | cut -d' ' -f1); scripts/shield_build_current.sh "$h"` The installed `com.nuvio.tv.test.shield` APK hashes to a row of `.local/shield-builds.tsv` for a clean-tree build whose commit differs from HEAD only in Markdown and `docs/`.
 
 ## Tags
 
@@ -171,8 +171,9 @@ contributors) now live in the ship plugin; the routing table there is the same o
 `roadmap-memory` is off: like the earlier repo copy of roadmap-next, every run ranks afresh and writes
 nothing to the roadmap.
 
-The `new-build` probe accepts a row of `.local/shield-builds.tsv` for HEAD: a `--local` build from a clean
-tree, or a cloud build of the pushed HEAD. This repo's CI makes no APK.
+The `new-build` probe accepts a row of `.local/shield-builds.tsv` (a `--local` build from a clean tree, or a
+cloud build) whose commit differs from HEAD only in Markdown and `docs/`; Markdown under `assets/` goes into the
+APK and counts as code. `scripts/shield_build_current.sh` decides it. This repo's CI makes no APK.
 
 Readiness rules are `none`: a rule blocks every step it covers whenever its probe fails, so a path rule
 would block `[desk]` steps on the player code while the Shield is off. The `device` and `new-build` tags
