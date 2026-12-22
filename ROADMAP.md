@@ -279,8 +279,8 @@ which waits for hdr-analyze.
 11. **Media3 backports** (E1), only on a symptom; the ready grace is startable. Outcome: starts and seeks
     show no brief false buffering, and other engine fixes come in only when the Shield's logs show the
     problem they fix.
-12. **Manifest reach** (DV4.20, DV4.21, DV4.22, DV4.12, DV4.2, DV4.3, DV1.1, DV5.1). Playback while the title's
-    metadata is still made (DV4.20 to DV4.22), the per-shot curve in the manifest (DV4.12) and the live
+12. **Manifest reach** (DV4.21, DV4.22, DV4.12, DV4.2, DV4.3, DV1.1, DV5.1). Playback while the title's
+    metadata is still made (DV4.21, DV4.22), the per-shot curve in the manifest (DV4.12) and the live
     server for a title no manifest was made for (DV4.2, DV4.3, with the renderer replacement). Outcome: a
     title nobody prepared a manifest for still gets per-shot Dolby Vision from a PC on the LAN, and
     prepared manifests carry each shot's tone curve. Gate: each step's own.
@@ -992,7 +992,7 @@ stays off. Every device session follows [M2](#m2-device-safety-protocol).
 
 - **Status:** HLG and HDR10 use measured L1; graded HDR10 and, in host tests, graded HLG work, and the log
   reports what reached the injector ([log](docs/ROADMAP_LOG.md)). Open: the HLG look steps below, DV4.11's
-  HDR10 dump, DV4.12, DV4.2–DV4.3 and the live manifests, DV4.20–DV4.22. P15.4 stays deferred.
+  HDR10 dump, DV4.12, DV4.2–DV4.3 and the live manifests, DV4.21–DV4.22. P15.4 stays deferred.
 - hdr-analyze owns analysis, calibration and look selection. The add-on owns delivery and rollback.
   Nuvio reads the validated shot data. Reuse DV4.14, including `debug.nuvio.dv_manifest_look`.
   DV4.12's 8.1 reshaping and DV8's source-RPU upgrade are independent of these version 1 trials.
@@ -1046,10 +1046,8 @@ stays off. Every device session follows [M2](#m2-device-safety-protocol).
   plays. Needs: DV4.10.
 - **Live manifests** (owner, 2026-12-22): Nuvio plays an HLG or HDR10 title while its metadata is still made. Plan: the add-on repository's
   `docs/plans/2026-12-22-live-dv-manifest.md`; the other halves are hdr-analyze P15.6 to P15.8 and the add-on's H1.40 to H1.44.
-- [DV4.20][desk] Native reader for live manifests: the `dovi_rpu_builder` pin moves to hdr-analyze P15.6, and append, "not there yet", skip and complete reach JNI and `PlaybackManifestSession`. Gate: fixture
-  tests where joined chunks give version 1's RPUs, a test that appends while frames are read and the session closes, version 1 tests unchanged.
 - [DV4.21][desk] Live client and edge wait behind `debug.nuvio.dv_manifest_live`, off at first: version 1 first, then the live manifest; it waits for the next chunk only with at least 15 s buffered and falls back at once otherwise. Gate: JVM tests for a slow
-  edge, a low buffer, a seek past the edge and during a wait, a lost network, a stopped job, a new extractor, and a replay that finds version 1. Needs: DV4.20.
+  edge, a low buffer, a seek past the edge and during a wait, a lost network, a stopped job, a new extractor, and a replay that finds version 1.
 - [DV4.22][device][owner][new-build] One HLG and one HDR10 title on the Shield and the C9, started at "Ready to play": seek past the edge and back, pause, and resume the next day. Gate: no added dropped frames or stalls, no visible jump where shots
   join, frame counts per source in the log, and the owner's verdict; then the switch is on by default. Needs: DV4.21.
 
