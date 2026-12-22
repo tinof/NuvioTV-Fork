@@ -86,6 +86,18 @@ class ShieldBuildCurrentTest(unittest.TestCase):
         self.commit("app/src/main/assets/licenses/NOTICE.md", "licence\n")
         self.assert_new_build_needed()
 
+    def test_markdown_in_an_extra_asset_folder_of_the_app_counts_as_code(self):
+        gradle = (ROOT / "app" / "build.gradle.kts").read_text()
+        folders = re.findall(r'assets\.srcDirs?\((?:rootProject\.file\()?"([^"]+)"', gradle)
+        self.assertIn("native/usenet/licenses", folders)
+        self.assertEqual(len(re.findall(r"assets\.srcDir", gradle)), len(folders), "an asset folder this test cannot read")
+        for folder in folders:
+            with self.subTest(folder):
+                self.commit(f"{folder}/NOTICE.md", "licence\n")
+                (self.repo / ".local" / "shield-builds.tsv").unlink()
+                self.log_row(self.git("rev-parse", "HEAD~1"))
+                self.assert_new_build_needed()
+
     def test_a_source_file_moved_into_docs_counts_as_code(self):
         (self.repo / "docs").mkdir()
         self.git("mv", "app/src/main/java/Player.kt", "docs/Player.kt")
