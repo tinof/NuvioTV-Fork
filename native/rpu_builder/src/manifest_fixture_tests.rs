@@ -262,9 +262,10 @@ fn look_manifest_fixture_every_au_gets_mkvdovis_look_rpu() {
     assert_eq!(handles.len(), 0);
 }
 
-/// DV8.5: mkvdovi's `--look auto` manifest gives a delivered CM v2.9 RPU the lift its first shot
-/// needs: the written 819 plus the look's L3 average 138 minus the measured 709 is 248, which is
-/// mkvdovi's average target 957 minus 709. The second shot (mean 3046) gets none.
+/// DV8.5, DV8.9: mkvdovi's `--look auto` manifest gives a delivered CM v2.9 RPU the lift its first
+/// shot needs. The written 819 plus the look's L3 average 138 is mkvdovi's average target 957, 248
+/// above the measured 709. The RPU's average is 900, so 57 are left. The second shot (mean 3046)
+/// gets none.
 #[test]
 fn look_manifest_fixture_lifts_a_cm_v29_rpu_by_its_shot() {
     let text = read_of(LOOK, "dvmanifest.json");
@@ -278,9 +279,10 @@ fn look_manifest_fixture_lifts_a_cm_v29_rpu_by_its_shot() {
         dovi_rpu_builder::manifest::PlaybackManifest::parse(std::str::from_utf8(&text).unwrap())
             .unwrap();
     let lifts: Vec<_> = (0..2)
-        .map(|shot| manifest::shot_look(&parsed, shot).unwrap().lift)
+        .map(|shot| manifest::shot_look(&parsed, shot).unwrap().lift.unwrap())
+        .map(|lift| (lift.amount, lift.target))
         .collect();
-    assert_eq!(lifts, [Some(248), Some(0)]);
+    assert_eq!(lifts, [(248, 957), (0, 3046)]);
 
     let handles = Handles::new();
     let handle = manifest::parse(&handles, &text).unwrap();
@@ -289,7 +291,7 @@ fn look_manifest_fixture_lifts_a_cm_v29_rpu_by_its_shot() {
     let nal = api::render_shot(&handles, builder, 0, 900, 2800)
         .unwrap()
         .scene_refresh;
-    for (shot, avg_offset) in [(0, 2048 + 248), (1, 2048)] {
+    for (shot, avg_offset) in [(0, 2048 + 57), (1, 2048)] {
         let upgraded = manifest::upgrade_cm_v40_look(&handles, handle, shot, &nal, -1, 1)
             .unwrap()
             .unwrap();

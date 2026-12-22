@@ -153,10 +153,12 @@ not its builder), the shot index of the matcher's verdict. The manifest is the o
 manifest of the title's HDR10 base layer. The owner's rule (2026-12-09, `docs/dv-conversion/CM29_LOOK_PLAN.md`):
 
 - L1 stays as the stream delivered it. L3 adds only the look's mid-tone lift to its average; minimum
-  and maximum stay neutral. The lift is derived from version 1 as it is: the generator's written
-  average of the shot's measured L1 (`L1::clamped`), plus the look's L3 average, minus the measured
-  mean `shots.avg`, clamped to 0..2047. That is mkvdovi's average target minus the mean, the same for
-  every RPU of the shot. A look without L3, or an RPU without L1, keeps L3 neutral.
+  and maximum stay neutral. The target is derived from version 1 as it is: the generator's written
+  average of the shot's measured L1 (`L1::clamped`) plus the look's L3 average, which is mkvdovi's
+  average target. The lift is the target minus the measured mean `shots.avg`, or the target minus the
+  RPU's own L1 average when that is less, within 0..2047 (DV8.9). A CM v2.9 stream stores a dark shot's
+  average as 819, the format's floor, and the full lift on top of it would overshoot the target. A
+  look without L3, or an RPU without L1, keeps L3 neutral.
 - The 100-nit L8 is the `l8FromL2` copy (or a neutral L8) plus the look's six deltas from 2048 at
   target display 1, each clamped to 0..4095; an all-neutral result is not written. The look's other
   L8 targets go in as it carries them.

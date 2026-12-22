@@ -33,7 +33,8 @@ Rust arithmetic in a refactor of `upgrade_cm_v40` (`F/native/rpu_builder/src/cm_
 ```
 m       = shots.avg[i]
 written = L1(shots[i]).clamped(rpu.l1_avg_pq_cm_version).avg_pq
-lift    = clamp(written + (L3Offsets.avg_pq_offset[i] - 2048) - m, 0, 2047)   // parsed, biased field
+target  = clamp(written + (L3Offsets.avg_pq_offset[i] - 2048), 0, 4095)       // parsed, biased field
+lift    = clamp(min(target - m, target - rpu.l1_avg), 0, 2047)                // DV8.9; was target - m
 L3.min_pq_offset = L3.max_pq_offset = 2048
 L3.avg_pq_offset = 2048 + lift          // no look L3, or no L1 block in the RPU: 2048 on all three
 base       = level8(l2_100, l8_from_l2), else a neutral index-1 block
@@ -48,6 +49,13 @@ stream L2 whose target_max_pq equals a look L2 target:
 No L2 block is created. An RPU that already has CM v4.0 returns `None`, as today.
 
 WS4.9 adds one sentence to `PLAYBACK_MANIFEST.md` and a fixture test pinning the JSON identity `written + look.shots.l3.avg[i] − shots.avg[i] = avg_target(m) − m` (the JSON offset is signed; only the parsed `L3Offsets` is 2048-biased, `F/native/rpu_builder/src/manifest.rs:388`; fixture `hdr10_81_look.dvmanifest.json`: 819 + 138 − 709 = 248), so a later change to the written-average rule fails there first. `dovi_rpu_builder` and the fork pin stay untouched.
+
+Changed by DV8.9 (owner, 2026-12-22): the lift stops at the look's target on the RPU's own L1 average.
+Retail CM v2.9 averages sit on the 819 floor in most dark shots (100%, 86% and 70% of the frames of three
+retail cuts), while the measured mean lies below it, so the whole lift counted that rise twice. On one
+film's manifest, 44% of the frames have a measured mean below 819; with the stream at the floor, the
+median dark shot landed at 1120 against a target of 901. The lift only shrinks, never grows: a studio average
+below the measured mean still gets `target - m`.
 
 ## Files
 
@@ -67,7 +75,7 @@ WS4.9 adds one sentence to `PLAYBACK_MANIFEST.md` and a fixture test pinning the
 
 ## Risks
 
-- The lift is sized on the measured mean; where the colorist's average sits well above it, the sum overshoots the look's intent. `DV_CM40: closed:` counts RPUs whose L1 average plus lift passes their L1 maximum. Not verified how close colorist averages are to measured means on real CM v2.9 titles.
+- Closed by DV8.9: the lift was sized on the measured mean alone, so where the colorist's average sat well above it, the sum overshot the look's intent. `DV_CM40: closed:` counts RPUs whose L1 average plus lift passes their L1 maximum. Not verified how close colorist averages are to measured means on real CM v2.9 titles.
 - WS4.9 (hdr-analyze PR #189) found that `--mdfix` already analyses the DV container directly.
 - WS4.9 added a FEL fixture. Unlabelled DV would take the HDR10 path (refusal test covers it). Shot start without scene refresh: counter added. Host down: up to 3 s added to a DV start. L2 change provable only in Rust tests (C9 ignores L2 under L254). Modal cost grows. `dv_worker.py` at 730 of 800 lines.
 - `dvManifestEnabled` gates the lookup (`PlayerSettingsDataStore.kt:401`); with it off there is no look.
