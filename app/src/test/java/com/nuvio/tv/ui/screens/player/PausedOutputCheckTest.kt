@@ -7,6 +7,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -65,14 +66,16 @@ class PausedOutputCheckTest {
 
     @Test
     fun `the audio timestamp is read away from the calling thread`() {
-        val pool = Executors.newSingleThreadExecutor { Thread(it, "audio-read") }
+        var audioRead: Thread? = null
+        val pool = Executors.newSingleThreadExecutor { task -> Thread(task, "audio-read").also { audioRead = it } }
         try {
             val caller = Thread.currentThread()
             val reader = runBlocking {
                 PausedOutputCheck.readOffScreenThread(pool.asCoroutineDispatcher()) { Thread.currentThread() }
             }
             assertNotEquals(caller, reader)
-            assertEquals("audio-read", reader.name)
+            // Not by its name: that carries the coroutine's suffix until the thread has put it back.
+            assertSame(audioRead, reader)
         } finally {
             pool.shutdownNow()
         }
