@@ -14,21 +14,26 @@
 //!   the AU table, so it outlives the release of its manifest.
 //! - [`upgrade_cm_v40_look`] (DV8.5) upgrades an RPU a Dolby Vision track delivers to CM v4.0 with
 //!   the look of a manifest's shot ([`shot_look`], `cm_upgrade.rs`).
+//! - A handle of a live manifest (`live.rs`, DV4.20) is a manifest and its matcher in one, and every
+//!   call here but [`parse`] and [`create_matcher`] takes it too ([`Manifest`], [`Document`]).
 //!
 //! Every refusal of the crate is code 8; a mismatch inside the stream is not a code but a
 //! [`next`] verdict with the crate's stable reason (1 unknown pts, 2 size, 3 CRC, 4 order,
 //! 5 laced, 6 past the end).
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use dovi_rpu_builder::manifest::{AuMatcher, AuVerdict, PlaybackManifest, QualityClass};
-use dovi_rpu_builder::{Error, Profile, RpuBuilder};
+use dovi_rpu_builder::manifest::{
+    AuMatcher, AuVerdict, LiveManifest, ManifestShot, PlaybackManifest, QualityClass,
+};
+use dovi_rpu_builder::{Error, HlgComposer, Profile, RpuBuilder, RpuParams, ShotTrims};
 
 use crate::api::{bad, composer, u32_field, Entry, Handles, Result, WrapperError};
 use crate::cm_upgrade::{self, Lift, ShotLook, Upgraded, MAX_LIFT};
 
 /// Longer than any version 1 manifest: three hours at 60 fps is about 650 000 AUs, under 20 bytes
-/// of JSON each. A longer one is refused (code 20) without being read.
+/// of JSON each. A longer one, or a longer header or chunk of a live one, is refused (code 20)
+/// without being read.
 pub const MAX_MANIFEST_BYTES: usize = 64 << 20;
 
 /// A SHA-256 digest.
@@ -65,29 +70,158 @@ fn manifest_error(message: impl Into<String>) -> WrapperError {
     Error::Manifest(message.into()).into()
 }
 
-/// `nativeManifestParse`: the manifest's UTF-8 JSON under a new handle.
-pub fn parse(handles: &Handles, json: &[u8]) -> Result<i64> {
+/// Code 20 for a document above [`MAX_MANIFEST_BYTES`].
+pub(crate) fn check_length(json: &[u8]) -> Result<()> {
     if json.len() > MAX_MANIFEST_BYTES {
         return Err(bad(format!("a manifest of {} bytes", json.len())));
     }
-    let text =
-        std::str::from_utf8(json).map_err(|error| manifest_error(format!("not UTF-8: {error}")))?;
-    let manifest = PlaybackManifest::parse(text)?;
+    Ok(())
+}
+
+/// A document's text; code 8 when it is not UTF-8.
+pub(crate) fn utf8(json: &[u8]) -> Result<&str> {
+    std::str::from_utf8(json).map_err(|error| manifest_error(format!("not UTF-8: {error}")))
+}
+
+/// A count or an index as Java's `long`. Everything counted is held in memory, so it fits.
+pub(crate) fn count(value: u64) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+/// `nativeManifestParse`: the manifest's UTF-8 JSON under a new handle.
+pub fn parse(handles: &Handles, json: &[u8]) -> Result<i64> {
+    check_length(json)?;
+    let manifest = PlaybackManifest::parse(utf8(json)?)?;
     Ok(handles.insert(Entry::Manifest(Arc::new(manifest))))
 }
 
-fn manifest(handles: &Handles, handle: i64) -> Result<Arc<PlaybackManifest>> {
+/// A manifest out of the handle table, finished or live.
+#[derive(Clone)]
+pub(crate) enum Manifest {
+    Finished(Arc<PlaybackManifest>),
+    /// Inside the matcher that owns it and its chunks ([`Entry::Live`]).
+    Live(Arc<Mutex<AuMatcher>>),
+}
+
+impl Manifest {
+    fn of(handles: &Handles, handle: i64) -> Result<Self> {
+        handles.get(handle, |entry| match entry {
+            Entry::Manifest(manifest) => Some(Self::Finished(Arc::clone(manifest))),
+            Entry::Live(live) => Some(Self::Live(Arc::clone(live))),
+            _ => None,
+        })
+    }
+
+    /// `body` with the manifest as it is now. A live one stays locked meanwhile, so no chunk arrives
+    /// in the middle.
+    pub(crate) fn read<T>(&self, body: impl FnOnce(Document<'_>) -> T) -> T {
+        match self {
+            Self::Finished(manifest) => body(Document::Finished(manifest)),
+            Self::Live(live) => {
+                let matcher = lock(live);
+                let manifest = matcher.live();
+                body(Document::Live(manifest.expect(
+                    "a live entry's matcher is made from a live manifest",
+                )))
+            }
+        }
+    }
+}
+
+/// A manifest for one call. A live one says everything but its shots in its header, so the checks,
+/// the builder's `rpu` and the look's name need no chunk.
+#[derive(Clone, Copy)]
+pub enum Document<'a> {
+    Finished(&'a PlaybackManifest),
+    Live(&'a LiveManifest),
+}
+
+impl<'a> From<&'a PlaybackManifest> for Document<'a> {
+    fn from(manifest: &'a PlaybackManifest) -> Self {
+        Self::Finished(manifest)
+    }
+}
+
+impl<'a> Document<'a> {
+    fn lookup_key(self) -> &'a str {
+        match self {
+            Self::Finished(manifest) => &manifest.source.lookup_key,
+            Self::Live(manifest) => &manifest.header().source.lookup_key,
+        }
+    }
+
+    fn rpu(self) -> &'a RpuParams {
+        match self {
+            Self::Finished(manifest) => &manifest.rpu,
+            Self::Live(manifest) => &manifest.header().rpu,
+        }
+    }
+
+    fn look_name(self) -> Option<&'a str> {
+        match self {
+            Self::Finished(manifest) => manifest.look.as_ref().map(|look| &*look.name),
+            Self::Live(manifest) => manifest.header().look.as_deref(),
+        }
+    }
+
+    /// The shots so far.
+    fn shots(self) -> &'a [ManifestShot] {
+        match self {
+            Self::Finished(manifest) => &manifest.shots,
+            Self::Live(manifest) => manifest.shots(),
+        }
+    }
+
+    /// The trims of shot `shot`, empty without a look; `None` past the last shot so far.
+    pub(crate) fn shot_trims(self, shot: usize) -> Option<&'a ShotTrims> {
+        match self {
+            Self::Finished(manifest) => manifest.shot_trims(shot),
+            Self::Live(manifest) => manifest.shot_trims(shot),
+        }
+    }
+
+    /// Code 20 for a shot the manifest does not have, or does not have yet.
+    pub(crate) fn no_shot(self, shot: usize) -> WrapperError {
+        let shots = self.shots().len();
+        bad(format!("shot {shot}: the manifest has {shots} shots"))
+    }
+
+    fn check_source(self, size: u64, head: &str, tail: &str) -> Result<()> {
+        Ok(match self {
+            Self::Finished(manifest) => manifest.check_source(size, head, tail),
+            Self::Live(manifest) => manifest.check_source(size, head, tail),
+        }?)
+    }
+
+    fn check_track(self, digest: &str, size: (u32, u32), time_base: (i32, i32)) -> Result<()> {
+        let (width, height) = size;
+        Ok(match self {
+            Self::Finished(manifest) => manifest.check_track(digest, width, height, time_base),
+            Self::Live(manifest) => manifest.check_track(digest, width, height, time_base),
+        }?)
+    }
+
+    fn check_composer(self, expected: HlgComposer) -> Result<()> {
+        Ok(match self {
+            Self::Finished(manifest) => manifest.check_composer(expected),
+            Self::Live(manifest) => manifest.check_composer(expected),
+        }?)
+    }
+}
+
+/// The matcher of either kind of manifest: a live one's is its own handle.
+fn matcher(handles: &Handles, handle: i64) -> Result<Arc<Mutex<AuMatcher>>> {
     handles.get(handle, |entry| match entry {
-        Entry::Manifest(manifest) => Some(Arc::clone(manifest)),
+        Entry::Matcher(matcher) | Entry::Live(matcher) => Some(Arc::clone(matcher)),
         _ => None,
     })
 }
 
-fn matcher(handles: &Handles, handle: i64) -> Result<Arc<Mutex<AuMatcher>>> {
-    handles.get(handle, |entry| match entry {
-        Entry::Matcher(matcher) => Some(Arc::clone(matcher)),
-        _ => None,
-    })
+/// A matcher also after a panic in an earlier call: the matcher changes its state in one assignment,
+/// and `append` changes the manifest only after its last check, so what a panic leaves is consistent.
+/// The lock is held only for one call, never across JNI calls.
+pub(crate) fn lock(matcher: &Mutex<AuMatcher>) -> MutexGuard<'_, AuMatcher> {
+    matcher.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A raw SHA-256 digest as the 64 lowercase hex digits the manifest stores.
@@ -116,13 +250,14 @@ pub fn check_source(
     let head = hex("head digest", head_sha256)?;
     let tail = hex("tail digest", tail_sha256)?;
     let key = hex("lookup key", lookup_key)?;
-    let manifest = manifest(handles, handle)?;
-    // The crate does not compute SHA-256, so it cannot tie the key to the digests; the player
-    // computed the key from the file, and a manifest filed under another key is not this file's.
-    if key != manifest.source.lookup_key {
-        return Err(manifest_error("the lookup_key differs"));
-    }
-    Ok(manifest.check_source(size, &head, &tail)?)
+    Manifest::of(handles, handle)?.read(|manifest| {
+        // The crate does not compute SHA-256, so it cannot tie the key to the digests; the player
+        // computed the key from the file, and a manifest filed under another key is not this file's.
+        if key != manifest.lookup_key() {
+            return Err(manifest_error("the lookup_key differs"));
+        }
+        manifest.check_source(size, &head, &tail)
+    })
 }
 
 /// `nativeManifestCheckTrack`: the track step. The SHA-256 of the track's CodecPrivate, its
@@ -141,8 +276,8 @@ pub fn check_track(
     let digest = hex("CodecPrivate digest", codec_private_sha256)?;
     let width = u32_field("width", width)?;
     let height = u32_field("height", height)?;
-    let manifest = manifest(handles, handle)?;
-    Ok(manifest.check_track(&digest, width, height, reduced(time_base))?)
+    Manifest::of(handles, handle)?
+        .read(|manifest| manifest.check_track(&digest, (width, height), reduced(time_base)))
 }
 
 /// `(num, den)` in lowest terms when both are positive, as FFmpeg's `av_reduce` leaves an exact
@@ -162,26 +297,27 @@ fn reduced((num, den): (i32, i32)) -> (i32, i32) {
 /// writes (`api::composer` values), and every 8.1 manifest.
 pub fn check_composer(handles: &Handles, handle: i64, composer_value: i32) -> Result<()> {
     let expected = composer(composer_value)?;
-    Ok(manifest(handles, handle)?.check_composer(expected)?)
+    Manifest::of(handles, handle)?.read(|manifest| manifest.check_composer(expected))
 }
 
 /// `nativeManifestCheckProfile81` (DV4.10): refuses a manifest whose `rpu` is not Profile 8.1, so an
 /// 8.4 manifest never drives a PQ track. The parser already refused an 8.1 `rpu` measured through
 /// anything but PQ.
 pub fn check_profile_81(handles: &Handles, handle: i64) -> Result<()> {
-    match manifest(handles, handle)?.rpu.profile {
+    Manifest::of(handles, handle)?.read(|manifest| match manifest.rpu().profile {
         Profile::P81 { .. } => Ok(()),
         Profile::P84 { .. } => Err(manifest_error("the manifest is profile 8.4, not 8.1")),
-    }
+    })
 }
 
 /// `nativeManifestCreateBuilder`: a builder for the manifest's `rpu`, for `nativeRenderShot` (L1
 /// only) and `nativeRenderManifestShot` (L1 and the shot's trims, DV4.14). It shares the parsed
-/// manifest, which so lives until both handles are released. The parser already refused an `rpu`
-/// the builder would refuse, so this fails only on a handle.
+/// manifest, which so lives until both handles are released; a live manifest's builder therefore
+/// writes the shots of later chunks too. The parser already refused an `rpu` the builder would
+/// refuse, so this fails only on a handle.
 pub fn create_builder(handles: &Handles, handle: i64) -> Result<i64> {
-    let manifest = manifest(handles, handle)?;
-    let builder = RpuBuilder::new(&manifest.rpu)?;
+    let manifest = Manifest::of(handles, handle)?;
+    let builder = manifest.read(|manifest| RpuBuilder::new(manifest.rpu()))?;
     Ok(handles.insert(Entry::ManifestBuilder(Arc::new(builder), manifest)))
 }
 
@@ -189,14 +325,12 @@ pub fn create_builder(handles: &Handles, handle: i64) -> Result<i64> {
 /// `file:` and 12 hex digits, as mkvdovi gives it), or `None` for a manifest without a look, which
 /// writes L1 only. For the player's log; no RPU depends on it.
 pub fn look_name(handles: &Handles, handle: i64) -> Result<Option<String>> {
-    Ok(manifest(handles, handle)?
-        .look
-        .as_ref()
-        .map(|look| look.name.clone()))
+    let manifest = Manifest::of(handles, handle)?;
+    Ok(manifest.read(|manifest| manifest.look_name().map(str::to_owned)))
 }
 
 /// The look of shot `shot` for a delivered CM v2.9 RPU (DV8.5, `cm_upgrade.rs`), or `None` past the
-/// last shot. A manifest without a look gives [`ShotLook::NONE`].
+/// last shot so far. A manifest without a look gives [`ShotLook::NONE`].
 ///
 /// The lift is the look's average target minus the measured mean, derived from version 1 as it is
 /// (`docs/dv-conversion/CM29_LOOK_PLAN.md`): `shots.avg` is the measured mean `m`, unclamped, and
@@ -205,11 +339,12 @@ pub fn look_name(handles: &Handles, handle: i64) -> Result<Option<String>> {
 /// `l1_avg_pq_cm_version`. So the target is that written average plus the L3 average, and the lift is
 /// the target minus `m`, clamped to 0..=[`MAX_LIFT`]. [`cm_upgrade`] holds it to the target on the
 /// delivered L1 average. The look's L3 minimum and maximum are not used.
-pub fn shot_look(manifest: &PlaybackManifest, shot: usize) -> Option<ShotLook<'_>> {
-    let measured = manifest.shots.get(shot)?.l1;
+pub fn shot_look<'a>(manifest: impl Into<Document<'a>>, shot: usize) -> Option<ShotLook<'a>> {
+    let manifest = manifest.into();
+    let measured = manifest.shots().get(shot)?.l1;
     let trims = manifest.shot_trims(shot)?;
     let lift = trims.l3.map(|l3| {
-        let written = measured.clamped(manifest.rpu.l1_avg_pq_cm_version).avg_pq;
+        let written = measured.clamped(manifest.rpu().l1_avg_pq_cm_version).avg_pq;
         // The parsed offset carries the 2048 bias; the manifest's JSON holds it signed.
         let offset = i32::from(l3.avg_pq_offset) - L3_ZERO;
         let target = (i32::from(written) + offset).clamp(0, MAX_PQ);
@@ -243,32 +378,30 @@ pub fn upgrade_cm_v40_look(
 ) -> Result<Option<Upgraded>> {
     cm_upgrade::check_choices(source_primaries, l8_from_l2)?;
     let index = usize::try_from(shot).map_err(|_| bad(format!("shot {shot} is negative")))?;
-    let manifest = manifest(handles, handle)?;
-    let look = shot_look(&manifest, index).ok_or_else(|| {
-        bad(format!(
-            "shot {shot}: the manifest has {} shots",
-            manifest.shots.len()
-        ))
-    })?;
-    cm_upgrade::upgrade_cm_v40_look(nal, source_primaries, l8_from_l2, &look)
+    Manifest::of(handles, handle)?.read(|manifest| {
+        let look = shot_look(manifest, index).ok_or_else(|| manifest.no_shot(index))?;
+        cm_upgrade::upgrade_cm_v40_look(nal, source_primaries, l8_from_l2, &look)
+    })
 }
 
-/// `nativeMatcherCreate`: a matcher for the manifest, waiting for its first IRAP.
+/// `nativeMatcherCreate`: a matcher for a finished manifest, waiting for its first IRAP. A live
+/// manifest has its own already, under the same handle, so its handle is code 21.
 pub fn create_matcher(handles: &Handles, manifest_handle: i64) -> Result<i64> {
-    let manifest = manifest(handles, manifest_handle)?;
+    let manifest = handles.get(manifest_handle, |entry| match entry {
+        Entry::Manifest(manifest) => Some(Arc::clone(manifest)),
+        _ => None,
+    })?;
     let matcher = AuMatcher::new(&manifest)?;
     Ok(handles.insert(Entry::Matcher(Arc::new(Mutex::new(matcher)))))
 }
 
-/// A matcher even after a panic inside it: `AuMatcher` changes its state in one assignment, so a
-/// poisoned one is still consistent. The lock is held only for one call, never across JNI calls.
 fn with_matcher<T>(
     handles: &Handles,
     handle: i64,
     body: impl FnOnce(&mut AuMatcher) -> T,
 ) -> Result<T> {
     let matcher = matcher(handles, handle)?;
-    let mut matcher = matcher.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut matcher = lock(&matcher);
     Ok(body(&mut matcher))
 }
 
@@ -285,6 +418,12 @@ pub fn next(
     with_matcher(handles, handle, |matcher| {
         verdict_fields(&matcher.next(pts, data, laced))
     })
+}
+
+/// `nativeMatcherSkipPending` (DV4.20): the player goes on without the answer to a [`PENDING`] AU and
+/// feeds the AU after it next. The matcher waits for an IRAP again, as after a seek. A rejection stays.
+pub fn skip_pending(handles: &Handles, handle: i64) -> Result<()> {
+    with_matcher(handles, handle, AuMatcher::skip_pending)
 }
 
 /// `nativeMatcherReset`: after a seek or a flush, wait for an IRAP again. A rejection stays.
@@ -307,8 +446,7 @@ pub fn verdict_fields(verdict: &AuVerdict) -> [i64; VERDICT_LEN] {
             fields[2] = i64::from(l1.avg_pq);
             fields[3] = i64::from(l1.max_pq);
             fields[4] = i64::from(*scene_refresh);
-            // A shot index fits: the parser holds every shot in memory.
-            fields[5] = i64::try_from(*shot).unwrap_or(i64::MAX);
+            fields[5] = count(*shot as u64);
             fields[6] = match class {
                 QualityClass::Full => CLASS_FULL,
                 QualityClass::Approximate => CLASS_APPROXIMATE,
@@ -319,9 +457,7 @@ pub fn verdict_fields(verdict: &AuVerdict) -> [i64; VERDICT_LEN] {
         AuVerdict::Rejected(rejection) => {
             fields[0] = REJECTED;
             fields[7] = i64::from(rejection.reason.code());
-            fields[8] = rejection
-                .decode_index
-                .map_or(-1, |index| i64::try_from(index).unwrap_or(i64::MAX));
+            fields[8] = rejection.decode_index.map_or(-1, count);
         }
     }
     fields

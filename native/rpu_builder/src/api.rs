@@ -1,14 +1,14 @@
 //! The wrapper's logic, with no JNI types: argument decoding, the handle table and the result
 //! codes. `ffi.rs` only moves values between Java and these functions; the playback manifest's
-//! calls are in `manifest.rs`.
+//! calls are in `manifest.rs` and `live.rs`.
 //!
 //! Codes (stable; `DoviRpuBuilder.Code` in Kotlin lists the same numbers):
 //!
 //! | Code | Meaning |
 //! |---|---|
 //! | 0 | ok |
-//! | 1-8 | `dovi_rpu_builder::Error::code`: 1 composer, 2 block level, 3 value out of range, 4 not HDR10+ (skip the SEI), 5 HDR10+ parse, 6 HDR10+ without the selected peak, 7 internal RPU failure, 8 the playback manifest does not parse or does not describe this file |
-//! | 20 | bad argument: null or wrong-length array, unknown enum value, value out of range for the field, a shot the manifest does not have |
+//! | 1-10 | `dovi_rpu_builder::Error::code`: 1 composer, 2 block level, 3 value out of range, 4 not HDR10+ (skip the SEI), 5 HDR10+ parse, 6 HDR10+ without the selected peak, 7 internal RPU failure, 8 the playback manifest (or a live one's header or chunk) does not parse or does not describe this file, 9 a live chunk that is already held, 10 a live chunk after a missing one |
+//! | 20 | bad argument: null or wrong-length array, unknown enum value, value out of range for the field, a shot the manifest does not have (yet) |
 //! | 21 | unknown handle: never created, or already released, or of another kind |
 //! | 22 | JNI failure: a Java array could not be allocated or accessed |
 //! | 23 | an RPU the stream delivered does not parse or cannot be written again (`cm_upgrade.rs`) |
@@ -24,6 +24,8 @@ use dovi_rpu_builder::{
     Level6, PeakSource, Profile, RpuBuilder, RpuParams, SceneKey, ShotRpu,
     DEFAULT_TRIM_TARGETS_NITS, L1, STATIC_84_L1,
 };
+
+use crate::manifest::Manifest;
 
 /// `nativeVersion`: this crate's version and the pinned hdr-analyze commit. One literal, so the
 /// whole string is in the library's read-only data, where `scripts/verify_native_apk.py` looks
@@ -46,7 +48,7 @@ pub const PANIC: i32 = 99;
 #[derive(Debug)]
 #[allow(dead_code)]
 pub enum WrapperError {
-    /// `dovi_rpu_builder` refused the input (codes 1-8).
+    /// `dovi_rpu_builder` refused the input (codes 1-10).
     Builder(dovi_rpu_builder::Error),
     BadArgument(String),
     UnknownHandle(i64),
@@ -248,15 +250,17 @@ const _: fn() = || {
     send_sync::<Mutex<AuMatcher>>();
 };
 
-/// What a handle names: an RPU builder, a parsed playback manifest (DV4.6), its AU matcher, or the
-/// builder made from a manifest (DV4.14).
+/// What a handle names: an RPU builder, a parsed playback manifest (DV4.6), its AU matcher, the
+/// builder made from a manifest (DV4.14), or a live manifest with its matcher (DV4.20).
 pub(crate) enum Entry {
     Builder(Arc<RpuBuilder>),
     /// A manifest's builder and the manifest whose per-shot trims it writes. The manifest is
     /// shared, so it outlives the release of its own handle, as a matcher's AU table does.
-    ManifestBuilder(Arc<RpuBuilder>, Arc<PlaybackManifest>),
+    ManifestBuilder(Arc<RpuBuilder>, Manifest),
     Manifest(Arc<PlaybackManifest>),
     Matcher(Arc<Mutex<AuMatcher>>),
+    /// A matcher made from a live manifest, which it owns (`live.rs`).
+    Live(Arc<Mutex<AuMatcher>>),
 }
 
 /// Handles, manifests and matchers by handle. A handle is a number from one counter that starts
@@ -332,10 +336,10 @@ impl Handles {
     }
 
     /// A manifest's builder and its manifest; code 21 for any other kind, a plain builder too.
-    fn manifest_builder(&self, handle: i64) -> Result<(Arc<RpuBuilder>, Arc<PlaybackManifest>)> {
+    fn manifest_builder(&self, handle: i64) -> Result<(Arc<RpuBuilder>, Manifest)> {
         self.get(handle, |entry| match entry {
             Entry::ManifestBuilder(builder, manifest) => {
-                Some((Arc::clone(builder), Arc::clone(manifest)))
+                Some((Arc::clone(builder), manifest.clone()))
             }
             _ => None,
         })
@@ -427,7 +431,8 @@ pub fn render_shot(
 /// without a look has no trims, so this writes exactly what [`render_shot`] writes.
 ///
 /// Code 20 for a bad L1 or a negative shot (before the handle is looked up), and for a shot past
-/// the manifest's last; code 21 for a handle that is not a manifest's builder.
+/// the manifest's last, which for a live manifest is the last so far; code 21 for a handle that is
+/// not a manifest's builder.
 pub fn render_manifest_shot(
     handles: &Handles,
     handle: i64,
@@ -439,14 +444,13 @@ pub fn render_manifest_shot(
     let l1 = l1_arg(min_pq, avg_pq, max_pq)?;
     let index = usize::try_from(shot).map_err(|_| bad(format!("shot {shot} is negative")))?;
     let (builder, manifest) = handles.manifest_builder(handle)?;
-    let trims = manifest.shot_trims(index).ok_or_else(|| {
-        bad(format!(
-            "shot {shot}: the manifest has {} shots",
-            manifest.shots.len()
-        ))
-    })?;
-    // The parser built every shot of the look with these trims, so this fails on nothing else.
-    shot_nals(builder.shot_with_trims(l1, trims)?)
+    manifest.read(|manifest| {
+        let trims = manifest
+            .shot_trims(index)
+            .ok_or_else(|| manifest.no_shot(index))?;
+        // The parser built every shot of the look with these trims, so this fails on nothing else.
+        shot_nals(builder.shot_with_trims(l1, trims)?)
+    })
 }
 
 /// `nativeHdr10PlusL1`: `[min, avg, max]` of one HDR10+ payload (the T.35 RBSP from the country
@@ -492,7 +496,7 @@ pub fn source_range_81(min_nits: f64, max_nits: f64) -> [i32; 2] {
         .map_or([-1, -1], |(min, max)| [i32::from(min), i32::from(max)])
 }
 
-/// `nativeRelease`: a builder, a manifest or a matcher.
+/// `nativeRelease`: a builder, a manifest, a matcher or a live manifest.
 pub fn release(handles: &Handles, handle: i64) -> Result<()> {
     handles.remove(handle)
 }
