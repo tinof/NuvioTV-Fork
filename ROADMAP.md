@@ -1155,6 +1155,10 @@ stays off. Every device session follows [M2](#m2-device-safety-protocol).
   bytes, so the transformer resolves no profile and its Profile 5 branches do not see the track. Gate:
   an extractor test with an unlabelled Profile 5 file whose RPUs reach the transformer after the
   relabel, with the upgrade on and with the RPU strip on.
+- [DV8.9][desk] The look's lift on a CM v2.9 RPU stops at the look's average target (owner, 2026-12-22).
+  Retail CM v2.9 streams store most dark shots' L1 average as the 819 floor, above the measured mean the
+  lift was sized on, so L1 plus L3 landed past the target. Gate: `cargo test` and `cargo test --features
+  jvm-tests` with an RPU at the floor (red before), one at the mean, one below it and one above the target.
 - [DV8.7][device][owner][new-build] One Profile 8.1 and one Profile 7 CM v2.9 title requested on the
   add-on desk ("Generate DV look metadata") and played on the C9. Gate: `DV_MANIFEST: … accepted`,
   `DV_CM40: closed:` with every upgraded RPU carrying the look and none rejected, a dump that `dovi_tool
