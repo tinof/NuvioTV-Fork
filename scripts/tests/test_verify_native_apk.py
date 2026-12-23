@@ -84,8 +84,20 @@ class NativeApkTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             with self.assertRaisesRegex(ValueError, "RPU builder"):
                 module.verify(self.archive(root, real_rpu=old), "arm64-v8a")
-            # The same library with the export passes.
-            module.verify(self.archive(root, real_rpu=old + b" Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeUpgradeCmV40Look"), "arm64-v8a")
+            # The same library with this export and the later one passes.
+            whole = (old + b" Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeUpgradeCmV40Look"
+                     b" Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeLiveManifestAppend")
+            module.verify(self.archive(root, real_rpu=whole), "arm64-v8a")
+
+    def test_an_rpu_builder_without_the_live_manifest_export_is_rejected(self):
+        # A library from before DV4.20: every other marker, no nativeLiveManifestAppend.
+        live = b"Java_com_nuvio_tv_core_player_DoviRpuBuilder_nativeLiveManifestAppend"
+        self.assertIn(live, module.RPU_BUILDER_MARKERS)
+        old = b" ".join(marker for marker in module.RPU_BUILDER_MARKERS if marker != live) + b"0.1.0 dovi_rpu_builder cacc0af"
+        with tempfile.TemporaryDirectory() as root:
+            with self.assertRaisesRegex(ValueError, "RPU builder"):
+                module.verify(self.archive(root, real_rpu=old), "arm64-v8a")
+            module.verify(self.archive(root, real_rpu=old + b" " + live), "arm64-v8a")
 
     def test_allow_missing_rpu_builder_accepts_an_apk_without_it(self):
         with tempfile.TemporaryDirectory() as root:
