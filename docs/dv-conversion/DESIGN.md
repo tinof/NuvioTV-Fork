@@ -717,6 +717,38 @@ stayed the same byte for byte.
   AU, HLG included. `scripts/verify_native_apk.py` requires the export, and `shield_build_install.sh --local`
   checks the library's stamp against HEAD's `native/rpu_builder`.
 
+**Live manifests (DV4.20, DV4.21).** A title plays while its manifest is still made. Off unless
+`debug.nuvio.dv_manifest_live` is 1, read once per player; off, nothing below asks, waits or logs. hdr-analyze's
+`docs/LIVE_MANIFEST.md` is the format, `native/rpu_builder/README.md` has the calls.
+
+- **Lookup.** The finished manifest comes first. Only a 404 for it leads to `GET <folder>/<lookup_key>/live`, in the same
+  fetch and within the same wait at track init. The header alone passes the source, track, composer and profile checks,
+  so an HDR10 track becomes 8.1 before its first chunk. Without a header the viewing goes on as without a manifest, to its end.
+  A Dolby Vision track (`DvCmV40Look`) never uses a live manifest.
+- **Poller.** `LiveManifestFeed` holds the header and every chunk so far, and asks for more (`?after=<n>`) on a daemon thread
+  of its own: every 2 s while a reader stands at the edge or stood there in the last 30 s, else every 15 s, and at once when an
+  answer did not hold all. It stops at `complete` and `stopped`, at another `run`, at a chunk that is still missing after
+  a second question or that the library refuses, when a track drops the manifest, and with its last reader. A failed
+  question is asked again at the same pace. None of these takes a finished shot back.
+- **One playback** is one `ShotListManifests`, which `initializePlayer` makes. An extractor made again for the same file (a
+  load error, an attached subtitle) gets the chunks so far and the same feed. A later start of the title, or a rebuilt
+  player, asks for the finished manifest again.
+- **Edge.** When the matcher answers `Pending`, `LiveManifestReader` takes the chunks that are here into the session, on the
+  loading thread, and the same AU is asked again. Without a new chunk the thread waits for one, but only with at least 15 s
+  buffered: one extractor reads picture and sound, so the wait holds back both. It ends below 15 s, when no chunk will
+  come, at the release, and at once when Media3 interrupts the load (a seek, a stop). Then the AU gets the fallback and
+  the matcher joins again at the next keyframe in finished shots. With a buffer setting under 15 s, or a bitrate whose
+  15 s do not fit the buffer's memory, no wait starts.
+- **Buffer level.** The player's thread publishes it (`LiveEdgeBuffer`) on its 500 ms tick and at every player event. It counts
+  as low before the first picture, while the player buffers, and when it is older than 2 s while playing. The
+  loading thread never asks the player.
+- **Who sees the wait.** The stall watchdog acts only while the player buffers, and then no wait lasts. The start watchdog
+  ends with the first picture, and no wait starts before it. Automatic speed-up would take the draining buffer for a slow
+  line, so it hears that the loader rests (`loadsAtLineSpeed`).
+- **Log** (`DvShotList`): `live manifest for lookup <key> opened`, then one line at its end (`complete`, `stopped before its end` or
+  `given up (<reason>)`), and one for a row of failed questions. The release line adds the AUs `at the live edge` that got the
+  fallback, and `live: <n> waits at the edge, <ms> ms in total, longest <ms> ms`.
+
 ### 2.9 Measuring on the Shield
 
 Pixels from the playback decoder arrive after the input deadline of their own RPU, so they cannot give
