@@ -73,6 +73,7 @@ adb shell setprop debug.nuvio.dv_manifest_url <folder>    # an HTTP or file:// f
 adb shell setprop debug.nuvio.dv_manifest_hdr10 <0|1>     # wins over "HDR10 from a manifest"
 adb shell setprop debug.nuvio.dv_manifest_wait_ms <ms>    # how long track init waits; 3 s by default
 adb shell setprop debug.nuvio.dv_manifest_look off        # L1 only from every manifest, for an A/B
+adb shell setprop debug.nuvio.dv_manifest_live 1          # plays from a manifest that is still being made; off by default
 ```
 
 Limits:

@@ -619,6 +619,27 @@ class LiveManifestPlaybackTest {
         assertTrue(lines.toString(), lines.none { "http" in it || Regex("[0-9a-f]{13}").containsMatchIn(it) })
     }
 
+    @Test
+    fun `a chunk that comes together with an interrupt is not used`() {
+        folder.stored = { 1 }
+        val playback = Playback()
+        val rpus = playback.track()
+        playback.buffered(60_000, playing = false)
+        timing.onWait = {
+            folder.stored = { 2 }
+            playback.feed.pollOnce()
+            Thread.currentThread().interrupt()
+        }
+        val read = rpus.read(0..10)
+        assertTrue("the extractor's next read must see it", Thread.interrupted())
+        assertEquals(version1().take(10) + static(1), read)
+        assertFalse(playback.pending.dropped)
+        // The seek that cancelled the load goes on with every chunk.
+        rpus.onReset()
+        assertEquals(version1().subList(10, 20), rpus.read(10..19))
+        rpus.release()
+    }
+
     // Threads.
 
     /** Threads and no clock: a wait ends by a signal or an interrupt only. [waiting] has each thread that is about to wait. */
@@ -735,6 +756,10 @@ class LiveManifestPlaybackTest {
         assertEquals(static(1), read.takeLast(1))
         assertFalse("a released matcher says nothing about the manifest", playback.pending.dropped)
         assertTrue(native.live.isEmpty())
+        // The AU was still under way at the release, and the one summary has it all the same.
+        assertEquals(1, lines.count { "AUs from the manifest" in it })
+        assertTrue(summary(), "10 AUs from the manifest, 1 from the fallback" in summary())
+        assertTrue(summary(), "1 at the live edge" in summary() && "live: 1 waits at the edge" in summary())
     }
 
     @Test(timeout = 30_000)

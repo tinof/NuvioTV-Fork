@@ -76,12 +76,13 @@ internal class LiveEdgeBuffer(private val nowMs: () -> Long = LiveTiming.Real::n
  * lock, and the session's own lock stays free. The wait ends with the next chunk, or without it as soon as
  *
  * - [LiveEdgeBuffer.hasTimeToWait] says no, looked at every [LiveEdgeBuffer.CHECK_MS]: one extractor reads picture
- *   and sound, so a wait holds back both, and the 15 s keep it from ever becoming a stall. With a buffer setting
- *   below 15 s, or a title whose 15 s do not fit the buffer's memory, no wait starts. That is fine: the edge
- *   then gets the fallback at once;
+ *   and sound, so a wait holds back both, and the 15 s keep it from ever becoming a stall. Only what is buffered
+ *   counts, not the saved buffer setting: with a player that never holds 15 s (its buffer settings, or a title
+ *   whose 15 s do not fit the buffer's memory) no wait starts. That is fine: the edge then gets the fallback at
+ *   once;
  * - no chunk will come: the analysis is complete or stopped, the feed gave up, or a track dropped the manifest;
  * - the thread is interrupted, as Media3 does to a load that a seek or a stop cancels. The thread keeps its interrupt
- *   flag, so the extractor's next read ends the load;
+ *   flag, so the extractor's next read ends the load. A chunk that comes at the same moment is left for later;
  * - the reader is closed.
  *
  * There is no other limit: a paused player can wait for as long as it is paused.
@@ -107,8 +108,10 @@ internal class LiveManifestReader(
     /** Whether the session has a chunk more than when the matcher answered: then ask it again for the same AU. */
     fun onPending(): Boolean {
         while (true) {
+            // Asked before every take: a chunk may come together with the interrupt that ends the wait.
+            if (closed || Thread.currentThread().isInterrupted) return false
             if (takeChunks()) return true
-            if (closed || Thread.currentThread().isInterrupted || !waitForChunk()) return false
+            if (!waitForChunk()) return false
         }
     }
 
