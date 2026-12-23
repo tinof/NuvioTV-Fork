@@ -23,6 +23,9 @@ import com.nuvio.tv.core.player.DoviRpuBuilder.ShotRpu
  *   Dolby Vision in this playback and is prepared again with [static81] alone; any other track, and a new
  *   extractor for the same file, stays native. Without [static81] an 8.1 target keeps [fallback]'s answer.
  *
+ * A live manifest (DV4.21, [LiveManifestFeed]) passes the same checks with its header alone, also before its
+ * first chunk, and its track gets a [LiveManifestReader], which brings the shots as they come.
+ *
  * A manifest's look (DV4.14) goes into every shot's RPU unless [applyLook] is false ([DvManifestLook], read once
  * per extractor); the log line of an accepted manifest names the look.
  *
@@ -75,6 +78,7 @@ internal class ShotListDvRpuSource(
                 onDrop = manifest::markDropped,
                 profile = target.label,
                 composer = composer.name,
+                live = opened.reader(),
                 log = log,
             ),
             "shot list ${opened.key}, fallback ${prepared.label}",
@@ -125,13 +129,17 @@ internal class ShotListDvRpuSource(
                 onDrop = manifest::markDropped,
                 profile = target.label,
                 composer = COMPOSER_NA,
+                live = opened.reader(),
                 log = log,
             ),
             "shot list ${opened.key}, fallback ${static.label}",
         )
     }
 
-    private class Opened(val session: PlaybackManifestSession, val key: String)
+    private class Opened(val session: PlaybackManifestSession, val key: String, private val live: LiveManifestFeed?) {
+        /** What brings a live manifest's shots; only for a session that goes to a track, which closes it. */
+        fun reader(): LiveManifestReader? = live?.let { LiveManifestReader(it, session) }
+    }
 
     /** The manifest's session when it describes this file and track for [target], or null (logged). */
     private fun open(
@@ -140,7 +148,7 @@ internal class ShotListDvRpuSource(
         target: DvSignallingDecision.Target,
         kept: String,
     ): Opened? {
-        val fetched = manifest.await()
+        val fetched = manifest.awaitWithLive()
         if (fetched == null) {
             val reason = if (manifest.dropped) "dropped earlier in this playback" else "no manifest from the lookup"
             say("no manifest used: $reason, profile ${target.label}, $kept")
@@ -148,7 +156,12 @@ internal class ShotListDvRpuSource(
         }
         val key = fetched.identity.lookupKeyHex.take(12)
         val digest = PlaybackManifestSession.digestOf(fetched.json)
-        val session = when (val opened = PlaybackManifestSession.open(fetched.json, native, applyLook)) {
+        val answer = if (fetched.live == null) {
+            PlaybackManifestSession.open(fetched.json, native, applyLook)
+        } else {
+            PlaybackManifestSession.openLive(fetched.json, native, applyLook)
+        }
+        val session = when (val opened = answer) {
             is Outcome.Ok -> opened.value
             is Outcome.Failed -> return null.also {
                 say("manifest $key refused by the parser: ${opened.code}, digest $digest, profile ${target.label}, $kept")
@@ -163,9 +176,10 @@ internal class ShotListDvRpuSource(
         say(
             "manifest $key accepted for the track, ${identity.width}x${identity.height}, " +
                 "digest ${session.digest}, profile ${target.label}, composer ${composerLabel(target)}, " +
-                "${session.lookDescription()}, look switch ${DvManifestLook.switchState(applyLook)}"
+                "${session.lookDescription()}, look switch ${DvManifestLook.switchState(applyLook)}" +
+                if (fetched.live == null) "" else ", live"
         )
-        return Opened(session, key)
+        return Opened(session, key, fetched.live)
     }
 
     /** Why the manifest does not describe this file and track, or null when every check passes. */
@@ -251,16 +265,18 @@ internal class ShotListDvRpuSource(
  * - [AuVerdict.Inject]: the shot's RPU from the manifest's builder, with the matcher's scene refresh;
  * - [AuVerdict.Fallback] (before the first IRAP after a start or a seek, a non-picture AU, a picture
  *   outside the coverage): [fallback]'s RPU;
- * - [AuVerdict.Pending] (a live manifest only, DV4.20): [fallback]'s RPU, and the matcher skips to the next
- *   IRAP in finished shots;
+ * - [AuVerdict.Pending] (a live manifest only, DV4.20): [live] brings the next chunk, for which it may wait, and
+ *   the matcher is asked again for the same AU (DV4.21). Without a chunk [fallback]'s RPU, and the matcher skips
+ *   to the next IRAP in finished shots;
  * - [AuVerdict.Rejected], or a matcher or builder failure: [fallback]'s RPU for the rest of the playback,
  *   seeks included; [onDrop] keeps the file's manifest dropped when the track is prepared again.
  *
  * An AU whose provider differs from the AU before it in the same generation is marked
  * [AuRpu.providerSwitch], so [ConvertedTrackInjector] sets the scene refresh by `DESIGN.md` 2.2. The first
- * AU after a reset has no AU before it and carries no switch. Owns [session] and [fallback] until
+ * AU after a reset has no AU before it and carries no switch. Owns [session], [live] and [fallback] until
  * [release].
  */
+@UnstableApi
 internal class ShotListTrackRpus(
     private val session: PlaybackManifestSession,
     private val fallback: TrackRpus,
@@ -268,6 +284,7 @@ internal class ShotListTrackRpus(
     private val onDrop: () -> Unit = {},
     private val profile: String = "unknown",
     private val composer: String = "n/a",
+    private val live: LiveManifestReader? = null,
     private val log: (String) -> Unit = { android.util.Log.i(TAG, it) },
 ) : TrackRpus {
 
@@ -288,14 +305,19 @@ internal class ShotListTrackRpus(
     private var gradedLookName: String? = null
     private var fellBackNoShot = 0L
     private var fellBackRefusedArg = 0L
+    private var fellBackAtEdge = 0L
     private var fellBackAfterDrop = 0L
     private var loggedGraded = false
     private var loggedMeasuredL1 = false
     private var loggedLookUnknown = false
     private var loggedFallback = false
+    // Since the matcher skipped an AU at a live manifest's edge, until it joins again.
+    private var pastEdge = false
+    // A release may come from another thread while this one waits at the edge.
+    @Volatile
     private var released = false
 
-    private enum class FallbackReason { NO_SHOT, REFUSED_ARGUMENT, AFTER_DROP }
+    private enum class FallbackReason { NO_SHOT, AT_EDGE, REFUSED_ARGUMENT, AFTER_DROP }
 
     private val shots = object : LinkedHashMap<Int, ShotRpu>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, ShotRpu>?) = size > SHOT_CACHE
@@ -304,19 +326,30 @@ internal class ShotListTrackRpus(
     override fun next(sample: ByteArray, length: Int, nalUnitLengthFieldLength: Int, au: AuInput): AuRpu {
         val fallbackReason: FallbackReason
         if (!dropped) {
-            when (val outcome = session.next(au.ticks, sample, 0, length, au.laced)) {
+            var outcome = session.next(au.ticks, sample, 0, length, au.laced)
+            // The session's lock is free while the reader waits.
+            while (live != null && outcome == PENDING && live.onPending()) {
+                outcome = session.next(au.ticks, sample, 0, length, au.laced)
+            }
+            when (outcome) {
                 is Outcome.Ok -> when (val verdict = outcome.value) {
                     is AuVerdict.Inject -> {
+                        pastEdge = false
                         val shot = shot(verdict)
                         if (shot != null) return fromManifest(shot, verdict, au)
                         fallbackReason = FallbackReason.AFTER_DROP
                     }
-                    AuVerdict.Fallback -> fallbackReason = FallbackReason.NO_SHOT
-                    // Only a live manifest says this (DV4.20). Nothing waits for its next chunk yet (DV4.21).
+                    AuVerdict.Fallback -> fallbackReason = if (pastEdge) FallbackReason.AT_EDGE else FallbackReason.NO_SHOT
+                    // Only a live manifest says this (DV4.20): its next chunk is not here, and waiting is not safe.
                     AuVerdict.Pending -> {
                         val code = session.skipPending()
                         if (code != Code.OK) drop("the matcher skip failed: $code")
-                        fallbackReason = if (dropped) FallbackReason.AFTER_DROP else FallbackReason.NO_SHOT
+                        pastEdge = live != null
+                        fallbackReason = when {
+                            dropped -> FallbackReason.AFTER_DROP
+                            pastEdge -> FallbackReason.AT_EDGE
+                            else -> FallbackReason.NO_SHOT
+                        }
                     }
                     is AuVerdict.Rejected -> {
                         drop("rejected (${verdict.reason}) at decode index ${verdict.decodeIndex ?: "?"}, AU ${au.decodeIndex} of the generation")
@@ -390,6 +423,7 @@ internal class ShotListTrackRpus(
         fellBack++
         when (reason) {
             FallbackReason.NO_SHOT -> fellBackNoShot++
+            FallbackReason.AT_EDGE -> fellBackAtEdge++
             FallbackReason.REFUSED_ARGUMENT -> fellBackRefusedArg++
             FallbackReason.AFTER_DROP -> fellBackAfterDrop++
         }
@@ -411,12 +445,14 @@ internal class ShotListTrackRpus(
 
     private fun fallbackReasonLabel(reason: FallbackReason): String = when (reason) {
         FallbackReason.NO_SHOT -> "no shot from the matcher"
+        FallbackReason.AT_EDGE -> "at the live edge"
         FallbackReason.REFUSED_ARGUMENT -> "refused argument"
         FallbackReason.AFTER_DROP -> dropReason?.let { "after drop: $it" } ?: "after drop"
     }
 
     private fun drop(reason: String) {
-        if (dropped) return
+        // After the release every call fails, which says nothing about the manifest.
+        if (dropped || released) return
         dropped = true
         dropReason = reason
         onDrop()
@@ -425,6 +461,7 @@ internal class ShotListTrackRpus(
 
     override fun onReset() {
         previousFromManifest = null
+        pastEdge = false
         if (!dropped) {
             val code = session.reset()
             if (code != Code.OK) drop("the matcher reset failed: $code")
@@ -435,6 +472,7 @@ internal class ShotListTrackRpus(
     override fun release() {
         if (released) return
         released = true
+        live?.close()
         say(releaseSummary())
         session.close()
         fallback.release()
@@ -448,6 +486,7 @@ internal class ShotListTrackRpus(
         }
         val fallbackSplit = buildList {
             if (fellBackNoShot > 0L) add("$fellBackNoShot no shot from the matcher")
+            if (fellBackAtEdge > 0L) add("$fellBackAtEdge at the live edge")
             if (fellBackRefusedArg > 0L) add("$fellBackRefusedArg refused argument")
             if (fellBackAfterDrop > 0L) {
                 val reason = dropReason?.let { " ($it)" } ?: ""
@@ -457,6 +496,7 @@ internal class ShotListTrackRpus(
         val details = buildList {
             if (manifestSplit.isNotEmpty()) add("manifest: ${manifestSplit.joinToString(", ")}")
             if (fallbackSplit.isNotEmpty()) add("fallback: ${fallbackSplit.joinToString(", ")}")
+            if (live != null) add("live: ${live.waitSummary()}")
             add("digest ${session.digest}, profile $profile, composer $composer, look switch ${DvManifestLook.switchState(session.applyLook)}")
         }
         return "manifest $name: $injected AUs from the manifest, $fellBack from the fallback (${details.joinToString("; ")})"
@@ -467,5 +507,6 @@ internal class ShotListTrackRpus(
     private companion object {
         const val TAG = "DvShotList"
         const val SHOT_CACHE = 32
+        val PENDING = Outcome.Ok(AuVerdict.Pending)
     }
 }

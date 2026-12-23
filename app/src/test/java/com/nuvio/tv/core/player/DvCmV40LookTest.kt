@@ -133,6 +133,18 @@ class DvCmV40LookTest {
     // Which tracks open a session.
 
     @Test
+    fun `a live manifest is no manifest for a Dolby Vision track`() {
+        val timing = FakeLiveTiming()
+        val answer = LiveManifestAnswer("run", LiveManifestAnswer.State.RUNNING, 0, 0.0, "{}".toByteArray(), emptyList())
+        val feed = LiveManifestFeed("key", "{}".toByteArray(), answer, { _, _ -> error("asked") }, LiveEdgeBuffer(timing::nowMs), timing) {}
+        val live = ShotListManifests.Pending(CompletableFuture.completedFuture(FetchedManifest(source, feed.header, feed)), 0)
+        assertFalse(DvCmV40Look(live, native, log = { lines += it }).onTrack(1, identity, "Profile 8.1"))
+        assertTrue(native.calls.isEmpty())
+        assertTrue("nobody reads it", timing.pollers.isEmpty())
+        assertTrue(lines.isEmpty())
+    }
+
+    @Test
     fun `a Profile 8_1 track passes the source, track and 8_1 checks and opens one session`() {
         val t = transformer()
         t.onDolbyVisionTrackIdentity(1, p81, identity)
