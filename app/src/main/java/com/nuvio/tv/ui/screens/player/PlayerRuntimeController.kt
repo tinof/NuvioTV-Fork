@@ -640,6 +640,8 @@ class PlayerRuntimeController(
     internal var frameRateProbeToken: Long = 0L
     internal val mkvTimedFrameRate = kotlinx.coroutines.flow.MutableStateFlow<Float?>(null)
     @Volatile internal var mkvFrameTimingToken: Long = 0L
+    /** Fork (DV4.21): what the current player's live manifests know of its buffer; null without them. */
+    internal var dvLiveBuffer: com.nuvio.tv.core.player.LiveEdgeBuffer? = null
     internal var hideAspectRatioIndicatorJob: Job? = null
     internal var hideStreamSourceIndicatorJob: Job? = null
     internal var hidePlayerEngineSwitchInfoJob: Job? = null
