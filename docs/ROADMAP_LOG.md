@@ -10,6 +10,13 @@ from the second. Line numbers are as of commit 8db45982c.
 From 2026-10-16, roadmap steps carry stable IDs (`<item>.<n>`, for example `R2.1`), and entries from then
 on name the step ID and the PR.
 
+## 2026-12-23: DV4.21 Live client and edge wait (PR #144)
+
+- [DV4.21][desk] Live client and edge wait behind `debug.nuvio.dv_manifest_live`, off at first: version 1 first, then the live manifest; it waits for the next chunk only with at least 15 s buffered and falls back at once otherwise. Gate: JVM tests for a slow
+  edge, a low buffer, a seek past the edge and during a wait, a lost network, a stopped job, a new extractor, and a replay that finds version 1.
+
+**Gate evidence (2026-12-23, PR #144).** `Checks` on the PR compiles the app and runs every unit test. `LiveManifestPlaybackTest` and `LiveManifestFeedTest` hold the gate's cases: a slow edge, a low and a draining buffer, a seek past the edge and one during a wait, a lost network and a busy server, a stopped job, a new extractor, and a replay that finds version 1. 52 injected faults were each noticed. The switch stays off until DV4.22 has passed on the Shield.
+
 ## 2026-12-22: DV4.20 Native reader for live manifests (PR #143)
 
 - [DV4.20][desk] Native reader for live manifests: the `dovi_rpu_builder` pin moves to hdr-analyze P15.6, and append, "not there yet", skip and complete reach JNI and `PlaybackManifestSession`. Gate: fixture
