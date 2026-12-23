@@ -6,6 +6,7 @@ import com.nuvio.tv.core.player.DoviRpuBuilder.Code
 import com.nuvio.tv.core.player.DoviRpuBuilder.HlgComposer
 import com.nuvio.tv.core.player.DoviRpuBuilder.Outcome
 import com.nuvio.tv.core.player.DoviRpuBuilder.ShotRpu
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * The shot-list provider of ROADMAP DV4.1 (`docs/dv-conversion/DESIGN.md` 2.8): a converted track takes
@@ -313,9 +314,13 @@ internal class ShotListTrackRpus(
     private var loggedFallback = false
     // Since the matcher skipped an AU at a live manifest's edge, until it joins again.
     private var pastEdge = false
-    // A release may come from another thread while this one waits at the edge.
+    // A release may come from another thread while the loading thread is in [next], waiting at the edge. Each side
+    // writes its own flag before it reads the other's, so the summary comes from whichever is last, with every AU.
     @Volatile
     private var released = false
+    @Volatile
+    private var inNext = false
+    private val summarized = AtomicBoolean()
 
     private enum class FallbackReason { NO_SHOT, AT_EDGE, REFUSED_ARGUMENT, AFTER_DROP }
 
@@ -324,6 +329,16 @@ internal class ShotListTrackRpus(
     }
 
     override fun next(sample: ByteArray, length: Int, nalUnitLengthFieldLength: Int, au: AuInput): AuRpu {
+        inNext = true
+        try {
+            return rpuOf(sample, length, nalUnitLengthFieldLength, au)
+        } finally {
+            inNext = false
+            if (released) summarize()
+        }
+    }
+
+    private fun rpuOf(sample: ByteArray, length: Int, nalUnitLengthFieldLength: Int, au: AuInput): AuRpu {
         val fallbackReason: FallbackReason
         if (!dropped) {
             var outcome = session.next(au.ticks, sample, 0, length, au.laced)
@@ -473,9 +488,14 @@ internal class ShotListTrackRpus(
         if (released) return
         released = true
         live?.close()
-        say(releaseSummary())
+        if (!inNext) summarize()
         session.close()
         fallback.release()
+    }
+
+    /** Logs the release line, once. */
+    private fun summarize() {
+        if (summarized.compareAndSet(false, true)) say(releaseSummary())
     }
 
     private fun releaseSummary(): String {

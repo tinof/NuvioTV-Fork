@@ -737,8 +737,9 @@ stayed the same byte for byte.
   loading thread, and the same AU is asked again. Without a new chunk the thread waits for one, but only with at least 15 s
   buffered: one extractor reads picture and sound, so the wait holds back both. It ends below 15 s, when no chunk will
   come, at the release, and at once when Media3 interrupts the load (a seek, a stop). Then the AU gets the fallback and
-  the matcher joins again at the next keyframe in finished shots. With a buffer setting under 15 s, or a bitrate whose
-  15 s do not fit the buffer's memory, no wait starts.
+  the matcher joins again at the next keyframe in finished shots. Only what is buffered counts, not the saved buffer
+  setting: a player that never holds 15 s, by its buffer settings or because the bitrate fills the buffer's memory
+  first, never waits.
 - **Buffer level.** The player's thread publishes it (`LiveEdgeBuffer`) on its 500 ms tick and at every player event. It counts
   as low before the first picture, while the player buffers, and when it is older than 2 s while playing. The
   loading thread never asks the player.
