@@ -114,8 +114,16 @@ internal class ManifestSourceIdentity(
     }
 }
 
-/** A manifest fetched for one file, with the identity it was fetched by. */
-internal class FetchedManifest(val identity: ManifestSourceIdentity, val json: ByteArray)
+/**
+ * A manifest fetched for one file, with the identity it was fetched by. For a [live] one (DV4.21) [json] is its
+ * header, and the shots come from the feed.
+ */
+@UnstableApi
+internal class FetchedManifest(
+    val identity: ManifestSourceIdentity,
+    val json: ByteArray,
+    val live: LiveManifestFeed? = null,
+)
 
 /**
  * The playback manifests of one player (ROADMAP DV4.1): each file's manifest is fetched by its
@@ -126,6 +134,15 @@ internal class FetchedManifest(val identity: ManifestSourceIdentity, val json: B
  *
  * The identity reads go through [playbackDataSourceFactory]; the manifest itself through
  * [manifestDataSourceFactory], without the stream's headers, which belong to the stream's host.
+ *
+ * With [live] (DV4.21) a 404 for the manifest leads to one more question in the same fetch: whether the title's
+ * analysis still runs and has a header by now.
+ *
+ * One object is one playback. [fromSwitches] makes it with the player's extractors, each time `initializePlayer`
+ * runs: for a title, for the same title started again later, for another source and for a rebuilt player. So a
+ * later playback never finds an earlier answer, "no manifest" and a live manifest included, and asks for the
+ * finished one first. Within a playback the player opens the same file again after a load error and when a subtitle
+ * is attached; that extractor gets the kept answer, and a live manifest goes on where it was.
  */
 @UnstableApi
 internal class ShotListManifests(
@@ -135,7 +152,11 @@ internal class ShotListManifests(
     private val waitMs: Long = DEFAULT_WAIT_MS,
     private val executor: ExecutorService = EXECUTOR,
     private val savedHdr10: Boolean = false,
+    private val live: LiveManifestClient? = null,
 ) {
+    /** What the player says about its buffer for the wait at a live manifest's edge, or null without [LiveManifestClient.SWITCH]. */
+    val liveBuffer: LiveEdgeBuffer? get() = live?.buffer
+
     private var lastUri: String? = null
     private var last: Pending? = null
 
@@ -164,7 +185,9 @@ internal class ShotListManifests(
             download(manifestDataSourceFactory, Uri.parse(url))
         } catch (e: HttpDataSource.InvalidResponseCodeException) {
             log("no manifest for lookup ${identity.lookupKeyHex.take(12)} (HTTP ${e.responseCode})")
-            return null
+            // Any other answer says nothing about the manifest.
+            val feed = (if (e.responseCode == 404) live?.open(identity) else null) ?: return null
+            return FetchedManifest(identity, feed.header, feed)
         } catch (e: IOException) {
             log("the manifest for lookup ${identity.lookupKeyHex.take(12)} could not be fetched: ${e.message}")
             return null
@@ -188,12 +211,24 @@ internal class ShotListManifests(
         var dropped = false
             private set
 
+        @Volatile
+        private var feed: LiveManifestFeed? = null
+
         fun markDropped() {
             dropped = true
+            feed?.drop()
         }
 
-        /** The manifest, or null when there is none, it was dropped, it failed, or it is not there within the wait. */
-        fun await(): FetchedManifest? = if (dropped) null else try {
+        /** The finished manifest, as [awaitWithLive]; a live one is none here (DV4.21: [DvCmV40Look] does not use it). */
+        fun await(): FetchedManifest? = awaitWithLive()?.takeIf { it.live == null }
+
+        /**
+         * The manifest, finished or live, or null when there is none, it was dropped, it failed, or it is not there
+         * within the wait.
+         */
+        fun awaitWithLive(): FetchedManifest? = awaitFetch()?.also { feed = it.live }
+
+        private fun awaitFetch(): FetchedManifest? = if (dropped) null else try {
             future.get(waitMs, TimeUnit.MILLISECONDS)
         } catch (e: TimeoutException) {
             // The track keeps its fallback for this playback: stop the fetch.
@@ -248,12 +283,16 @@ internal class ShotListManifests(
             val base = DvManifestFolder.resolve(DebugSwitches.property(URL_SWITCH), savedEnabled, savedUrl) ?: return null
             val wait = DebugSwitches.int(WAIT_SWITCH)?.takeIf { it >= 0 }?.toLong() ?: DEFAULT_WAIT_MS
             log("manifest folder from ${if (base.fromSetting) "the player setting" else URL_SWITCH}")
+            val folder = manifestFactory(context)
+            val live = DebugSwitches.flag(LiveManifestClient.SWITCH) == true
+            if (live) log("live manifests are on (${LiveManifestClient.SWITCH})")
             return ShotListManifests(
                 base.url,
                 playbackDataSourceFactory(),
-                manifestFactory(context),
+                folder,
                 waitMs = wait,
                 savedHdr10 = savedEnabled && savedHdr10,
+                live = if (live) LiveManifestClient(base.url, folder, log = ::log) else null,
             )
         }
 
