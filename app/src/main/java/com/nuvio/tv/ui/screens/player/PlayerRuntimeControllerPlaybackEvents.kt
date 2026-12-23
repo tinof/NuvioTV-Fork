@@ -604,6 +604,7 @@ internal fun PlayerRuntimeController.startProgressUpdates() {
             }
 
             _exoPlayer?.let { player ->
+                publishDvLiveBuffer(player)
                 val pos = player.currentPosition.coerceAtLeast(0L)
                 val playerDuration = player.duration
                 // The IEC route (TrueHD, DTS-HD) never reaches the inner sink's position-advancing callback.
@@ -3722,7 +3723,7 @@ private fun PlayerRuntimeController.sampleAutoSpeedup(player: Player, positionMs
         AutoSpeedupPolicy.Sample(
             nowMs = nowMs,
             aheadMs = (player.bufferedPosition - positionMs).coerceAtLeast(0L),
-            loading = player.isLoading,
+            loading = loadsAtLineSpeed(player),
             rebuffers = rebufferCount,
             bytes = 0L,
             memoryShort = memoryShort,

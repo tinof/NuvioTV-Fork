@@ -1910,7 +1910,8 @@ internal fun PlayerRuntimeController.initializePlayer(
                             savedEnabled = playerSettings.dvManifestEnabled,
                             savedUrl = playerSettings.dvManifestUrl,
                             savedHdr10 = playerSettings.dvManifestHdr10,
-                        ) { PlayerPlaybackNetworking.createDataSourceFactory(context, headers) },
+                        ) { PlayerPlaybackNetworking.createDataSourceFactory(context, headers) }
+                            .also { dvLiveBuffer = it?.liveBuffer },
                         cmV40Upgrade = dvCmV40Upgrade?.takeIf { rewritesAllowed }?.let {
                             com.nuvio.tv.core.player.DvCmV40Upgrade.Options(
                                 sourcePrimaries = it.sourcePrimaries,
@@ -2308,6 +2309,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                 val exoPlayerListenerForStream = object : Player.Listener {
                     override fun onEvents(player: Player, events: Player.Events) {
                         if (player !== _exoPlayer || isReleasingPlayer) return
+                        publishDvLiveBuffer(player)
                         if (events.containsAny(Player.EVENT_PLAYBACK_STATE_CHANGED, Player.EVENT_PLAY_WHEN_READY_CHANGED)) {
                             val bufferingWithPlayIntent = player.isBufferingWithPlayIntent()
                             _uiState.update { it.copy(isExoBufferingWithPlayIntent = bufferingWithPlayIntent) }
