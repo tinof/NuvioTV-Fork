@@ -11,6 +11,7 @@ import androidx.media3.datasource.HttpDataSource
 import com.nuvio.tv.core.util.DebugSwitches
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.security.MessageDigest
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.ExecutorService
@@ -259,8 +260,8 @@ internal class ShotListManifests(
         internal fun manifestUrl(baseUrl: String, lookupKeyHex: String) =
             "${baseUrl.trimEnd('/')}/$lookupKeyHex.dvmanifest.json"
 
-        /** The body of [uri], or null when it is longer than the library takes. */
-        internal fun download(factory: DataSource.Factory, uri: Uri): ByteArray? {
+        /** The body of [uri], or null when it is longer than the library takes. [cancelled] is asked between two reads. */
+        internal fun download(factory: DataSource.Factory, uri: Uri, cancelled: () -> Boolean = { false }): ByteArray? {
             val source = factory.createDataSource()
             try {
                 val length = source.open(DataSpec(uri))
@@ -268,6 +269,7 @@ internal class ShotListManifests(
                 val out = ByteArrayOutputStream(if (length in 1..DoviRpuBuilder.MAX_MANIFEST_BYTES) length.toInt() else 64 * 1024)
                 val buffer = ByteArray(64 * 1024)
                 while (true) {
+                    if (cancelled()) throw InterruptedIOException("cancelled")
                     val read = source.read(buffer, 0, buffer.size)
                     if (read == C.RESULT_END_OF_INPUT) break
                     if (out.size() + read > DoviRpuBuilder.MAX_MANIFEST_BYTES) return null
