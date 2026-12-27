@@ -408,6 +408,48 @@ switch:
 
 Measurements taken before 2026-12-17 predate these defaults.
 
+### Upstream defaults taken with the sync of 2026-12-27
+
+`perf/shield-pass` was rebased onto ysosrs123's 1.2.0-arc.10.1 (`e216dcd2f`), which merges official NuvioTV
+1.2.0-beta.10. Four rows above now also cover new upstream code: `afr_quiesce_av` (the fork's sound hold stays the only
+one during a switch), `hdr_zoom` (upstream's new decoder crop follows the HDR Fit lock), `thumb_swap_room` (the new lift
+for a paused film) and `hbr_iec` (Dolby, below). These apply on the Shield too:
+
+Sound
+- AC-3 and E-AC-3, Atmos included, take the own IEC track like TrueHD and DTS-HD (e825b12ef). `debug.nuvio.iec.dolby`
+  `off` puts them back on Android's output. The Atmos reading of Q1.3 was taken on the old route (ROADMAP Q1.7).
+- The own IEC track sends up to 1 s of filler before a film's first sound, so the receiver has locked (e825b12ef).
+  `debug.nuvio.iec.preroll` takes `off` or a number of ms.
+- While paused, DTS-HD holds on DTS silence and TrueHD Atmos on 7.1 silence, not on pause bursts (3149f078a, dbc40c61d).
+  `debug.nuvio.iec.dtshd_hold` and `debug.nuvio.iec.atmos_hold` set to `pause` bring the bursts back.
+- DTS-HD goes out as its DTS core where the output takes DTS but not DTS-HD, or where the settings say so (8163fcbd8).
+  The AAC and FLAC transcode to DTS-HD MA is exempt and falls back to its own DTS core.
+- The remembered sound delay is separate for PCM, Dolby Digital and TrueHD/DTS (0cb13c280). Bluetooth sound gets a 1 s
+  output buffer (dbc40c61d).
+- A film paused because the HDMI sound output went away plays on once HDMI is back (85bec656e).
+
+Picture and player
+- Crop of an SDR film is done by the decoder on a screen-sized surface (b8ae530fc, 450bc45e7).
+- Trailers prefer an SDR version over HDR or Dolby Vision (450bc45e7).
+- The Dolby Vision detail rows of the stats panel also show for Profile 7 on "Off (native)" (b8ae530fc).
+- A box short of memory with full swap starts a film with a smaller stock buffer (b20486656).
+
+Thumbnails (S2 numbers predate these)
+- Pictures are spread over the whole film first. 4K decodes no longer stop for frames the film drops by itself
+  (d4217790c).
+- A copy picture held back by low swap is tried again after 2 s (fe3974a1d).
+- TorBox gets at most 200 thumbnail requests a minute after a burst of 40 (42592fa44).
+
+Look and settings
+- Settings has a new menu (77c04f782). The Dolby Vision rows are under Picture. "Inject HDR10 metadata on strip", the L5
+  letterbox row and "Convert DV5 to DV8.1" are under Help & system > Advanced > Fixes for this box.
+- The start animation is "Arc of light" (25ad6a801). The automatic visual tier undoes a drop that did not help
+  (logcat `ArcQuality`, 51ca8f5ad).
+- Upstream's soft glass for boxes without live blur ships off, so the fork's pre-blurred glass stays (51ca8f5ad).
+- The new stream proxy is off until it is set up (8e91af940).
+
+Measurements taken before 2026-12-27 predate these defaults.
+
 ## History
 
 Round 3 (2026-10-14) followed the first device report: the swap rule came back on `mdarcy`, stabilize detection

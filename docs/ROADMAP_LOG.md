@@ -10,6 +10,59 @@ from the second. Line numbers are as of commit 8db45982c.
 From 2026-10-16, roadmap steps carry stable IDs (`<item>.<n>`, for example `R2.1`), and entries from then
 on name the step ID and the PR.
 
+## 2026-12-27: U1.5 sync onto upstream 1.2.0-arc.10.1 (PR #145)
+
+- [U1.5][desk] Rebased `perf/shield-pass` from `25f2e77b8` onto `e216dcd2f` (tag 1.2.0-arc.10.1, which merges official
+  NuvioTV 1.2.0-beta.10): 504 upstream commits behind (84 first-parent), 156 fork commits. 155 were replayed and one was
+  dropped; the new tip is `bf2de8a9a`. Tags: `sync/2026-12-27/old-{perf,main,base}`. Published on 2026-12-27 with one
+  atomic leased push: `main` `0a1a57708` → `e216dcd2f`, `perf/shield-pass` `25f2e77b8` → `bf2de8a9a`. Upstream had not
+  moved, and drift issue #134 closed.
+
+**Scope.** The owner first asked for no new features except sound. A replay test showed that the 6 sound batches alone
+conflict in 5 files, and all fixes without the features in 152, because the fixes build on the features. The owner then
+chose the full sync.
+
+**Classify (tier `fanout`, 9 analysts and a critic):** 49 files conflicted in the trial merge, and 51 fork commits touched
+files upstream changed. The evidence behind the drop, the partial drops and the main adapts was checked by hand. The
+critic found what no conflict would show: two new upstream tests that fork code fails, and two groups that
+disagreed on where to exempt the DTS-HD MA transcode.
+
+**Dry-run (U1.12):** 26 predicted stops, 21 real. The rebase ran in one subagent, 21 minutes with its compile and tests.
+
+**Owner's decisions (2026-12-27):**
+
+1. Full sync, features included.
+2. Drop `e881f2b3b` (Trakt and Simkl history at start-up; upstream has it in 9a17e5ac6), and the parts upstream now covers
+   of the commits for racing CI tests, the audio thread test and the Dolby Vision Profile 7 dialog.
+3. The manifest settings page takes upstream's lighter Card: two import lines of a protected commit.
+4. The Dolby Vision rows stay visible above "More options". The AAC to DTS row sits inside it, on the Sound page.
+
+**Silent breaks fixed inside the owning commits**
+
+- Upstream's new "DTS-HD as its DTS core" route would have taken the AAC and FLAC transcode to DTS-HD MA, whose buffers hold
+  several units. `IecPassthroughAudioSink` exempts it, with two new tests.
+- Upstream's decoder crop took the saved aspect mode and so skipped the fork's HDR Fit lock. It gets the applied mode.
+- Upstream's new Trakt tests need a client id that is not blank. `Checks` now sets a placeholder; without it every later
+  pull request would have failed 12 tests.
+
+**Evidence**
+
+- `verify` without waivers: the AAC to DTS transcode lost 0 of 7,010 protected lines, HLG to Dolby Vision 2 of 24,023, the
+  imports of decision 3. It passes with 14 path waivers: 8 files where upstream's version replaces the fork's, and 6
+  fork files changed on purpose.
+- `judgement`: every differing path is declared.
+- Independent review (Opus, medium): no blocker, two notes (Q6.24, Q6.25).
+- `Checks`: run 52103834448 on `bf2de8a9a` is green, 18,253 tests, 0 failures, 15 skipped. The first candidate failed run
+  52100920869: a merged variable had taken over a name that upstream's `StillBackdropTest` looks for in the source.
+- A local release APK of `bf2de8a9a` builds, passes upstream's new library check and `protected-apk --stamp`. It was not
+  installed. Modal refused the build (workspace spend limit), and the 8 GB GitHub runner hit its 45 minute limit.
+
+**Open, for the owner:** nothing has run on the Shield. First checks: an E-AC-3 Atmos title on the HT-A9 with a pause and a
+seek (Q1.7), AAC to DTS-HD MA (Q6.11), an HLG title with Dolby Vision conversion, and Crop on an SDR title.
+`scripts/shield_measure.py`'s `settings` journey needs new keys, as the settings menu changed (M1.6).
+
+**Resolution:** U1.5 stays open, as it repeats at every sync.
+
 ## 2026-12-23: DV4.21 Live client and edge wait (PR #144)
 
 - [DV4.21][desk] Live client and edge wait behind `debug.nuvio.dv_manifest_live`, off at first: version 1 first, then the live manifest; it waits for the next chunk only with at least 15 s buffered and falls back at once otherwise. Gate: JVM tests for a slow
