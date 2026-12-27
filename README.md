@@ -229,8 +229,8 @@ revert values and what to look at on the device, is in [docs/shield-todo.md](doc
 Changes for every device in this branch include:
 - Controller buttons in the player get default jobs: L1/R1 seek, X play/pause, Y subtitles. You can rebind them
   on the remote-buttons page.
-- Native libraries load straight from the APK. This saves eMMC space; the APK download is larger. Upstream does
-  this itself since the sync of 2026-10-26.
+- Native libraries are unpacked at install, as upstream's built-in Usenet engine needs. A build with
+  `-ParcBuiltInUsenet=false` loads them straight from the APK.
 - `libnuviothumb` is tuned for Cortex-A57 on arm64.
 - Pre-blurred Cinematic glass on boxes without live blur (Android 11).
 - Localhost streams report the real HTTP status, so expired links (404/410) and 416 retries are handled
@@ -447,4 +447,4 @@ Parts from other projects keep their own licences:
   sources and notices.
 
 This fork is not affiliated with or endorsed by the NuvioTV project, by Nuvio Arc or by any of the services
-named.
+named. It uses the TMDB API and Trakt but is not endorsed or certified by TMDB or Trakt.
