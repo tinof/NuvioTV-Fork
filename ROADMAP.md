@@ -97,6 +97,7 @@ Newest first. One line per step. The full text is in [`docs/ROADMAP_LOG.md`](doc
 
 | Date | Step | Items | Where |
 |------|------|-------|-------|
+| 2026-12-27 | U1.5: rebased onto upstream 1.2.0-arc.10.1 (official 1.2.0-beta.10), 504 commits behind, with one drop; the DTS-HD MA transcode kept every line, HLG to Dolby Vision changed two import lines; Dolby Digital and E-AC-3 now take the app's own IEC track. Not run on the Shield yet. | U1 | [log](docs/ROADMAP_LOG.md), PR #145 |
 | 2026-12-22 | DV8.9 closed: the look's lift on a CM v2.9 title stops at the look's target, so dark shots whose stored average sits on the 819 floor are no longer lifted twice; the C9 check is DV8.7. | DV8 | [log](docs/ROADMAP_LOG.md), PR #142 |
 | 2026-12-22 | M2.2 closed: the installed build stays current when only Markdown and `docs/` changed since it was built; Markdown packed into the app still asks for a new build. | M2 | [log](docs/ROADMAP_LOG.md), PR #140 |
 | 2026-12-22 | Q5.3, Q5.4, Q5.5 and Q5.7 dropped by the owner: the 30-minute baseline shows almost no stutter, so the buffer changes have nothing left to fix. | Q5 | [log](docs/ROADMAP_LOG.md) |
@@ -349,7 +350,9 @@ which waits for hdr-analyze.
   back (D2, D3). Gate: no mute, no crash, sound returns without a restart; otherwise a re-prepare step is
   added here.
 - [Q1.7][device][new-build] The HUD shows Atmos on an E-AC3 JOC stream: its audio row reads "E-AC3 JOC"
-  (Q1.6). Gate: a screenshot of that label in the log. Needs: Q1.6.
+  (Q1.6). Since the sync of 2026-12-27 E-AC-3 takes the own IEC track, so Q1.3's reading of the HT-A9 no longer
+  covers it. Gate: a screenshot of that label in the log, and the HT-A9 shows Atmos through a pause and a seek; if
+  not, compare with `debug.nuvio.iec.dolby` `off`. Needs: Q1.6.
 
 ### Q2: AFR plan and settle correctness
 
@@ -481,6 +484,12 @@ which waits for hdr-analyze.
 - [Q6.19][desk] Turn on adaptive prediction (`max_adapt_order` 15 in `dtshd_stage.c`). It roughly halves the XLL bit
   rate of decoded AAC; the audio stays lossless either way. Gate: host test bit-exact with the option on, then
   Q6.11 on the device. Needs: Q6.23.
+- [Q6.24][desk] `IecForwardLines` logs `HBR DIRECT … IEC off by design` when a DTS-HD track should go out as its DTS
+  core and the core route failed to open; upstream logs `iec_hbr_raw_fallback`. Pass `carriesOnIec(mime, …)` instead
+  of `iecCarries(format)` (review of the sync of 2026-12-27). Gate: a unit test for the two cases.
+- [Q6.25][desk] With the "through the TV to a soundbar" switch on, the transcode may still pick DTS-HD MA when the
+  pinned output lists DTS-HD and the direct-playback probe does not (read from the code, not reproduced; the same
+  before the sync of 2026-12-27). Gate: a routing test for that state, and the target is the DTS core.
 
 ## Snappiness
 
@@ -557,7 +566,10 @@ which waits for hdr-analyze.
   repeats throwaway `--journey all` passes until one exits 0 before it takes UI numbers (log, 2026-11-28).
 - [M1.4][device][new-build] Baselines on the same journeys: UI for this branch's `benchmark` build and the
   upstream `com.nuvio.tv.test` release build; playback for the CI debug build of this branch and the upstream
-  app. Record the build type of each. Gate: both tables in the log. Needs: M1.2, M1.1, M1.3.
+  app. Record the build type of each. Gate: both tables in the log. Needs: M1.2, M1.1, M1.3, M1.6.
+- [M1.6][device][new-build] Check every journey of `scripts/shield_measure.py` against the new settings menu, Home and
+  details pages of the sync of 2026-12-27; `settings` presses a fixed key sequence made for the old menu. Do not
+  compare its new numbers with old ones. Gate: `--journey all` exits 0 and each end frame shows the intended page.
 
 ### M2: device-safety protocol
 
@@ -641,7 +653,7 @@ which waits for hdr-analyze.
 ### U1: upstream pull requests
 
 - **Status:** Open. Upstream pull requests are deferred (owner, 2026-11-14); the sync and its cost steps stay.
-  The U1.5 sync of 2026-12-17 put the branch onto 1.2.0-arc.6.1 (see the log) and has not run on the Shield yet.
+  The U1.5 sync of 2026-12-27 put the branch onto 1.2.0-arc.10.1 (see the log) and has not run on the Shield yet.
   U1.19 and U1.20 build on the folded stack (U1.18). The "Upstream drift" issue (label `upstream-drift`)
   shows how far behind it is; a daily workflow on the default branch keeps it current.
   Since U1.8 a small sync with nothing to judge takes the light path and skips the classify agents.
