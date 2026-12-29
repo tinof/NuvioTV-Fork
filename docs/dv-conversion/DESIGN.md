@@ -97,7 +97,7 @@ Checked in code on 2026-10-16; fork references re-checked on 2026-10-23, after D
   storage image. `VK_KHR_timeline_semaphore` is absent. The public reports on vulkan.gpuinfo.org are
   from Android 7.0 (Vulkan 1.0.x, no AHardwareBuffer import) and no longer describe this box. Not shown
   by a capability list: that the decoder's output buffers import, in which format, and with exact code
-  values (G-A, DV1.2).
+  values (G-A, DV1.2). Kodi Tegra has code for the first two (2.9); exact values are still unproven.
 - **wgpu cannot import decoder frames.** It has no YCbCr samplers or external formats
   (github.com/water-rs/wgpu-external-frame issue 16 and PR 17); the import needs raw Vulkan (`ash` or
   C++). wgpu could still run the reductions after a copy. The public `YCBCR_P010` image format starts at
@@ -774,6 +774,37 @@ callback releases its slot and does nothing that can block, and every other step
 queue (its first asynchronous version deadlocked against the decoder lock); and an imported image keeps
 both its view and its source buffer alive until the GPU has finished with it.
 
+**Reference for the import: Kodi Tegra.** `bb-qq/kodi-tegra` at `e09353ad28` (GPL-2.0-or-later, which this
+repository's GPL-3.0 can take; keep the notice when code is copied) runs the Shield's `MediaCodec` output
+through Vulkan compute. Its README describes 4K HDR10 and HLG on this path; Dolby Vision bypasses it. Read
+in the source, not run here. The files are in `xbmc/cores/VideoPlayer/DVDCodecs/Video/`:
+
+- **Reader** (`MediaCodecImageReader.cpp`): `AImageReader_newWithUsage` with `AIMAGE_FORMAT_YUV_420_888` and
+  `AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE`, eight images. It takes images with `acquireNextImageAsync` and
+  waits for the acquire fence before use.
+- **Import** (`MediaCodecVulkanProcessor.cpp`, `ImportImage`): the driver's own format for the buffer, a
+  dedicated allocation and `VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT`. It accepts NV12, P010 and P016 layouts.
+- **Raw planes:** one image view per plane, `R10X6_UNORM_PACK16` and `R10X6G10X6_UNORM_2PACK16`, or
+  `R16_UNORM` and `R16G16_UNORM` when the driver refuses those, read with `texelFetch`. No YCbCr sampler
+  is involved, so the driver converts no colour and the shader sees the planes.
+- **Ownership:** a barrier acquires the image from `VK_QUEUE_FAMILY_FOREIGN_EXT`. The `AImage` is deleted only
+  after the fence of the frame that read it. Imports are cached per buffer (16 entries), and the other
+  frame in flight is drained before an entry is evicted.
+- **Late images:** the image can arrive after `releaseOutputBuffer`. The code retries for up to a second and
+  matches the image timestamp to the codec's within 2 ms, so a stale frame is never taken for the next.
+- **Provisional format:** right after start the Nvidia decoder can report BT.601. The code waits for the
+  format-change event before it trusts the colour tags.
+
+Two things not to copy:
+
+- **Range constants.** It expands limited range with 16/255, 255/219 and 255/224, also for 10-bit input.
+  By calculation, luma then comes out low, by up to 3.2 of 1023 codes at peak white and 4.3 with the `R16`
+  views, which G-A's comparison of code values would fail. The analysis recovers the integer code first
+  (`v` × 1023 for the `R10X6` views, `v` × 65535 / 64 for the `R16` views, rounded). Its 10-bit constants
+  are 64 and 876 for luma, 512 and 896 for chroma.
+- **Chroma siting.** Its unscaled shader takes the chroma as centred horizontally, its 4K cleanup shader as
+  left-sited. DV5.8 takes the siting from the stream.
+
 ## 3. Budget
 
 Derived, not measured. One 4K frame in P010 is 24.9 MB.
@@ -790,8 +821,10 @@ Derived, not measured. One 4K frame in P010 is 24.9 MB.
   unconfirmed); HLG adds the scratch traffic, then extra taps, two decodes, the display and the HDR
   composition. A stride of 2 in both directions quarters the statistics samples; the end-to-end
   bandwidth and time, composition included, are measured, not derived.
-- **GPU.** Guess: 10 to 20 ms per 4K frame at stride 1 on the Maxwell GPU for PQ. The kernel runtime is
-  measured on the device after DV5.3; DV1.2 qualifies only the pixel access.
+- **GPU.** Guess: 10 to 20 ms per 4K frame at stride 1 on the Maxwell GPU for PQ. A comment in Kodi
+  Tegra's 4K cleanup shader claims under 8 ms on a Shield for a full read, a small filter and a 4K write
+  (its author's figure, not checked), so the guess is probably on the high side. DV1.2 times one full read;
+  the kernel runtime is measured on the device after DV5.3.
 - **Memory.** One budget covers the compressed playback and back buffer, the tee queue, the analysis
   decoder's surfaces, imported images held until the GPU finishes, the scratch buffers and driver
   allocations. Guess for the decoder side: 150 to 400 MB. Ten seconds of compressed video at 80 Mb/s is
@@ -804,7 +837,8 @@ Derived, not measured. One 4K frame in P010 is 24.9 MB.
   dual-layer route at 311 Mpx/s. An unknown frame rate or size refuses the second decode until it is
   measured; budgeting it as 24 fps, as AetherEngine does, would admit a 60 fps stream.
 - **Thermal.** Unknown. Under pressure the analysis lowers its rate first, then stops; playback keeps
-  the committed or fallback RPUs.
+  the committed or fallback RPUs. The signal can be the GPU time per frame from Vulkan timestamp queries,
+  smoothed, with a hold time before the rate goes up again; Kodi Tegra steps its shaders down this way.
 - **Measured headroom (2026-10-26).** One 4K DV playback with the DTS-HD MA transcode used 19 % of the
   four cores. The video was on a hardware overlay, at 49 °C with the fan off. Memory had no room:
   SwapFree 31 MB, NvMap 785 MB used and 0 free. The seek-thumbnail worker's memory gate refused 4K work
