@@ -10,6 +10,22 @@ from the second. Line numbers are as of commit 8db45982c.
 From 2026-10-16, roadmap steps carry stable IDs (`<item>.<n>`, for example `R2.1`), and entries from then
 on name the step ID and the PR.
 
+## 2026-12-29: Kodi Tegra's Vulkan path as the reference for DV1.2 (PR #148)
+
+The owner asked what `bb-qq/kodi-tegra` (at `e09353ad28`), a Kodi fork for the Shield with a 10-bit Vulkan
+video path, offers this fork, and asked for the useful findings in the roadmap without its upscaling.
+
+- **Useful:** its code takes the decoder's 10-bit output through an `ImageReader` into Vulkan and reads the
+  raw planes, the open question of G-A. Its reader uses `YUV_420_888`; G-A named only PRIVATE.
+- **Changed:** DV1.2 names the reference and what the probe logs. DV5.11 follows the import rules and keeps
+  the reader's images few. DV5.3 works on integer code values. `DESIGN.md` 2.9 holds the rules and what not
+  to copy, section 3 the GPU figure and the load signal. The G-A rows allow both reader formats.
+- **No change to playback:** 4K HDR and Dolby Vision already go from the decoder to a hardware overlay
+  (resource check of 2026-10-26), so its direct 10-bit output adds nothing there. Its 4K HDR path would
+  replace converted Dolby Vision with HDR10, as Dolby Vision bypasses it.
+- **Not checked:** nothing ran on the Shield. The timings are its author's, and the range error is
+  calculated. G-A stays not run, and no step closed.
+
 ## 2026-12-27: U1.5 sync onto upstream 1.2.0-arc.10.1 (PR #145)
 
 - [U1.5][desk] Rebased `perf/shield-pass` from `25f2e77b8` onto `e216dcd2f` (tag 1.2.0-arc.10.1, which merges official

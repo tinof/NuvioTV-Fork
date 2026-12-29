@@ -97,6 +97,7 @@ Newest first. One line per step. The full text is in [`docs/ROADMAP_LOG.md`](doc
 
 | Date | Step | Items | Where |
 |------|------|-------|-------|
+| 2026-12-29 | Read Kodi Tegra's Vulkan video path: it has code that imports the Shield decoder's 10-bit frames, which DV1.2 has to prove, so DV1.2, DV5.3, DV5.11 and G-A now name its import as the reference and the two things not to copy. Nothing ran on the Shield. | DV1, DV5 | [log](docs/ROADMAP_LOG.md), PR #148 |
 | 2026-12-27 | U1.5: rebased onto upstream 1.2.0-arc.10.1 (official 1.2.0-beta.10), 504 commits behind, with one drop; the DTS-HD MA transcode kept every line, HLG to Dolby Vision changed two import lines; Dolby Digital and E-AC-3 now take the app's own IEC track. Not run on the Shield yet. | U1 | [log](docs/ROADMAP_LOG.md), PR #145 |
 | 2026-12-22 | DV8.9 closed: the look's lift on a CM v2.9 title stops at the look's target, so dark shots whose stored average sits on the 819 floor are no longer lifted twice; the C9 check is DV8.7. | DV8 | [log](docs/ROADMAP_LOG.md), PR #142 |
 | 2026-12-22 | M2.2 closed: the installed build stays current when only Markdown and `docs/` changed since it was built; Markdown packed into the app still asks for a new build. | M2 | [log](docs/ROADMAP_LOG.md), PR #140 |
@@ -826,8 +827,9 @@ The evidence, the architecture, the budget and the risks are in
   logged defaults of `DESIGN.md` 2.5. Matroska first.
 - CUDA is not available to Shield apps. Vulkan compute is: SE 9.2.4 reports Vulkan 1.1.178 with compute,
   the AHardwareBuffer import and YCbCr sampling of 10-bit 4:2:0 (capability list of 2026-11-14, log). The
-  frame import still needs raw Vulkan (`ash` or C++), and importing the decoder's real output is for
-  DV1.2 to prove. Memory, not the GPU, is the limit (`docs/nvidia-shield.md`, resource use).
+  frame import still needs raw Vulkan (`ash` or C++). Kodi Tegra, a public Kodi fork for the Shield, has
+  code for exactly this import (`DESIGN.md` 2.9); DV1.2 has to prove it here, with exact code values.
+  Memory, not the GPU, is the limit (`docs/nvidia-shield.md`, resource use).
 
 ### A.3 Tiers
 
@@ -866,8 +868,9 @@ firmware, transfer and composer, resolution, frame rate, decode mode, pixel path
 display chain. A missing, failed or unrun result keeps that configuration off. Idle analysis (T2) needs
 neither G-B nor the playback-time G-F run.
 
-- **G-A, pixel path (T2, T3).** `vulkaninfo` on SE 9.2.4; an `ImageReader` (PRIVATE,
-  `USAGE_GPU_SAMPLED_IMAGE`) on the plain HEVC decoder; the AHardwareBuffer import; and patterns decoded
+- **G-A, pixel path (T2, T3).** `vulkaninfo` on SE 9.2.4; an `ImageReader` (`YUV_420_888` first, then
+  PRIVATE, with `USAGE_GPU_SAMPLED_IMAGE`) on the plain HEVC decoder; the AHardwareBuffer import, with the
+  Y and CbCr planes read as raw code values; and patterns decoded
   on the Shield and compared with the code values the desktop decoder gives for the same file. PQ and
   HLG are qualified separately. Patterns: Y, Cb and Cr ramps, endpoints, saturated patches, chroma edges
   and siting, odd strides and crops. Also repeated buffer reuse, acquire and release fences, and image
@@ -917,8 +920,10 @@ stays off. Every device session follows [M2](#m2-device-safety-protocol).
   HEVC (`KEY_MAX_INPUT_SIZE` is only the request), and how flushes and releases reach the renderer.
   Gate: findings with file:line in the log.
 - [DV1.2][device] G-A probe for PQ and HLG. The capability list is answered (log, 2026-11-14); the probe
-  starts at the `ImageReader` on the HEVC decoder. Gate: the report in the log and the G-A rows of the
-  qualification matrix set to pass or fail.
+  starts at the `ImageReader` on the HEVC decoder, with Kodi Tegra's import as the reference
+  (`DESIGN.md` 2.9): `YUV_420_888`, one view per plane, no YCbCr sampler. It logs the Vulkan format of the
+  imported buffer, the view formats the driver takes, and the GPU time of one full 4K read. Gate: the
+  report in the log and the G-A rows of the qualification matrix set to pass or fail.
 - [DV1.3][device] G-B probe per mode at 4K24 and 4K60. Parked by the owner (2026-12-22); a second 4K decode is untested on 3 GB. Gate: the report in the log and the G-B rows
   of the qualification matrix set to pass or fail.
 - [DV1.5][desk] In hdr-analyze, measure what decimation costs: per-shot L1 at sample rates 2 and 3,
@@ -1065,9 +1070,12 @@ stays off. Every device session follows [M2](#m2-device-safety-protocol).
 - **Status:** Open. T2 (idle analysis) is the target and depends on G-A and G-F. T3 (during playback)
   also needs G-B and stays parked, through DV1.3 (owner, 2026-12-22).
 - [DV5.11][device] Vulkan frame import and synchronization (`ash` or C++): fences, image lifetime,
-  buffer reuse. Gate: the G-A lifetime, fence and reuse tests pass on the Shield. Needs: DV1.2.
+  buffer reuse, by the import rules of `DESIGN.md` 2.9. The reader holds as few images as the decoder
+  allows, since eight 4K P010 images are about 200 MB. Gate: the G-A lifetime, fence and reuse tests pass
+  on the Shield. Needs: DV1.2.
 - [DV5.3][desk] PQ statistics and reductions in Vulkan: workgroup-local histograms and partial sums, a
-  small final reduction, no global 64-bit atomics. Gate: on the same decoded frames, per-frame statistics
+  small final reduction, no global 64-bit atomics. The shader works on integer 10-bit code values with the
+  10-bit range constants (`DESIGN.md` 2.9). Gate: on the same decoded frames, per-frame statistics
   within the parity tolerance of the desktop CPU path. Needs: DV5.11, DV2.5.
 - [DV5.8][desk] Vulkan HLG composition (composer reconstruction, chroma siting). Gate: on the same
   decoded frames, within the parity tolerance of the desktop two-pass path. Needs: DV5.3.
