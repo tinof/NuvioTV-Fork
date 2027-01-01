@@ -10,6 +10,32 @@ from the second. Line numbers are as of commit 8db45982c.
 From 2026-10-16, roadmap steps carry stable IDs (`<item>.<n>`, for example `R2.1`), and entries from then
 on name the step ID and the PR.
 
+## 2027-01-01: R2.4 "On start" is the Nvidia default, and S4.1 the UI rate (PR #149)
+
+- [R2.4][device][owner][new-build] Hot-Stop test: loop HDR titles whose rate differs from the UI mode (start,
+  play 60–120 s, Stop), rotating arms A/B/C = `afr_restore_delay_ms` 0 / 750 / 3000 (each with
+  `afr_restore_skip 0` set explicitly) and D = `afr_restore_skip 1`. Every arm runs with Frame Rate Matching
+  "On - start and stop": under "start only" the player never switches back (`AfrUiModeRestore.onClose`), so
+  arms A–C would test no delay. The M2 snapshot restores the profile's mode afterwards. A Stop is "hot" when `NvTsecHdcpReadCaps
+  failed` appears in the 30 s before it. Record hot and cold Stops and hangs per arm. Gate: the per-arm table
+  is in the log; "start only" (R2.3) is there either way; a delay arm becomes the default only with at least 5 hot
+  Stops and no hang on it, and otherwise the fault is documented with no fix claimed. Needs: M2.1.
+- [S4.1][device][owner] UI refresh rate A/B: the M1 Home journeys at the current UI rate and at 50/60 Hz.
+  Gate: numbers in the log; owner decides. Needs: M1.2.
+
+- **Decided 2027-01-01 (owner), S4.1:** the UI stays at 23.976 Hz. Films at that rate start and stop without a mode
+  switch. The 50/60 Hz journeys were not run, so there are no numbers.
+- **Decided 2027-01-01 (owner), R2.4:** the hot-Stop session is skipped, and Frame Rate Matching "On start" (`START`)
+  replaces "On start/stop" as the Nvidia default. Only skipping the switch-back removes the mode set at Stop
+  (H4), and a clean run of 30 Stops could not tell the delay from no delay (H5). The cost: after a 25 fps
+  title, the TV stays at 25 Hz until something asks for another rate.
+- **Change:** `defaultFrameRateMatchingMode` returns `START` on Nvidia. A saved mode and the old on/off switch
+  still win, and other boxes stay on `OFF`. A film that took another resolution still switches back.
+- **Evidence:** `FrameRateMatchingDefaultTest` and the app unit tests in CI on PR #149.
+- **Not covered:** nothing ran on the Shield, and no per-arm table exists, so no delay is claimed as a fix for
+  incident 01. The device assessment still suggests "On start/stop" when matching is off, also on Nvidia.
+- **Resolution:** both steps closed by the owner's decision.
+
 ## 2026-12-29: Kodi Tegra's Vulkan path as the reference for DV1.2 (PR #148)
 
 The owner asked what `bb-qq/kodi-tegra` (at `e09353ad28`), a Kodi fork for the Shield with a 10-bit Vulkan

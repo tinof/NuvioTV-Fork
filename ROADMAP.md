@@ -70,7 +70,7 @@ are in the log; they predate every sync since, so a claim needs a fresh M1 measu
   (Q5.2). Analysis on the Shield during playback (DV5, T3) stays parked: a second 4K decode is untested on 3 GB.
 - **Incidents.** 02 (letterbox bars): the `opaque_window` default is reverted and the incident did not
   reproduce (R1, deferred). 01 (composer hang at the switch-back after Stop): a gone activity now skips
-  the switch-back on Nvidia (R2.1); the hot-Stop test is R2.4.
+  the switch-back on Nvidia (R2.1), and "On start" is the Nvidia default, without a switch-back (R2.4).
 - **AFR and baselines.** The settle hold after a mode switch is 600 ms (Q2.5). `PLAYBACK_STARTED` and
   `shield_measure.py` exist (M1.1, M1.2); the baseline tables are not in the log yet (M1).
 
@@ -79,13 +79,8 @@ are in the log; they predate every sync since, so a claim needs a fresh M1 measu
 Steps that need a decision or a reading from the owner. Other steps of the same item stay startable.
 `/ship:roadmap-next` reads this list; remove an entry when it is settled.
 
-- **UI refresh rate (S4.1).** 24/25 Hz against 50/60 Hz for the UI, decided from the M1 A/B on the Home
-  journeys. It trades UI fluidity against mode switches at every start.
-- **Hot-Stop session (R2.4).** The owner must be able to power-cycle the Shield during the session.
-- **Default after measuring (R2.4).** Whether Frame Rate Matching "On - start only" (`START`, which keeps
-  the content frame rate after playback) replaces "On - start and stop" as the Nvidia default.
-- **CM v4.0 readings (DV8.2).** The owner's A/B on the C9 decides whether the upgrade and each of its
-  level switches stay on by default.
+- **CM v4.0 readings (DV8.2).** The owner's A/B on the C9 decides whether the upgrade and its L9 and saturation
+  switches stay on by default. The brightness switch is settled: it stays off (owner, 2026-12-22).
 - **HLG look trial (DV4.17).** Deferred by the owner on 2026-12-22 until hdr-analyze's WS4.20 writes a real 8.4
   look; one C9 session then covers DV4.17 and hdr-analyze's WS4.24.
 - **Analysis during playback (DV1.3).** Deferred by the owner on 2026-12-22: it stays parked, with the T3 steps
@@ -97,6 +92,7 @@ Newest first. One line per step. The full text is in [`docs/ROADMAP_LOG.md`](doc
 
 | Date | Step | Items | Where |
 |------|------|-------|-------|
+| 2027-01-01 | R2.4 and S4.1 closed by the owner: the UI stays at 23.976 Hz, and without a saved choice Nvidia boxes now start with Frame Rate Matching "On start", so nothing switches the TV at Stop; the hot-Stop session was skipped. | R2, S4 | [log](docs/ROADMAP_LOG.md), PR #149 |
 | 2026-12-29 | Read Kodi Tegra's Vulkan video path: it has code that imports the Shield decoder's 10-bit frames, which DV1.2 has to prove, so DV1.2, DV5.3, DV5.11 and G-A now name its import as the reference and the two things not to copy. Nothing ran on the Shield. | DV1, DV5 | [log](docs/ROADMAP_LOG.md), PR #148 |
 | 2026-12-27 | U1.5: rebased onto upstream 1.2.0-arc.10.1 (official 1.2.0-beta.10), 504 commits behind, with one drop; the DTS-HD MA transcode kept every line, HLG to Dolby Vision changed two import lines; Dolby Digital and E-AC-3 now take the app's own IEC track. Not run on the Shield yet. | U1 | [log](docs/ROADMAP_LOG.md), PR #145 |
 | 2026-12-22 | DV8.9 closed: the look's lift on a CM v2.9 title stops at the look's target, so dark shots whose stored average sits on the 819 floor are no longer lifted twice; the C9 check is DV8.7. | DV8 | [log](docs/ROADMAP_LOG.md), PR #142 |
@@ -314,22 +310,14 @@ which waits for hdr-analyze.
 
 ### R2: switch-back after Stop (incident 01)
 
-- **Status:** Partial. The 750 ms delay ships but is unproven; a gone activity skips the switch-back, a new
-  player restores the UI mode only once its settings load, and "On - start only" keeps the content rate (R2.1,
-  R2.2, R2.3, R2.5, [log](docs/ROADMAP_LOG.md)). Open: R2.4. Findings H1–H5, H7, B2, B3.
+- **Status:** Done, no step is open ([log](docs/ROADMAP_LOG.md)). Nvidia starts with "On start", which makes no
+  switch at Stop; "On start/stop" keeps the unproven 750 ms delay. Findings H1–H5, H7, B2, B3.
+  The item stays as the reason for that default, which the code cites.
 - In the incident the video layer was already gone when the switch-back hung; HDCP read failures had
   started right after the switch-in. Of the strategies weighed, only skipping the switch-back removes the
   mode set at Stop (H4). A clean run of 30 Stops cannot tell the delay from no delay (H5).
-- [R2.4][device][owner][new-build] Hot-Stop test: loop HDR titles whose rate differs from the UI mode (start,
-  play 60–120 s, Stop), rotating arms A/B/C = `afr_restore_delay_ms` 0 / 750 / 3000 (each with
-  `afr_restore_skip 0` set explicitly) and D = `afr_restore_skip 1`. Every arm runs with Frame Rate Matching
-  "On - start and stop": under "start only" the player never switches back (`AfrUiModeRestore.onClose`), so
-  arms A–C would test no delay. The M2 snapshot restores the profile's mode afterwards. A Stop is "hot" when `NvTsecHdcpReadCaps
-  failed` appears in the 30 s before it. Record hot and cold Stops and hangs per arm. Gate: the per-arm table
-  is in the log; "start only" (R2.3) is there either way; a delay arm becomes the default only with at least 5 hot
-  Stops and no hang on it, and otherwise the fault is documented with no fix claimed. Needs: M2.1.
 - Deferred: reading logcat for the HDCP failure as a leading sign (H3); it needs `READ_LOGS` granted over
-  adb and is only worth it if the hot-Stop test shows the condition matters.
+  adb and is only worth it if a Stop hangs again.
 
 ### R3: small correctness fixes
 
@@ -542,8 +530,7 @@ which waits for hdr-analyze.
 - **Status:** Open.
 - The report measured Home at 0.23 % janky frames, and player-route frames up to 1442 ms at start and
   748 ms at Stop. No visual-quality default reads `DeviceProfile.isNvidia`.
-- [S4.1][device][owner] UI refresh rate A/B: the M1 Home journeys at the current UI rate and at 50/60 Hz.
-  Gate: numbers in the log; owner decides. Needs: M1.2.
+- **Decided 2027-01-01 (owner):** the UI stays at 23.976 Hz, without the 50/60 Hz A/B (S4.1, log).
 - [S4.2][desk] Candidates, each behind a debug switch so one build can A/B them: the Home focus debounce of
   110/250 ms (`ModernHomeRows.kt:189-198`); the Coil cache and decode settings
   (`NuvioApplication.kt:163-293`); the automatic visual-quality tier on Nvidia (`VisualQuality.kt:32-47`).
@@ -1173,6 +1160,10 @@ stays off. Every device session follows [M2](#m2-device-safety-protocol).
   v4.0 with the expected levels, and the owner's readings in the log; the readings decide each default.
   It runs on a build with DV8.3 (PR #117), where L9 is the same for a run from the start and a resumed
   one; the `DV_CM40: closed:` line of a run names the RPUs upgraded, kept, refused and failed.
+- **Owner's reading for DV8.2 (2026-12-22, C9):** on a Profile 7 MEL title with CM v2.9, the picture is better with
+  "brightness trims from L2 (L8)" off: with it on, the brightness expansion is not good. The default stays off.
+  Still open: the upgrade against off and against the CM v4.0 release, and the L9 and saturation switches.
+  Test L9 on a title whose mastering display is not P3-D65, where on and off differ.
 - [DV8.4][desk] An unlabelled Profile 5 track that the first sample relabels (`relabelFromFirstSample`)
   takes the transform path, so its RPUs get the L5 rewrite and the CM v4.0 upgrade like a labelled
   one. Today `requiresDolbyVisionTransform` is decided at track init, from the HEVC codec string, and
