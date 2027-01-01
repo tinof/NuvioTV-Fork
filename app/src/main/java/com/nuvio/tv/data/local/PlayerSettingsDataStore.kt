@@ -866,7 +866,8 @@ internal fun withIecPlainWriterRoute(
 
 /**
  * Frame-rate matching as stored; a saved choice (or the old on/off switch) always wins.
- * Without one, Nvidia boxes start with START_STOP and other boxes keep OFF.
+ * Without one, Nvidia boxes start with START and other boxes keep OFF. START leaves the display at the
+ * film's rate after Stop: a switch-back at Stop once hung the Shield until a power cycle (ROADMAP R2).
  */
 internal fun storedFrameRateMatchingMode(
     storedMode: String?,
@@ -884,7 +885,7 @@ internal fun storedFrameRateMatchingMode(
 }
 
 internal fun defaultFrameRateMatchingMode(manufacturer: String? = Build.MANUFACTURER): FrameRateMatchingMode =
-    if (DeviceProfile.isNvidia(manufacturer)) FrameRateMatchingMode.START_STOP else FrameRateMatchingMode.OFF
+    if (DeviceProfile.isNvidia(manufacturer)) FrameRateMatchingMode.START else FrameRateMatchingMode.OFF
 
 /** HDR10 metadata injection on the DV strip path as stored; without a saved choice it is on for Nvidia only. */
 internal fun storedInjectHdr10MetadataOnStrip(
