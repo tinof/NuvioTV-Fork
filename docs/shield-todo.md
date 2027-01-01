@@ -64,8 +64,8 @@ lists). Restart playback, or the app for the rows marked *app*.
 | Trailers give no frame-rate hint, so only the film player's frame-rate matching switches the HDMI mode. Upstream's seamless hint is a plain rate request on Android 11. | `trailer_rate_hint` (`1` = upstream's hint) | No HDMI mode switch while a Home trailer plays |
 | Low-RAM tier comes from device RAM when buffers are off-heap. Since the sync of 2026-12-02 this also keeps upstream's cut of the DV7 back buffer (2cd82e788) off the Shield | `lowram_from_ram` (`0`) *app* | Logcat `BACK_BUFFER_RESOLVED: … lowRam=` |
 | Video codec queueing is async (from the first pass) | `async_codec` (`0`) | HUD dropped-frame row on 4K60 HEVC and an 80+ Mbit/s DV remux |
-| Auto frame-rate matching starts in Start/Stop mode (from the first pass) | Setting "Frame Rate Matching" | Turn off the Shield's own "Match frame rate" while Nuvio AFR is on |
-| The switch back after Stop waits 750 ms, until the player surface is gone (round 3), then waits for the film's video decoder release, as upstream does. Since the sync of 2026-12-17 the 750 ms start after upstream's held player release (`PlayerExitSlot`), not at Stop | `afr_restore_delay_ms` (`0` = at once; up to 5000); `afr_restore_skip` (`1` = stay on the content rate); `afr_restore_decoder_wait` (`0` = plain restore, no decoder wait) | Logcat `Restoring display mode after 750ms`; no black screen or ANR after Stop |
+| Auto frame-rate matching starts in "On start" mode: no mode switch at Stop, so the TV keeps the film's rate (R2.4; Start/Stop before). A film that took another resolution still switches back | Setting "Frame Rate Matching" | Turn off the Shield's own "Match frame rate" while Nuvio AFR is on |
+| In "On start/stop" mode, the switch back after Stop waits 750 ms, until the player surface is gone (round 3), then waits for the film's video decoder release, as upstream does. Since the sync of 2026-12-17 the 750 ms start after upstream's held player release (`PlayerExitSlot`), not at Stop | `afr_restore_delay_ms` (`0` = at once; up to 5000); `afr_restore_skip` (`1` = stay on the content rate); `afr_restore_decoder_wait` (`0` = plain restore, no decoder wait) | Logcat `Restoring display mode after 750ms`; no black screen or ANR after Stop |
 
 ### Switches that apply on every box
 
@@ -293,7 +293,7 @@ as the floor of upstream's new settle wait. These apply on the Shield too, with 
 - While paused with less than 300 MB of free memory, the buffer stops loading beyond what it holds, until
   playback resumes (d14c13cbc). The open Q5.4 sets no value here.
 - When the measured refresh rate differs from the one Android reports, the player shows the display info again,
-  and a one-time card offers "Turn off", which saves Frame Rate Matching as off (c113f7eb5). The Start/Stop
+  and a one-time card offers "Turn off", which saves Frame Rate Matching as off (c113f7eb5). The "On start"
   default above yields to that saved value.
 - Home waits 200 ms more before a focused card's lookups when focus steps come less than 450 ms apart
   (bb6c553a8), and the details prefetch waits up to 750 ms after focus settles (04c569908). The S4.2 focus
