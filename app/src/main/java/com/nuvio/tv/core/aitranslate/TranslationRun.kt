@@ -111,7 +111,7 @@ class TranslationRun(
                     sleep(HELD_CHECK_MS)
                     continue
                 }
-                val batch = TranslationPlanner.next(lines, positionMs(), { memory.contains(it) || it in givenUp }, size) ?: break
+                val batch = PlayheadPlanner.next(lines, positionMs(), { memory.contains(it) || it in givenUp }, size) ?: break
                 if (linesKeepComing && TranslationPlanner.canGather(batch, positionMs())) {
                     sleep(HELD_CHECK_MS)
                     continue
