@@ -434,6 +434,7 @@ private fun PlayerRuntimeController.watchAiSubtitles() {
             stopAiTranslation(remember = false)
             return
         }
+        trackAiPlayhead()
         val track = session.track
         if (session.libassAss) {
             val base = LibassExternalText.base
@@ -460,7 +461,7 @@ private fun PlayerRuntimeController.watchAiSubtitles() {
             ) {
                 val first = session.cuesSeen == null
                 session.cuesSeen = cues
-                feedAiLines(session, first) { sourceLinesOf(cues) }
+                feedAiLines(session, first) { cueSourceLines(cues) }
             }
         }
         if (session.memory.version != session.savedVersion) saveAiMemorySoon(session)
