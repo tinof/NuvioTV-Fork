@@ -434,6 +434,7 @@ private fun PlayerRuntimeController.watchAiSubtitles() {
             stopAiTranslation(remember = false)
             return
         }
+        trackAiPlayhead()
         val track = session.track
         if (session.libassAss) {
             val base = LibassExternalText.base
