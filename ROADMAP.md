@@ -20,7 +20,8 @@ Sony HT-A9 → LG OLED C9. Older Shields and other displays are handled case by 
 UI speed, bugs and performance in the HDR10, HDR10+, HLG and Dolby Vision playback paths, and the two
 conversions this chain uses: AAC → DTS-HD MA (Q6) and Dolby Vision from HLG, HDR10+ and HDR10
 ([Appendix A](#appendix-a-on-device-dolby-vision-conversion), built on `tinof/hdr-analyze`). Both are
-ranked in [Priorities](#priorities) since 2026-11-14. Out of scope: anything that re-encodes the
+ranked in [Priorities](#priorities) since 2026-11-14. Since 2027-01-02 also the Finnish of the AI subtitle
+translation ([L1](#l1-finnish-ai-subtitle-translation), not ranked yet). Out of scope: anything that re-encodes the
 picture, and FEL playback (the Shield's decoder ignores the enhancement layer).
 
 Status meanings: **Open** has not shipped; **Partial** has useful pieces in place but does not meet the
@@ -541,6 +542,38 @@ which waits for hdr-analyze.
 - Baseline-profile regeneration needs an API 34+ device or emulator (`scripts/perf_baseline.py:76-77`);
   the committed profile stays until then.
 - Deferred: the focused-card width animation (a row redesign).
+
+## Subtitles
+
+### L1: Finnish AI subtitle translation
+
+- **Status:** Open. Upstream's live AI translation (English to the viewer's language, batch by batch around the
+  play position) gets the Finnish rules of the owner's translator `tinof/ikonsub`: its instructions, a
+  reading-speed budget per line and two lines of 42 characters. The owner's key is Claude with "Higher-quality
+  translations" on, which is Sonnet 5.5 alone. Plan checked by Gemini Neon and GPT Astra on 2027-01-02: fix the
+  defects first, measure before choosing, and leave out cue merging, retiming and ikonsub's clean-up tool.
+- **Decided 2027-01-02 (owner):** L1 is a roadmap item without a place in Priorities; the owner ranks it at the
+  next steering. Not taken: the last entry before Upstream; no roadmap entry.
+- **Decided 2027-01-02 (owner):** the paid measurement of L1.2 runs, stopped at US$3 in total, with the key from
+  ikonsub's `.env`, which the test program loads itself. Not taken: a key file of its own; no paid test.
+- Left as they are, each too rare to earn a hook in a file upstream rewrites: a reply line that starts with its
+  own number loses it ("1. tammikuuta" as line 1), and a cached cue can outlive its translation session by one
+  batch. The first translated ASS batch can wait 15 s; ASS is not in use (R1.3). L1.2 counts how often the
+  repeat check rejects a Finnish batch.
+- [L1.1][desk] Translate from where the viewer is. A track inside the file, and an ASS file that libass draws,
+  never told the translator the play position, so a resume at minute 70 started at 0:00; a repeated line ("Okay.")
+  was planned only at its first showing; two cues that show together were sent as one line and stayed English.
+  Gate: unit tests for the planner, the cue lines and the playhead.
+- [L1.2][desk][owner][reassess] Measure three prompts on ikonsub's two reference episodes with Sonnet 5.5, through
+  the app's own run loop: upstream's prompt, a Finnish prompt, and the Finnish prompt with a character budget per
+  line. Gate: per arm the share of cues above 15, 17 and 20 characters a second, lines over 42 characters, the
+  cost, the rejected batches and a blind judge's verdict in the log. Needs: L1.1.
+- [L1.3][desk] Build the arm L1.2 picks, for Finnish only: the prompt, the layout in two lines of 42 characters
+  with dialogue dashes kept, and saved translations kept apart from those of upstream's prompt. Gate: unit tests,
+  and the L1.2 numbers of that arm reproduced on one episode. Needs: L1.2.
+- [L1.4][device][owner][new-build] One episode on the Shield with the Finnish translation on: a start, a resume
+  and a long seek on an add-on subtitle and on a track inside the file. Gate: the owner's reading of the Finnish
+  and of how soon the first lines show. Needs: L1.3.
 
 ## Measurement and safety
 
