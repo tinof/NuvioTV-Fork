@@ -52,6 +52,64 @@ video path, offers this fork, and asked for the useful findings in the roadmap w
 - **Not checked:** nothing ran on the Shield. The timings are its author's, and the range error is
   calculated. G-A stays not run, and no step closed.
 
+## 2027-01-02: U1.5 sync onto upstream 1.2.0-arc.10.2 (PR #150)
+
+- [U1.5][desk] Rebased `perf/shield-pass` from `9ea40b62f` onto `b09202cd6` (tag 1.2.0-arc.10.2, no official merge):
+  18 upstream commits behind, 162 fork commits, all replayed; the new tip is `d46df54dd`. Tags:
+  `sync/2027-01-02/old-{perf,main,base}`. Published on 2027-01-02 with one atomic leased push: `main` `e216dcd2f` →
+  `b09202cd6`, `perf/shield-pass` `9ea40b62f` → `d46df54dd`. Upstream had not moved, and drift issue #147 closed.
+
+**Classify (tier `fanout`, 6 analysts and a critic):** 7 files conflicted in the trial merge, and 28 fork commits
+touched files upstream changed: 0 drops, 0 protected asks, 4 keep-resolve, 2 keep-adapt, 22 keep-clean. The claims
+behind the two adapts were checked by hand. The critic settled seven points where groups disagreed.
+
+**Dry-run (U1.12):** 6 predicted stops, 6 real. The rebase ran in one subagent, 4 minutes, without a compile.
+
+**Decisions (owner rule, no owner question before the publish):**
+
+1. Upstream `6d853062e` rebuilt the track frame-rate switch. The fork keeps its 0.6 s settle floor, its sound hold and
+   its delayed switch-back (`afr_settle_ms`, `afr_quiesce_av`, `afr_restore_delay_ms`). Upstream's sound watch is left
+   out of the fork path, so `debug.arc.afr.sound` has no effect.
+2. Upstream's new PCM-only screen check is taken as upstream has it: it reads the plain probe, not the fork's union,
+   which would make it fire more often and could turn the DTS transcode into PCM.
+3. The sync test's FLAC clip gets no exemption from the FLAC to DTS-HD MA transcode. That changes a protected feature
+   and waits for the owner.
+
+**Edits outside conflict markers, inside the owning commits**
+
+- `223f4df2b` (frame-rate switches): `settleOrCorrect` takes the fork's anchor and floor;
+  `PlayerDisplayModeExitEffect.kt` decides through `AfrUiModeRestore.onClose` and keeps the delay; a second switch
+  for a corrected rate reuses the first quiesce; `switchToSourceStream` ends a quiesce before its second generation
+  bump; the lossless default reads the fork's quiesce as well.
+- `0a802722e` (playback defaults): `SyncTestScreen.kt` passes the applied tunnelling state.
+- `4d23170ae` (audio defaults): `keepTriedAudioDelay()` detects the route with the fork's HDMI pin.
+
+**Evidence**
+
+- `verify` without waivers passes: 153 identical, 9 changed, 0 dropped, 0 new. The AAC to DTS transcode lost 0 of
+  7,052 protected lines (25 commits), HLG to Dolby Vision 0 of 24,092 (46 commits).
+- `judgement`: 13 differing paths, all declared.
+- Independent review (Opus, medium): no defect. Two notes: no unit test covers the re-entry guard or the new quiesce
+  end, and upstream's early-switch "still settling" test uses 2 s.
+- `Checks`: run 53269095805 on `d46df54dd`, second attempt, is green: 18,710 tests, 0 failures, 15 skipped. The
+  baseline has upstream's known `testHttpError404` failure. The first attempt failed on upstream's
+  `ParallelRangeChunkLeaseTest` (`every chunk freed exactly once expected:<24> but was:<23>`), which this log already
+  lists as an upstream test that fails now and then; the fork changes neither it nor its code.
+- A Modal debug APK of `d46df54dd` (app `ap-Dxg0KbJiV9uK4W3NvhM5tA`, 22 minutes) passes `protected-apk`. It was not
+  installed.
+
+**Open, for the owner**
+
+- Shield check: a 24p title should log `Track AFR settle complete` with the 600 ms floor, and a Stop under
+  "On start/stop" should log `Restoring display mode after 750ms`.
+- Shield check: the first TrueHD title and the first transcoded title must not log `SURROUND_SCREEN_PCM_ONLY`.
+- Decide decision 3.
+- Step 6.5 of the sync skill still says `--local`. After the candidate is pushed, the Modal build works and is the
+  script's default. A `--local` build also failed here: two native tasks fail under the Gradle configuration cache
+  in a fresh worktree, and `local.properties` names an FFmpeg folder that is gone from the Mac.
+
+**Resolution:** U1.5 stays open as the recurring sync step; this sync is published.
+
 ## 2026-12-27: U1.5 sync onto upstream 1.2.0-arc.10.1 (PR #145)
 
 - [U1.5][desk] Rebased `perf/shield-pass` from `25f2e77b8` onto `e216dcd2f` (tag 1.2.0-arc.10.1, which merges official

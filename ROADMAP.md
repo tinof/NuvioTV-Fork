@@ -92,6 +92,7 @@ Newest first. One line per step. The full text is in [`docs/ROADMAP_LOG.md`](doc
 
 | Date | Step | Items | Where |
 |------|------|-------|-------|
+| 2027-01-02 | U1.5: rebased onto upstream 1.2.0-arc.10.2, 18 commits behind, with no drop; both protected features kept every line; the fork's settle hold, sound hold and delayed switch-back were fitted into upstream's rebuilt frame-rate switch. Not run on the Shield yet. | U1 | [log](docs/ROADMAP_LOG.md), PR #150 |
 | 2027-01-01 | R2.4 and S4.1 closed by the owner: the UI stays at 23.976 Hz, and without a saved choice Nvidia boxes now start with Frame Rate Matching "On start", so nothing switches the TV at Stop; the hot-Stop session was skipped. | R2, S4 | [log](docs/ROADMAP_LOG.md), PR #149 |
 | 2026-12-29 | Read Kodi Tegra's Vulkan video path: it has code that imports the Shield decoder's 10-bit frames, which DV1.2 has to prove, so DV1.2, DV5.3, DV5.11 and G-A now name its import as the reference and the two things not to copy. Nothing ran on the Shield. | DV1, DV5 | [log](docs/ROADMAP_LOG.md), PR #148 |
 | 2026-12-27 | U1.5: rebased onto upstream 1.2.0-arc.10.1 (official 1.2.0-beta.10), 504 commits behind, with one drop; the DTS-HD MA transcode kept every line, HLG to Dolby Vision changed two import lines; Dolby Digital and E-AC-3 now take the app's own IEC track. Not run on the Shield yet. | U1 | [log](docs/ROADMAP_LOG.md), PR #145 |
@@ -641,7 +642,7 @@ which waits for hdr-analyze.
 ### U1: upstream pull requests
 
 - **Status:** Open. Upstream pull requests are deferred (owner, 2026-11-14); the sync and its cost steps stay.
-  The U1.5 sync of 2026-12-27 put the branch onto 1.2.0-arc.10.1 (see the log) and has not run on the Shield yet.
+  The U1.5 sync of 2027-01-02 put the branch onto 1.2.0-arc.10.2 (see the log) and has not run on the Shield yet.
   U1.19 and U1.20 build on the folded stack (U1.18). The "Upstream drift" issue (label `upstream-drift`)
   shows how far behind it is; a daily workflow on the default branch keeps it current.
   Since U1.8 a small sync with nothing to judge takes the light path and skips the classify agents.
