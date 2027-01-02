@@ -46,9 +46,9 @@ lists). Restart playback, or the app for the rows marked *app*.
 | TrueHD/DTS-HD take the fork's IEC61937 packer by default, as on every box: since PR #42 "System Passthrough" reads as off unless saved, as upstream has it. Since the sync of 2026-11-11, plain DTS at 44.1 or 48 kHz takes this own IEC track too (upstream 5acc8e739). The AAC-to-DTS core transcode stays on Android's DTS output. Upstream's TrueHD keep-alive through seek, pause and resume (3aeb1e180, tightened in 2064a052d) runs on this path. A saved "System Passthrough" on sends them to the platform sink instead, where AudioFlinger's SPDIF encoder wraps them as IEC61937 at 192 kHz (ROADMAP Q1.2). | `hbr_iec` (`0` = platform sink for TrueHD, DTS-HD and plain DTS; `1` = packer) | The AVR's Atmos / DTS:X indicator, A/V sync, the HUD underrun row, the AVR relocking after a seek or pause |
 | TrueHD/DTS-HD passthrough buffer caps ×2, on the platform passthrough route only (the packer never reads it); read when a title starts | `hbr_buffer_scale` (`1`) | Underruns, `dumpsys media.audio_flinger` |
 | A TrueHD/DTS-HD track that the platform sink plays keeps tunneling. Inert on mdarcy SE 9.2.4 (no decoder tunnels) | `hbr_tunnel` (`0`) | `PLAYBACK_TUNNELING: requested=… applied=`, stalls |
-| The surround decision uses the stereo / 5.1 / 7.1 probe union and the HDMI channel count | `audio_probe_union` (`0`) | Settings > Advanced > Source & hardware |
+| The surround decision uses the stereo / 5.1 / 7.1 probe union and the HDMI channel count. Since the sync of 2027-01-02 upstream decodes all sound when the box claims every bitstream format and the HDMI plug lists only PCM (logcat `SURROUND_SCREEN_PCM_ONLY`); that check reads the plain probe, not the union, and this switch does not turn it off (manual format mode does) | `audio_probe_union` (`0`) | Settings > Advanced > Source & hardware |
 | A track-AFR mode switch under tunneling with TrueHD/DTS-HD takes audio and video down and up together. Inert on mdarcy SE 9.2.4 (no decoder tunnels); `1` now forces it without tunneling too | `afr_quiesce_av` (`0`) | First play of a 24p TrueHD title: `Track AFR settle complete: … quiesced=AUDIO_AND_VIDEO`, and no stuck loading screen |
-| AFR settle hold of 0.6 s instead of 2 s (Q2.5, PR #43), on the track-AFR path and (since round 3) the pre-start path. Since the sync of 2026-11-14 it is the floor of upstream's settle wait (d14c13cbc): 0.6 s from the stabilized switch, then until the HDMI audio link is back, at most 3 s more. A longer saved "Delay after refresh rate change" wins. The pre-start hold runs while the player prepares, so it delays only a first frame that arrives before it ends (Q2.7) | `afr_settle_ms` (`2000` = upstream's wait, counted from the switch request) | Logcat `Switching display mode` → `Display mode switch stabilized at … after N ms` → `Track AFR settle complete:` / `Preflight AFR settle complete: holdMs=` |
+| AFR settle hold of 0.6 s instead of 2 s (Q2.5, PR #43), on the track-AFR path and (since round 3) the pre-start path. Since the sync of 2026-11-14 it is the floor of upstream's settle wait (d14c13cbc): 0.6 s from the stabilized switch, then until the HDMI audio link is back, at most 3 s more. A longer saved "Delay after refresh rate change" wins. The pre-start hold runs while the player prepares, so it delays only a first frame that arrives before it ends (Q2.7). Since the sync of 2027-01-02 the floor also holds in upstream's wait that a corrected frame rate can cut short (`settleOrCorrect`) | `afr_settle_ms` (`2000` = upstream's wait, counted from the switch request) | Logcat `Switching display mode` → `Display mode switch stabilized at … after N ms` → `Track AFR settle complete:` / `Preflight AFR settle complete: holdMs=` |
 | 25 and 29.97/30 fps titles take the exact refresh rate before the doubled one (Q2.8). Upstream prefers 50 and 59.94/60 Hz again since the sync of 2026-11-14, and 4K50 Dolby Vision dropped the HDMI link on this chain (2026-10-28). A display without the exact rate still gets the doubled one. Interlaced 25 and 29.97 sources lose the field rate this way. Since the sync of 2026-11-16 upstream has an "Allow 25 and 30 Hz" setting (`afr_allow_25_30_hz`, off by default, 91ed74d65) for the same order; on Nvidia the exact rate comes first with that setting off too, so it reads off while 25p plays at 25 Hz | `afr_exact_first` (`0` = upstream's order, which then follows "Allow 25 and 30 Hz") | Logcat `Switching display mode` on a 25 fps title names 25 Hz; no HDMI hotplug storm on HLG 25p as Dolby Vision |
 | A tunneled start waits for the real first frame (only for decoders seen reporting frames) | `tunnel_real_first_frame` (`0`) | The loading screen ends with the picture |
 | Dolby Vision plays untunneled | `dv_no_tunnel` (`0`) | DV signalling on the TV, sync |
@@ -65,7 +65,7 @@ lists). Restart playback, or the app for the rows marked *app*.
 | Low-RAM tier comes from device RAM when buffers are off-heap. Since the sync of 2026-12-02 this also keeps upstream's cut of the DV7 back buffer (2cd82e788) off the Shield | `lowram_from_ram` (`0`) *app* | Logcat `BACK_BUFFER_RESOLVED: … lowRam=` |
 | Video codec queueing is async (from the first pass) | `async_codec` (`0`) | HUD dropped-frame row on 4K60 HEVC and an 80+ Mbit/s DV remux |
 | Auto frame-rate matching starts in "On start" mode: no mode switch at Stop, so the TV keeps the film's rate (R2.4; Start/Stop before). A film that took another resolution still switches back | Setting "Frame Rate Matching" | Turn off the Shield's own "Match frame rate" while Nuvio AFR is on |
-| When the player switches back after Stop ("On start/stop", or a film that took another resolution), it waits 750 ms, until the player surface is gone (round 3), then waits for the film's video decoder release, as upstream does. Since the sync of 2026-12-17 the 750 ms start after upstream's held player release (`PlayerExitSlot`), not at Stop | `afr_restore_delay_ms` (`0` = at once; up to 5000); `afr_restore_skip` (`1` = stay on the content rate); `afr_restore_decoder_wait` (`0` = plain restore, no decoder wait) | Logcat `Restoring display mode after 750ms`; no black screen or ANR after Stop |
+| When the player switches back after Stop ("On start/stop", or a film that took another resolution), it waits 750 ms, until the player surface is gone (round 3), then waits for the film's video decoder release, as upstream does. Since the sync of 2026-12-17 the 750 ms start after upstream's held player release (`PlayerExitSlot`), not at Stop. Since the sync of 2027-01-02 the switch-back is in `PlayerDisplayModeExitEffect.kt` and also runs on leaving the sound sync test | `afr_restore_delay_ms` (`0` = at once; up to 5000); `afr_restore_skip` (`1` = stay on the content rate); `afr_restore_decoder_wait` (`0` = plain restore, no decoder wait) | Logcat `Restoring display mode after 750ms`; no black screen or ANR after Stop |
 
 ### Switches that apply on every box
 
@@ -449,6 +449,46 @@ Look and settings
 - The new stream proxy is off until it is set up (8e91af940).
 
 Measurements taken before 2026-12-27 predate these defaults.
+
+### Upstream defaults taken with the sync of 2027-01-02
+
+`perf/shield-pass` was rebased onto ysosrs123's 1.2.0-arc.10.2 (`b09202cd6`), 18 commits with no official merge. Five
+rows above now also cover new upstream code: `audio_probe_union`, `afr_settle_ms` and `afr_restore_delay_ms` (each says
+how), `afr_quiesce_av` (the fork's sound hold stays the only one during a switch, so upstream's `debug.arc.afr.sound`
+has no effect in this build) and `hdr_zoom` (the sync test page passes the HDR Fit lock too). These apply on the
+Shield too:
+
+Sound
+- On the own IEC track the last sound of a film plays out. If the output stands still for 1 s at the end, the film
+  ends (logcat `iec_end_still`, d69145c40). The AAC and FLAC transcode to DTS-HD MA runs on this track and gets it too.
+- A screen that lists only PCM over HDMI, on a box that claims every bitstream format, gets decoded sound (6d853062e).
+  It has no switch. If `SURROUND_SCREEN_PCM_ONLY` shows in logcat on the Shield, passthrough and the DTS transcode
+  become PCM, and the check needs an Nvidia switch. Not checked on the Shield yet.
+- With "Device decoders only", a film whose sound neither the box nor the output can play is decoded by Arc
+  (6d853062e).
+- Settings has a test for picture and sound that do not match (5dc5f3d99). Trying a delay there turns "remember the
+  delay per device" on. Under an idle Bluetooth sink its list reads the plain route, without the fork's HDMI pin.
+
+Picture and player
+- Upstream's early frame-rate switches exist and are off: `debug.arc.afr.header`, `debug.arc.afr.openfirst` and
+  `debug.arc.afr.show` set to `1` turn them on; `debug.arc.afr.hdrhold` sets their hold on the first HDR picture
+  (6d853062e). Their "still settling" test uses upstream's 2 s, not the fork's 0.6 s.
+- Further upstream switches of this batch: `debug.arc.earlyfetch`, `debug.arc.silostart`, `debug.arc.home.cut` and
+  `debug.arc.episode.collect`.
+- Films and Dolby Vision manifests, live ones included, need a valid HTTPS certificate. The player no longer falls
+  back to a client that accepts any certificate (6d853062e).
+- Automatic source picks, next episodes and failover leave out a file of another title and prefer the film's
+  language (160b82e73).
+
+Look and settings
+- Liquid Glass panels get a dark clear shade and an edge line (003ce8110); `debug.arc.clearpanels` `0` reverts.
+- Player buttons are denser, with dark bands behind the controls in both glass looks (003ce8110);
+  `debug.arc.playercontrols` `0` reverts. Cost on the Shield not measured.
+- Settings has a text size choice, off by default, longer choice menus, and explanations that unfold on focus
+  (1b5122a89).
+- Pop-ups in the Original look use the theme's elevated background (cd6e783d0).
+
+Measurements taken before 2027-01-02 predate these defaults.
 
 ## History
 
